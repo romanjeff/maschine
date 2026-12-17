@@ -2,11 +2,18 @@
 #include "io/Log.h"
 #include "tests/Check.h"
 #include "tests/HangingCard.h"
+#include "tests/Threads.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fstream>
+#include <new>
 #include <signal.h>
 #include <sstream>
 #include <string>
@@ -16,6 +23,28 @@
 #include <unistd.h>
 
 using touchingpads::Log;
+
+namespace {
+
+std::atomic<int> syncs{0};
+std::atomic<bool> noMemory{false};
+
+} // namespace
+
+/// In place of glibc's: counts, so that the test knows when the log asks for its text to be put on the card.
+extern "C" int fdatasync(int) noexcept
+{
+    ++syncs;
+    return 0;
+}
+/// In place of glibc's: opening a file can be made to throw, as anything may that needs memory.
+extern "C" FILE *fopen(const char *path, const char *mode)
+{
+    if (noMemory)
+        throw std::bad_alloc();
+    static const auto real = reinterpret_cast<FILE *(*)(const char *, const char *)>(dlsym(RTLD_NEXT, "fopen"));
+    return real(path, mode);
+}
 
 namespace {
 
@@ -76,10 +105,106 @@ void hangingCard()
     CHECK(text.find("lost\n") == std::string::npos);
 }
 
+/// Only the lines that may be many stop first. The others are what explains a trouble, and it may come late.
+void chatterStopsFirst()
+{
+    const std::string dir = makeFolder();
+    static Log log(6000, 5000);
+    for (int run = 0; run < 2; ++run) {
+        log.start();
+        for (int i = 0; i < 200; ++i)
+            log.chatter("chatter %d that may stop", i);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        log.line("important %d", run);
+        log.stop();
+    }
+    int files = 0;
+    const std::string text = readAll(dir, files);
+    CHECK(text.size() > 4900 && text.size() < 5200);
+    CHECK(text.find("important 0\n") != std::string::npos && text.find("important 1\n") != std::string::npos);
+    CHECK(text.find("chatter 199") == std::string::npos);
+    const size_t told = text.find("the log is long");  // and says so, once
+    CHECK(told != std::string::npos && text.find("the log is long", told + 1) == std::string::npos);
+    log.start();
+    for (int i = 0; i < 200; ++i)
+        log.line("ordinary %d, up to the second limit", i);
+    log.stop();
+    const std::string more = readAll(dir, files);
+    CHECK(more.size() > 5900 && more.size() <= 6000);
+}
+
+/// On the card, not only in memory: at once for what matters, else every 2 s, and never for nothing.
+void reachesTheCard()
+{
+    const auto waitFor = [](int wanted, int ms) {
+        for (int i = 0; i < ms / 5 && syncs < wanted; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return syncs == wanted;
+    };
+    makeFolder();
+    static Log log;
+    syncs = 0;
+    log.start();
+    auto start = std::chrono::steady_clock::now();
+    log.urgent("now");
+    CHECK(waitFor(1, 1000));
+    CHECK(msSince(start) < 150);  // it does not wait for the writer's next turn
+    start = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    for (int i = 0; i < 4; ++i) {
+        log.line("ordinary %d", i);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    CHECK(syncs == 1);
+    CHECK(waitFor(2, 3000));
+    CHECK(msSince(start) > 1700 && msSince(start) < 2600);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+    CHECK(syncs == 2);  // nothing new
+    log.line("the last one");
+    log.stop();
+    CHECK(syncs == 3);
+}
+
+/// An exception on the log's thread would end Maschine.
+void survivesExceptions()
+{
+    const std::string dir = makeFolder();
+    static Log log;
+    noMemory = true;
+    log.start();
+    log.line("lost");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    log.line("lost as well");
+    const auto start = std::chrono::steady_clock::now();
+    log.stop();
+    CHECK(msSince(start) < 150);
+    noMemory = false;
+    log.start();
+    log.line("works again");
+    log.stop();
+    int files = 0;
+    CHECK(readAll(dir, files).find("works again\n") != std::string::npos);
+}
+
+/// The name is for top and ps. The signals are Maschine's: its handlers must not run here.
+void threadIsMarked()
+{
+    makeFolder();
+    static Log log;
+    log.start();
+    CHECK(waitForThread("tp-log"));
+    CHECK(blocksAllSignals("tp-log"));
+    log.stop();
+    CHECK(!hasThread("tp-log"));
+}
+
 } // namespace
 
 int main()
 {
+    threadIsMarked();
+    chatterStopsFirst();
+    reachesTheCard();
     int files = 0;
     {
         const std::string dir = makeFolder();
@@ -143,6 +268,7 @@ int main()
         CHECK(files == 1 && !text.empty() && text.size() <= 100);
     }
     hangingCard();
+    survivesExceptions();
     printf("log_test: %d failed\n", checkFailures);
     return checkExit();
 }

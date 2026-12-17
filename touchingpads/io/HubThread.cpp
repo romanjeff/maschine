@@ -2,15 +2,23 @@
 #include "io/Hub.h"
 
 #include "core/Engine.h"
+#include "io/Card.h"
+#include "io/NoteLog.h"
 #include "io/PadSource.h"
+#include "io/SpinGuard.h"
+#include "io/ThreadSetup.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <pthread.h>
 #include <sched.h>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -23,6 +31,7 @@ constexpr int kPriority = 5;  // modest real-time priority, far below audio
 constexpr int kMaxNotesPerWake = 1024;  // the whole queue, as for pressures
 constexpr int kMaxPadEventsPerWake = 4096;
 constexpr char kLeftWritable[] = "could not make libusb's table read-only again; the pads work all the same";
+constexpr char kStaysHooked[] = "could not unhook libusb; the hook stays and only passes calls on";
 
 /// At equal times in this order: a pad causes a note, and the host's note is the cause of the one that leaves.
 using Event = std::variant<PadEvent, HostNote, HostPressure, OutNote>;
@@ -49,66 +58,95 @@ void feed(Engine &engine, const Event &event)
         engine.onOutNote(*out);
 }
 
-/// Logs which pad each note got, for checks on the device: at most 4 lines a second.
-class PadLog {
-public:
-    void write(const std::vector<PadMatcher::Decided> &decided, Log &log, int64_t now, bool last)
-    {
-        for (const PadMatcher::Decided &d : decided)
-            add(d.note, d.pad);
-        if (text_.empty() || (now < next_ && !last))
-            return;
-        if (left_ > 0)
-            log.line("notes to pads:%s and %d more", text_.c_str(), left_);
-        else
-            log.line("notes to pads:%s", text_.c_str());
-        text_.clear();
-        left_ = 0;
-        next_ = now + 250'000'000;
-    }
-
-private:
-    /// instance:pitch velocity>pad
-    void add(const HostNote &n, int pad)
-    {
-        if (text_.size() > 140) {  // a log line holds 199
-            ++left_;
-            return;
-        }
-        const std::string name = pad == PadMatcher::kNoPad ? "none" : pad == PadMatcher::kHardest ? "hardest" : std::to_string(pad);
-        text_ += (text_.empty() ? " " : ", ") + std::to_string(n.instance) + ":" + std::to_string(n.pitch) + " v"
-                 + std::to_string(n.velocity) + ">" + name;
-    }
-
-    std::string text_;
-    int left_ = 0;  // notes that did not fit
-    int64_t next_ = 0;
-};
+void look(NoteLog &log, const Event &event)
+{
+    if (const auto *pad = std::get_if<PadEvent>(&event))
+        log.onPad(*pad);
+    else if (const auto *note = std::get_if<HostNote>(&event))
+        log.onHostNote(*note);
+    else if (const auto *out = std::get_if<OutNote>(&event))
+        log.onOutNote(*out);
+}
 
 } // namespace
 
+/// An exception that leaves a thread ends Maschine. So whatever happens: libusb gets its pointer back, the log says
+/// why, and the instances stay as they are, without pressure and MIDI.
 void Hub::main()
+{
+    prepareThread("tp-hub");
+    PadSource pads;
+    try {
+        run(pads);
+        return;
+    } catch (const std::exception &e) {
+        log_.urgent("the MIDI thread has failed: %s", e.what());
+    } catch (...) {
+        log_.urgent("the MIDI thread has failed: unknown exception");
+    }
+    noMidi_ = true;
+    pads.stop();
+    link_.close();
+    log_.urgent("no pressure, knobs or program changes until all TouchingPads are removed and loaded again; %s",
+                pads.hooked() ? kStaysHooked : "libusb is as it was");
+    waitForTheEnd();
+}
+
+/// After a failure. Instances still come and go, and the last one to go waits for this thread.
+void Hub::waitForTheEnd()
+{
+    for (bool last = false; !last;) {
+        last = !running_;
+        for (Slot &slot : slots_)
+            if (slot.state == kRemoving)
+                slot.state = kFree;
+        HostNote note;
+        while (notes_.pop(note)) {}
+        HostPressure pressure;
+        while (pressures_.pop(pressure)) {}
+        if (!last)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+/// True if the pads are being read.
+bool Hub::startPads(PadSource &pads)
+{
+    const std::string off = ourFolder() + "/pads-off.txt";
+    if (access(off.c_str(), F_OK) == 0) {
+        log_.urgent("no pad pressure: switched off by pads-off.txt");
+        return false;
+    }
+    log_.urgent("looking for the pads in libusb");  // the last line if that should end Maschine
+    std::string why;
+    const bool on = pads.start(why);
+    if (on)
+        log_.urgent("pad pressure: on");
+    else
+        log_.urgent("no pad pressure: %s", why.c_str());
+    if (pads.leftWritable())
+        log_.urgent(kLeftWritable);
+    return on;
+}
+
+void Hub::run(PadSource &pads)
 {
     sched_param priority{};
     priority.sched_priority = kPriority;
     const int refused = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
-    log_.line("TouchingPads started, real-time priority: %s", refused ? strerror(refused) : "granted");
+    if (refused)
+        useNormalPriority();  // else it would keep that of the thread that started it, perhaps above audio
+    log_.urgent("MIDI thread: %s; real-time priority: %s", schedulingOfThisThread().c_str(),
+                refused ? strerror(refused) : "granted");
     noMidi_ = !link_.open();
-
-    PadSource pads;
-    std::string why;
-    const bool padsOn = pads.start(why);
-    if (padsOn)
-        log_.line("pad pressure: on");
-    else
-        log_.line("no pad pressure: %s", why.c_str());
+    const bool padsOn = startPads(pads);
     const bool writableAtStart = pads.leftWritable();
-    if (writableAtStart)
-        log_.line(kLeftWritable);
     uint64_t padEvents = 0;
 
     Engine engine;
-    PadLog padLog;
+    NoteLog noteLog(log_);
+    SpinGuard spin;
+    bool toldSpin = false;
     std::array<Watched, kMaxInstances> watched{};
     std::array<int, kMaxInstances> states{};
     std::vector<Event> in;
@@ -116,10 +154,14 @@ void Hub::main()
     std::vector<MidiMsg> messages;
     uint32_t scansSeen = link_.scans();
     uint32_t droppedSeen = dropped_, padsDroppedSeen = 0;
+    stats_ = {};
+    stats_.write(log_, nowNs(), engine.destinations().counts(), link_.noteOns(), false);
     for (bool last = false; !last;) {
         last = !running_;
+        const int64_t start = nowNs();
         if (!last)
             link_.wait(kWakeMs);
+        const int64_t woke = nowNs();
         // Before the notes: whatever an instance pushed before its removal is then in the queue already.
         for (int i = 0; i < kMaxInstances; ++i)
             states[i] = slots_[i].state;
@@ -154,15 +196,21 @@ void Hub::main()
             in.push_back(padEvent);
             lastPadNs = padEvent.ns;
             ++padEvents;
+            stats_.presses += padEvent.type <= 1;
         }
+        stats_.padReports = pads.taken();
         std::stable_sort(in.begin(), in.end(), before);
-        for (const Event &event : in)
+        for (const Event &event : in) {
             feed(engine, event);
+            look(noteLog, event);
+            if (const auto *its = std::get_if<HostNote>(&event); its && its->on)
+                ++stats_.hostNotes[static_cast<size_t>(its->instance)];
+        }
         for (int i = 0; i < kMaxInstances; ++i)  // read after the notes, so it is never older than what they say
             if (states[i] == kActive)
                 engine.setPlaying(i, slots_[i].playing);
         if (const uint32_t dropped = pads.dropped(); padsOn && dropped != padsDroppedSeen) {
-            log_.line("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
+            log_.urgent("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
             padsDroppedSeen = dropped;
             // Perhaps a release was among them, and the pad would stay held. The queue was full, so what was
             // read before the loss is in the Engine; a pad pressed since then is let go too, to be safe.
@@ -173,7 +221,9 @@ void Hub::main()
         const bool leaving = std::find(states.begin(), states.end(), kRemoving) != states.end();
         const std::vector<PadMatcher::Decided> decided = engine.takeDecided(last || leaving ? INT64_MAX : now);
         if (padsOn)
-            padLog.write(decided, log_, now, last);
+            noteLog.decided(decided, [&](int pressValue) { return engine.expectedVelocity(pressValue); }, now, last);
+        engine.settleNotes(now - NoteLog::kSearchNs);
+        noteLog.unmatched(engine.takeHostAlone(), engine.takeOutAlone(), now, last);
 
         if (const uint32_t scans = link_.scans(); scans != scansSeen) {
             scansSeen = scans;
@@ -203,19 +253,27 @@ void Hub::main()
         sendPresets(states, watched, now);
         deliver(pressures, engine);
         if (const uint32_t dropped = dropped_; dropped != droppedSeen) {
-            log_.line("note queue full, notes dropped: %u", dropped - droppedSeen);
+            log_.urgent("note queue full, notes dropped: %u", dropped - droppedSeen);
             droppedSeen = dropped;
+        }
+        stats_.write(log_, now, engine.destinations().counts(), link_.noteOns(), last);
+        const int64_t end = nowNs();
+        stats_.turn(end - woke, woke - start - kWakeMs * 1'000'000LL);
+        if (!last && spin.mustSleep(woke - start)) {
+            if (!std::exchange(toldSpin, true))
+                log_.urgent("the MIDI input does not wait any more: the thread sleeps by itself from now on");
+            std::this_thread::sleep_for(std::chrono::milliseconds(kWakeMs));
         }
     }
     finish(engine);
     if (padsOn)
         log_.line("pad events: %llu, reports dropped: %u", static_cast<unsigned long long>(padEvents), pads.dropped());
     if (pads.leftWritable() && !writableAtStart)
-        log_.line(kLeftWritable);
+        log_.urgent(kLeftWritable);
     if (pads.hooked())
-        log_.line("could not unhook libusb; the hook stays and only passes calls on");
+        log_.urgent("%s", kStaysHooked);
     link_.close();
-    log_.line("TouchingPads stopped");
+    log_.urgent("TouchingPads stopped");
 }
 
 } // namespace touchingpads

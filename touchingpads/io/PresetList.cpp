@@ -69,7 +69,7 @@ PresetList::PresetList()
 void PresetList::readCard(std::vector<std::string> &messages)
 {
     const char *const dir = getenv("TOUCHINGPADS_PRESET_DIR");
-    const fs::path folder = dir ? dir : std::string(kCard) + "/TouchingPads/Presets";
+    const fs::path folder = dir ? dir : ourFolder() + "/Presets";
     std::error_code error;
     std::vector<std::string> files;
     for (fs::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {

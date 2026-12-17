@@ -1,12 +1,19 @@
 // The Hub's instances, and what the plug-in calls: from the UI thread and from the audio thread.
 #include "io/Hub.h"
 
+#include "io/PinLibrary.h"
+
 #include <algorithm>
 #include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
+
+#ifndef TP_VERSION  // CMakeLists.txt sets both
+#define TP_VERSION "?"
+#define TP_GIT "?"
+#endif
 
 namespace touchingpads {
 
@@ -46,6 +53,8 @@ int Hub::add()
         noMidi_ = false;
         try {  // an exception must not reach Maschine
             log_.start();
+            // Before the thread, so that it is the first line, whatever happens next.
+            log_.urgent("TouchingPads %s (%s) started from %s", TP_VERSION, TP_GIT, pathOfThisLibrary().c_str());
             thread_ = std::thread([this] { main(); });
         } catch (const std::exception &) {
             running_ = false;
@@ -138,8 +147,8 @@ std::string Hub::outputText(int instance)
     const std::lock_guard lock(textMutex_);
     const Slot &slot = slots_[instance];
     if (unseen(slot))  // what was loaded is the latest, whatever the Hub thread last published
-        return slot.loaded.empty() ? "play a note" : placeText(slot.loaded, true);  // not looked for yet: no "(not connected)"
-    return slot.text.empty() ? "play a note" : slot.text;
+        return slot.loaded.empty() ? "play two notes" : placeText(slot.loaded, true);  // not looked for yet: no "(not connected)"
+    return slot.text.empty() ? "play two notes" : slot.text;
 }
 
 } // namespace touchingpads

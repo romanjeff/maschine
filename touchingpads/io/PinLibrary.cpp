@@ -24,4 +24,10 @@ bool pinThisLibrary()
     return dlopen(self->l_name, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
 }
 
+std::string pathOfThisLibrary()
+{
+    Dl_info info{};
+    return dladdr(&here, &info) && info.dli_fname ? info.dli_fname : "an unknown file";
+}
+
 } // namespace touchingpads

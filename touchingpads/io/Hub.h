@@ -16,6 +16,7 @@
 #include "io/Log.h"
 #include "io/MidiLink.h"
 #include "io/Queue.h"
+#include "io/Stats.h"
 
 #include <array>
 #include <atomic>
@@ -29,6 +30,7 @@ namespace touchingpads {
 
 class DestinationLearner;
 class Engine;
+class PadSource;
 
 /// One per process, never destroyed. Its threads and ALSA client exist only while there are instances.
 class Hub {
@@ -108,6 +110,9 @@ private:
     /// The Hub thread has not looked at the latest load yet. With textMutex_.
     static bool unseen(const Slot &slot) { return slot.loads != slot.publishedLoads; }
     void main();
+    void run(PadSource &pads);
+    bool startPads(PadSource &pads);
+    void waitForTheEnd();
     void deliver(std::vector<MidiMsg> &messages, Engine &engine);
     void finish(Engine &engine);
     void sendPresets(const std::array<int, kMaxInstances> &states, std::array<Watched, kMaxInstances> &watched, int64_t now);
@@ -128,6 +133,7 @@ private:
     Log log_;
     MidiLink link_{log_};  // Hub thread only, as is the next
     PortLimit limit_;
+    Stats stats_;
 };
 
 } // namespace touchingpads

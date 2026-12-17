@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <thread>
 #include <vector>
 
@@ -18,12 +19,12 @@ constexpr int64_t kFinishRetryNs = 30'000'000;
 
 } // namespace
 
-/// Sends and clears the messages. After a failure the rest for that port is not even tried.
+/// Sends and clears the pressure messages. After a failure the rest for that port is not even tried.
 void Hub::deliver(std::vector<MidiMsg> &messages, Engine &engine)
 {
     std::vector<int> failed;
     for (const MidiMsg &m : messages)
-        if (std::find(failed.begin(), failed.end(), m.port) != failed.end() || !link_.send(m)) {
+        if (!stats_.pressure.count(std::find(failed.begin(), failed.end(), m.port) == failed.end() && link_.send(m))) {
             failed.push_back(m.port);
             engine.sendFailed(m, nowNs());
         }
@@ -54,13 +55,16 @@ void Hub::finish(Engine &engine)
         ignored.clear();
     }
     for (const int port : left)
-        log_.line("pressure is left on '%s': it could not be set back to 0", link_.portName(port).c_str());
+        log_.urgent("pressure is left on '%s': it could not be set back to 0", link_.portName(port).c_str());
 }
 
 /// Setup messages, then bank and program, then knobs: for all instances, because two can play one synth.
 void Hub::sendPresets(const std::array<int, kMaxInstances> &states, std::array<Watched, kMaxInstances> &watched, int64_t now)
 {
-    const PresetOut::Send send = [this](const MidiMsg &message) { return link_.send(message); };
+    const auto counted = [this](Stats::Sent &counter) -> PresetOut::Send {
+        return [this, &counter](const MidiMsg &message) { return counter.count(link_.send(message)); };
+    };
+    const PresetOut::Send setup = counted(stats_.setup), program = counted(stats_.program), knobs = counted(stats_.knobs);
     const auto forEach = [&](const auto &act) {
         for (int i = 0; i < kMaxInstances; ++i)
             // Not while a newer place or preset waits to be taken over: nothing of the old one may go out then.
@@ -68,16 +72,16 @@ void Hub::sendPresets(const std::array<int, kMaxInstances> &states, std::array<W
                 act(i, watched[i].out);
     };
     forEach([&](int i, PresetOut &out) {
-        if (out.sendSetup(now, limit_, send))
-            log_.line("instance %d: the synth is set up for the preset", i);
+        if (const size_t count = out.sendSetup(now, limit_, setup))
+            log_.line("instance %d: the synth is set up for the preset, messages: %zu", i, count);
     });
     forEach([&](int i, PresetOut &out) {
-        if (out.sendProgram(now, limit_, send))
+        if (out.sendProgram(now, limit_, program))
             log_.line("instance %d: program change sent", i);
     });
     std::vector<PresetOut *> all;
     forEach([&](int, PresetOut &out) { all.push_back(&out); });
-    PresetOut::sendKnobs(all, now, limit_, send);
+    PresetOut::sendKnobs(all, now, limit_, knobs);
 }
 
 } // namespace touchingpads

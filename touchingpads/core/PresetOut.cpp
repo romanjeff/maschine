@@ -96,24 +96,24 @@ bool PresetOut::trySend(const MidiMsg &message, int64_t now, const Send &send)
     return false;
 }
 
-bool PresetOut::sendSetup(int64_t now, PortLimit &limit, const Send &send)
+size_t PresetOut::sendSetup(int64_t now, PortLimit &limit, const Send &send)
 {
     if (!preset_ || setupDone_ || !place_.known() || !there_ || now < settledNs_ || now < placeNs_ + kPlaceNs || now < retryNs_)
-        return false;
+        return 0;
     donePreset_.reset();  // from the first message on, the synth is no longer as the last preset left it
     for (; setupNext_ < preset_->setup.size(); ++setupNext_) {
         if (!limit.take(place_.port, 1, now))
-            return false;
+            return 0;
         const auto &[cc, value] = preset_->setup[setupNext_];
         if (!trySend({place_.port, static_cast<uint8_t>(0xB0 | place_.channel), cc, value}, now, send)) {
             setupNext_ = 0;  // who knows what became of the synth: all of them again
-            return false;
+            return 0;
         }
     }
     setupDone_ = true;
     donePreset_ = preset_;
     donePlace_ = place_;
-    return true;
+    return preset_->setup.size();
 }
 
 bool PresetOut::sendProgram(int64_t now, PortLimit &limit, const Send &send)

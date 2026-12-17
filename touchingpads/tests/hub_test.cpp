@@ -4,16 +4,21 @@
 #include "tests/FakeKernel.h"
 #include "tests/FakeMidiLink.h"
 #include "tests/LogFolder.h"
+#include "tests/Threads.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace touchingpads;
@@ -23,6 +28,9 @@ namespace {
 constexpr int kCc = 8;  // the first CC knob
 
 void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+/// Where the pretend libusb's pointer to ioctl leads now.
+void *ioctlOfLibusb() { return __atomic_load_n(fake::slotOfIoctl(), __ATOMIC_ACQUIRE); }
 
 bool eventually(const std::function<bool()> &condition)
 {
@@ -81,21 +89,34 @@ void leavesMaschineAt(int64_t ns, int channel, int velocity)
 
 void leavesMaschine(int channel, int velocity) { leavesMaschineAt(nowNs(), channel, velocity); }
 
+/// Two notes that go out there: that is what it takes to learn a place.
+void playsTo(int instance, int channel)
+{
+    for (const int velocity : {80, 90}) {
+        CHECK(Hub::get().pushNote(note(instance, velocity)));
+        leavesMaschine(channel, velocity);
+        sleepMs(10);
+    }
+}
+
 void learnsAndSends()
 {
     Hub &hub = Hub::get();
     const int a = hub.add(), b = hub.add();
     CHECK(a >= 0 && b >= 0 && a != b);
-    CHECK(hub.outputText(a) == "play a note");
+    CHECK(hub.outputText(a) == "play two notes");
 
     hub.turnPreset(a, kOneKnob);
     hub.loadKnob(a, kCc, 0.25);
     hub.setKnob(a, kCc, 0.5);  // no destination yet: nothing can be sent, now or later
     sleepMs(20);
-    CHECK(hub.pushNote(note(a, 80)));
-    leavesMaschine(7, 80);
+    CHECK(hub.pushNote(note(a, 70)));
+    leavesMaschine(7, 70);
+    sleepMs(50);
+    CHECK(hub.outputText(a) == "play two notes");  // one may be a coincidence
+    playsTo(a, 7);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
-    CHECK(hub.outputText(b) == "play a note");
+    CHECK(hub.outputText(b) == "play two notes");
     sleepMs(20);
     CHECK(takeSent().empty());
 
@@ -118,8 +139,7 @@ void learnsAndSends()
     CHECK(eventually([&] { return sentCount() == 1; }));
     takeSent();
 
-    hub.pushNote(note(a, 90));
-    leavesMaschine(9, 90);
+    playsTo(a, 9);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
 
     // Whoever gets the place of a removed instance starts empty.
@@ -132,13 +152,13 @@ void learnsAndSends()
         hub.remove(c);
         return false;
     }));
-    CHECK(hub.outputText(c) == "play a note");
+    CHECK(hub.outputText(c) == "play two notes");
     hub.setKnob(c, kCc, 0.7);
     sleepMs(20);
     CHECK(takeSent().empty());
     hub.remove(c);
     hub.remove(b);
-    CHECK(fake::opened == 1 && fake::closed == 1);
+    CHECK(fake::opened == 2 && fake::closed == 2);  // the second one in this program
 }
 
 /// A synth is unplugged while its knob is turned.
@@ -148,8 +168,7 @@ void portGoesAndReturns()
     const int a = hub.add();
     const auto turn = [&](int value) { hub.setKnob(a, kCc, value / 127.0); };
     loadPlace(a, {});
-    hub.pushNote(note(a, 80));
-    leavesMaschine(7, 80);
+    playsTo(a, 7);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
     takeSent();
 
@@ -193,8 +212,7 @@ void portGoesAndReturns()
     fake::sendWorks = false;
     turn(80);
     sleepMs(20);
-    hub.pushNote(note(a, 90));
-    leavesMaschine(9, 90);
+    playsTo(a, 9);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
     fake::sendWorks = true;
     fake::rescan = true;
@@ -334,10 +352,9 @@ void loadsPlace()
 
     // A project without a place makes it unknown; a note then teaches it.
     loadPlace(a, {});
-    CHECK(eventually([&] { return hub.outputText(a) == "play a note"; }));
+    CHECK(eventually([&] { return hub.outputText(a) == "play two notes"; }));
     CHECK(hub.savedPlace(a).empty());
-    hub.pushNote(note(a, 80));
-    leavesMaschine(1, 80);
+    playsTo(a, 1);
     CHECK(eventually([&] { return hub.savedPlace(a) == placeOf(1); }));
     hub.remove(a);
 
@@ -379,7 +396,10 @@ void loadsPlace()
         a = hub.add();
         loadPlace(a, {"Fake Synth", 2});
         CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
-        const int64_t start = nowNs();
+        hub.pushNote(note(a, 70));
+        leavesMaschine(1, 70);
+        sleepMs(60);
+        const int64_t start = nowNs();  // of the second match
         hub.pushNote({start, a, true, 60, 80, false});
         leavesMaschineAt(start + 1'000'000, 1, 80);
         CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 2 (not connected)"; }));  // learned
@@ -408,8 +428,7 @@ void loadsPlace()
     a = hub.add();
     loadPlace(a, {"Fake Synth", 2});
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
-    hub.pushNote(note(a, 90));
-    leavesMaschine(9, 90);
+    playsTo(a, 9);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10 (not connected)"; }));  // its port is not there
     CHECK(hub.savedPlace(a) == placeOf(9));
     fake::portIsThere = true;
@@ -426,9 +445,64 @@ void loadsPlace()
 
     // Whoever gets the number of a removed instance starts without a place.
     a = hub.add();
-    CHECK(hub.savedPlace(a).empty() && hub.outputText(a) == "play a note");
+    CHECK(hub.savedPlace(a).empty() && hub.outputText(a) == "play two notes");
     hub.remove(a);
     takeSent();
+}
+
+/// The log's first lines say what runs here and how; the threads can be told apart from outside.
+void introducesItself(const LogFolder &logs)
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    CHECK(waitForThread("tp-hub") && waitForThread("tp-log"));
+    CHECK(blocksAllSignals("tp-hub"));
+    CHECK(logs.waitFor("MIDI thread: SCHED_", 1));
+    CHECK(logs.count(", CPUs 0") == 1 && logs.count("; real-time priority: ") == 1);
+    const std::string text = logs.text(), first = text.substr(0, text.find('\n'));
+    CHECK(first.find("TouchingPads " TP_VERSION " (" TP_GIT ") started from ") != std::string::npos);
+    CHECK(first.ends_with("/hub_test"));
+    hub.remove(a);
+    CHECK(!hasThread("tp-hub"));
+}
+
+/// Waiting for MIDI does not wait any more: the thread must not take a whole CPU at real-time priority.
+void doesNotSpin(const LogFolder &logs)
+{
+    constexpr const char *kTold = "the MIDI input does not wait any more";
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    sleepMs(100);
+    CHECK(logs.count(kTold) == 0);
+    fake::spin = true;
+    fake::waits = 0;
+    sleepMs(300);
+    CHECK(fake::waits > 50 && fake::waits < 300);
+    playsTo(a, 3);  // and it goes on working
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 4"; }));
+    fake::spin = false;
+    sleepMs(20);
+    fake::spin = true;
+    sleepMs(50);
+    fake::spin = false;
+    CHECK(logs.waitFor(kTold, 1));
+    hub.remove(a);
+    CHECK(logs.count(kTold) == 1);
+}
+
+/// The setup line says how many messages there were, and does not come for none.
+void tellsSetup(const LogFolder &logs)
+{
+    Hub &hub = Hub::get();
+    const int before = logs.count("the synth is set up");
+    const int a = hub.add();
+    hub.load(a, {"Fake Synth", 4}, presetOf("setup = cc 31 6\nsetup = cc 32 7\nsetup = cc 33 8\n"));
+    CHECK(logs.waitFor("the synth is set up for the preset, messages: 3\n", 1));
+    hub.turnPreset(a, presetOf("knob = A | cc 70 | 0-127\n"));
+    sleepMs(700);
+    CHECK(logs.count("the synth is set up") == before + 1);
+    takeSent();
+    hub.remove(a);
 }
 
 constexpr double kYes = 1.0;
@@ -500,8 +574,7 @@ void turnedTooEarly()
     Hub &hub = Hub::get();
     const int a = hub.add();
     hub.load(a, {}, presetOf("setup = cc 31 6\nknob = A | cc 70 | 0-127\n"));
-    hub.pushNote(note(a, 80));
-    leavesMaschine(7, 80);
+    playsTo(a, 7);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
     const int64_t start = nowNs();
     hub.setKnob(a, kCc, 0.5);
@@ -513,8 +586,7 @@ void turnedTooEarly()
     sleepMs(50);
     CHECK(same(takeSent(), {{0xB7, 31, 6}, {0xB7, 70, 127}}));
     // Another place: set up again.
-    hub.pushNote(note(a, 90));
-    leavesMaschine(9, 90);
+    playsTo(a, 9);
     CHECK(eventually([] { return sentCount() > 0; }));
     sleepMs(200);
     CHECK(same(takeSent(), {{0xB9, 31, 6}}));
@@ -556,13 +628,119 @@ void twoSynths()
     hub.remove(b);
 }
 
+/// The file on the card keeps libusb as it is; all the rest works.
+void padsOff(const LogFolder &logs)
+{
+    const std::string file = logs.path + "/pads-off.txt";
+    setenv("TOUCHINGPADS_DIR", logs.path.c_str(), 1);
+    std::ofstream(file).flush();
+    Hub &hub = Hub::get();
+    const int ons = logs.count("pad pressure: on\n");
+    int a = hub.add();
+    CHECK(logs.waitFor("no pad pressure: switched off by pads-off.txt\n", 1));
+    CHECK(ioctlOfLibusb() == fake::normalIoctl());
+    CHECK(fake::reap({0x02, 5, 0x14, 0x3D}));
+    hub.load(a, {}, kOneKnob);
+    playsTo(a, 2);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3"; }));
+    sleepMs(150);
+    hub.setKnob(a, kCc, 1.0);
+    CHECK(eventually([] { return sentCount() == 1; }));
+    CHECK(same(takeSent(), {{0xB2, 79, 127}}));
+    hub.remove(a);
+    CHECK(logs.count("pad pressure: on\n") == ons && logs.count("pad events:") == 0);
+
+    std::filesystem::remove(file);
+    a = hub.add();  // read again at each start
+    CHECK(logs.waitFor("pad pressure: on\n", ons + 1));
+    CHECK(ioctlOfLibusb() != fake::normalIoctl());
+    hub.remove(a);
+    unsetenv("TOUCHINGPADS_DIR");
+}
+
+/// An exception on the Hub's thread: libusb is put back, and the instances go on without MIDI.
+void survivesExceptions(const LogFolder &logs)
+{
+    Hub &hub = Hub::get();
+    int told = 0;
+    for (const auto &[failure, why] : {std::pair(fake::Failure::Standard, "the MIDI thread has failed: made by the test\n"),
+                                       std::pair(fake::Failure::Strange, "the MIDI thread has failed: unknown exception\n")}) {
+        const int a = hub.add(), b = hub.add();
+        loadPlace(a, {"Fake Synth", 6});
+        CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 7"; }));
+        CHECK(eventually([] { return ioctlOfLibusb() != fake::normalIoctl(); }));
+        const int closed = fake::closed;
+        fake::failure = failure;
+        CHECK(logs.waitFor(why, 1));
+        CHECK(logs.waitFor("libusb is as it was\n", ++told));
+        CHECK(fake::closed == closed + 1 && ioctlOfLibusb() == fake::normalIoctl());
+        CHECK(hub.outputText(a) == "no MIDI" && hub.outputText(b) == "no MIDI");
+        CHECK(hub.savedPlace(a) == (SavedPlace{"Fake Synth", 6}));  // for the project
+        hub.setKnob(a, kCc, 1.0);
+        for (int i = 0; i < 5000; ++i)  // Maschine plays on
+            hub.pushNote(note(a, 80));
+        hub.remove(b);
+        sleepMs(60);
+        CHECK(hub.pushNote(note(a, 80)));  // nothing has filled up
+        std::vector<int> more;  // the number of a removed instance is free again
+        for (int n = hub.add(); n >= 0; n = hub.add())
+            more.push_back(n);
+        CHECK(more.size() == Hub::kMaxInstances - 1);
+        for (const int n : more)
+            hub.remove(n);
+        hub.remove(a);
+        CHECK(takeSent().empty());
+    }
+    const int c = hub.add();  // a new start has everything again
+    loadPlace(c, {"Fake Synth", 6});
+    CHECK(eventually([&] { return hub.outputText(c) == "Fake Synth ch 7"; }));
+    hub.remove(c);
+}
+
+/// At the latest when the plug-in goes, the log has the numbers that show where something got lost.
+void tellsNumbers(const LogFolder &logs)
+{
+    Hub &hub = Hub::get();
+    const int none = logs.count("stats: ");
+    int a = hub.add();
+    sleepMs(50);
+    hub.remove(a);
+    CHECK(logs.count("stats: ") == none);  // nothing has happened
+
+    a = hub.add();
+    hub.load(a, {}, presetOf("setup = cc 31 6\nknob = A | cc 70 | 0-127\n"));
+    sleepMs(50);
+    const std::string its = std::to_string(a);
+    for (const int velocity : {78, 79}) {
+        CHECK(fake::reap({0x02, 5, 0x12, 0x8B}));  // hit with 651: velocity 78
+        hub.pushNote(note(a, velocity));
+        leavesMaschine(7, velocity);
+        sleepMs(50);
+        CHECK(fake::reap({0x02, 5, 0x30, 0}));
+    }
+    hub.pushNote(note(a, 33));  // does not go out
+    sleepMs(300);
+    fake::sendWorks = false;
+    hub.setKnob(a, kCc, 1.0);
+    sleepMs(20);
+    fake::sendWorks = true;
+    hub.remove(a);
+    takeSent();
+    CHECK(logs.count("stats: pad reports 4, presses 2; notes matched 2, unmatched 1 in and 0 out\n") == 1);
+    CHECK(logs.count("stats: note-ons in, by instance: " + its + ":3; out, by Maschine's port: 14:0 2\n") == 1);
+    CHECK(logs.count("stats: sent/failed: pressure 0/0, setup 1/0, program 0/0, knobs 0/1; since the last stats: longest turn ") == 1);
+    CHECK(logs.count("note 60 of instance " + its + ", v78, belongs to pad 5; nearest press: pad 5, ") == 1);
+    CHECK(logs.count(" ms before, value 651, for which v78 is expected\n") == 3);  // the third note has no press of its own
+    CHECK(logs.count("unmatched: instance " + its + " got pitch 60 v33; nearest note out: ") == 1);
+}
+
 /// The pads come through a pretend libusb from here on.
 void padTrouble(const LogFolder &logs)
 {
-    CHECK(fake::loadLibusb(FAKEUSB));
     Hub &hub = Hub::get();
+    const int ons = logs.count("pad pressure: on\n");
     const int a = hub.add();
-    CHECK(logs.waitFor("pad pressure: on\n", 1));
+    CHECK(logs.waitFor("pad pressure: on\n", ons + 1));
     CHECK(fake::reap({0x02, 5, 0x14, 0x3D}));
     hub.pushNote({nowNs(), a, true, 60, 95, false});
     sleepMs(20);
@@ -591,7 +769,7 @@ void padTrouble(const LogFolder &logs)
     hub.remove(b);
     CHECK(logs.count(kWritable) == 1);
     b = hub.add();
-    CHECK(logs.waitFor("pad pressure: on\n", 3));
+    CHECK(logs.waitFor("pad pressure: on\n", ons + 3));
     fake::refuseReadOnly = true;
     hub.remove(b);
     CHECK(logs.count(kWritable) == 2);
@@ -858,6 +1036,7 @@ int main()
 {
     const LogFolder logs;
     logs.use();
+    introducesItself(logs);
     learnsAndSends();
     portGoesAndReturns();
     comesAndGoes();
@@ -868,6 +1047,12 @@ int main()
     loadsProject();
     turnedTooEarly();
     twoSynths();
+    tellsSetup(logs);
+    doesNotSpin(logs);
+    CHECK(fake::loadLibusb(FAKEUSB));
+    padsOff(logs);
+    survivesExceptions(logs);
+    tellsNumbers(logs);
     padTrouble(logs);
     matchesNotesToPads(logs);
     loadsPlace();

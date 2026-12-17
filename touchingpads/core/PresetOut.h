@@ -44,8 +44,10 @@ public:
     void read(const Positions &positions, int64_t now);
 
     // At every tick, in this order, each for all instances before the next one: whoever comes first gets the room that
-    // the port has. True if the setup or the program change has gone out completely now.
-    bool sendSetup(int64_t now, PortLimit &limit, const Send &send);
+    // the port has.
+    /// If the last setup message has gone out now: how many there are. Else 0, and for a preset without any.
+    size_t sendSetup(int64_t now, PortLimit &limit, const Send &send);
+    /// True if the program change has gone out completely now.
     bool sendProgram(int64_t now, PortLimit &limit, const Send &send);
     /// The knobs take turns: the one that has not sent for longest goes first, whichever instance it belongs to.
     static void sendKnobs(const std::vector<PresetOut *> &all, int64_t now, PortLimit &limit, const Send &send);
