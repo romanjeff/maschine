@@ -1,11 +1,34 @@
 // Ports keep their number by name, whatever ALSA address they come back with.
+#include "io/FindMaschine.h"
 #include "io/PortTable.h"
 #include "tests/Check.h"
 
+#include <thread>
+
 using namespace touchingpads;
+
+/// Whose ports count as Maschine's.
+static void whichIsMaschine()
+{
+    const auto all = [](bool ours) {
+        return std::vector<ProgramPort>{{{128, 0}, "Maschine", false}, {{129, 0}, "Other", ours}, {{129, 1}, "Other", ours}};
+    };
+    using Ports = std::vector<PortAddress>;
+    CHECK(findMaschine(all(true), "Maschine") == (MaschinePorts{Ports{{129, 0}, {129, 1}}, "Other", true}));
+    CHECK(findMaschine(all(false), "Maschine") == (MaschinePorts{Ports{{128, 0}}, "Maschine", false}));
+    CHECK(findMaschine(all(false), "Nobody") == MaschinePorts{});
+
+    int other = 0;
+    std::thread([&] {
+        other = gettid();
+        CHECK(other != getpid() && isOurThread(other) && isOurThread(getpid()));
+    }).join();
+    CHECK(!isOurThread(getppid()) && !isOurThread(0) && !isOurThread(-1));
+}
 
 int main()
 {
+    whichIsMaschine();
     PortTable t;
     CHECK(t.byName("DIN") == -1 && t.name(0).empty() && !t.address(0) && !t.address(-1));
     CHECK(t.update({{{16, 0}, "DIN"}, {{20, 0}, "Peak"}}).size() == 2);

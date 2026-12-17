@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/Events.h"
+#include "io/FindMaschine.h"
 #include "io/PortTable.h"
 
 #include <cstdint>
@@ -17,7 +18,11 @@ class Log;
 /// Hub thread only. Port numbers are PortTable's: they outlive close() and a replug.
 class MidiLink {
 public:
-    explicit MidiLink(Log &log) : log_(log) {}
+    /// Inside: this code runs in Maschine's own process. Outside: in a program of its own, tools/midilink_probe.cpp,
+    /// which knows Maschine only by name, and wants every announcement in the log.
+    enum class Where { Inside, Outside };
+
+    explicit MidiLink(Log &log, Where where = Where::Inside) : log_(log), where_(where) {}
 
     /// Own ALSA client, subscribed to every readable port of Maschine. False if ALSA cannot be used.
     bool open();
@@ -41,6 +46,13 @@ public:
     int portByName(const std::string &name);  // -1 if absent
     std::string portName(int port) const;
 
+    /// How many note-ons each of Maschine's ports has sent since open(), those without a hardware port included.
+    struct NoteOns {
+        PortAddress from;
+        uint64_t count;
+    };
+    const std::vector<NoteOns> &noteOns() const { return noteOns_; }
+
 private:
     struct Source {  // one of Maschine's output ports
         PortAddress address;
@@ -48,14 +60,18 @@ private:
         bool operator==(const Source &) const = default;
     };
     void rescan();
+    void countNoteOn(PortAddress from);
 
     Log &log_;
+    const Where where_;
     _snd_seq *seq_ = nullptr;
     int in_ = -1, out_ = -1;
     PortTable ports_;
+    MaschinePorts maschine_;  // as last found
     std::vector<Source> sources_;
+    std::vector<NoteOns> noteOns_;
     std::vector<bool> failing_;  // by port number
-    bool rescanWanted_ = false;
+    bool rescanWanted_ = false, inputFailed_ = false;
     uint32_t scans_ = 0;
 };
 

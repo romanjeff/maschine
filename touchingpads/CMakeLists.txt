@@ -17,7 +17,7 @@ add_subdirectory(${LAB_DIR}/common common)
 add_subdirectory(${LAB_DIR}/tools/vst3render vst3render)
 
 # All our own sources build with -Werror; the SDK's and vendor code do not.
-file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp io/*.cpp plugin/*.cpp tests/*.cpp)
+file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp io/*.cpp plugin/*.cpp tests/*.cpp tools/*.cpp)
 set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 
 # Everything between the pads and the MIDI messages.
@@ -26,7 +26,12 @@ set(engine_sources core/Curve.cpp core/DestinationLearner.cpp core/Engine.cpp co
 
 # The Hub and what it needs, except for the MIDI connection.
 set(hub_sources ${engine_sources} core/PadReport.cpp core/Preset.cpp core/PresetOut.cpp core/SavedPlace.cpp
-    io/Hub.cpp io/HubPlace.cpp io/HubSend.cpp io/HubThread.cpp io/Log.cpp io/PadSource.cpp io/PinLibrary.cpp)
+    io/FindIoctl.cpp io/Hub.cpp io/HubPlace.cpp io/HubSend.cpp io/HubThread.cpp io/Log.cpp io/NoteLog.cpp io/PadSource.cpp
+    io/PinLibrary.cpp io/Stats.cpp io/ThreadSetup.cpp)
+
+# For the first line of the log. build.sh gives the commit, because it builds from a copy without the repository.
+set(TP_GIT "unknown commit" CACHE STRING "The commit that is built")
+set_property(SOURCE io/Hub.cpp tests/hub_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS TP_VERSION="${PROJECT_VERSION}" TP_GIT="${TP_GIT}")
 
 # The built-in presets, in the order of the Preset knob: presetlist_test checks that none is forgotten.
 # The files themselves go into the plug-in; the source below is written again whenever one of them changes.
@@ -47,13 +52,20 @@ std::span<const std::string_view> touchingpads::builtInPresets() { return kTexts
 ")
 configure_file(${preset_source}.new ${preset_source} COPYONLY)  # leaves an unchanged file alone
 
-lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp plugin/KnobText.cpp
+lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp plugin/Controller.cpp plugin/KnobText.cpp
     ${hub_sources} io/MidiLink.cpp io/PresetList.cpp ${preset_source})
 target_link_libraries(TouchingPads PRIVATE asound pthread ${CMAKE_DL_LIBS})
 target_include_directories(TouchingPads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # Without this, std::to_string and the like leave "unique" symbols in the library, and glibc then never
 # unloads it: an updated plug-in would only be loaded after a restart of Maschine.
 target_compile_options(TouchingPads PRIVATE -fno-gnu-unique)
+
+# What the plug-in's MIDI connection sees, as a program for the device. It is not part of the plug-in.
+add_executable(midilink_probe tools/midilink_probe.cpp tools/ConsoleLog.cpp io/MidiLink.cpp)
+target_include_directories(midilink_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(midilink_probe PRIVATE cxx_std_20)
+target_compile_options(midilink_probe PRIVATE -Wall -Wextra)
+target_link_libraries(midilink_probe PRIVATE asound)
 
 # Each test is one program named <name>_test; build.sh runs every such program it finds.
 function(tp_add_test name)
@@ -84,7 +96,9 @@ tp_add_test(presetout core/Preset.cpp core/PresetOut.cpp)
 tp_add_test(presetlist core/Preset.cpp io/PresetList.cpp ${preset_source})
 target_compile_definitions(presetlist_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 tp_add_test(porttable)
-tp_add_test(log io/Log.cpp io/PinLibrary.cpp)
+tp_add_test(log io/Log.cpp io/PinLibrary.cpp io/ThreadSetup.cpp)
+# What the log says about notes and counters, with a clock of the test's own.
+tp_add_test(explain core/DestinationLearner.cpp io/Log.cpp io/NoteLog.cpp io/PinLibrary.cpp io/Stats.cpp io/ThreadSetup.cpp)
 tp_add_test(padreport core/PadReport.cpp)
 # The Hub with a pretend MIDI connection: the build PC has no ALSA sequencer.
 tp_add_test(hub tests/FakeMidiLink.cpp ${hub_sources})
@@ -102,20 +116,20 @@ add_dependencies(hub_test fakeusb)
 target_compile_definitions(hub_test PRIVATE FAKEUSB="$<TARGET_FILE:fakeusb>")
 target_link_options(hub_test PRIVATE -rdynamic)
 
-tp_add_test(padsource core/PadReport.cpp io/PadSource.cpp io/PinLibrary.cpp)
+tp_add_test(padsource core/PadReport.cpp io/FindIoctl.cpp io/PadSource.cpp io/PinLibrary.cpp)
 add_dependencies(padsource_test fakeusb fakeusb_without_ioctl)
 target_compile_definitions(padsource_test PRIVATE FAKEUSB="$<TARGET_FILE:fakeusb>"
     FAKEUSB_WITHOUT_IOCTL="$<TARGET_FILE:fakeusb_without_ioctl>")
 target_link_options(padsource_test PRIVATE -rdynamic)
 # With the device's own libusb, if it is on this PC; otherwise the test says that it is skipped.
-tp_add_test(realusb core/PadReport.cpp io/PadSource.cpp io/PinLibrary.cpp)
+tp_add_test(realusb core/PadReport.cpp io/FindIoctl.cpp io/PadSource.cpp io/PinLibrary.cpp)
 
 # Loads the built plug-in the way a host does (build.sh passes its path).
 tp_add_test(plugin ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
 target_link_libraries(plugin_test PRIVATE sdk_hosting asound)
 add_dependencies(plugin_test TouchingPads)
 # The plug-in itself with the pretend MIDI connection: the built one has no MIDI on the build PC.
-tp_add_test(pluginmidi plugin/TouchingPads.cpp plugin/KnobText.cpp ${hub_sources} io/PresetList.cpp ${preset_source}
+tp_add_test(pluginmidi plugin/TouchingPads.cpp plugin/Controller.cpp plugin/KnobText.cpp ${hub_sources} io/PresetList.cpp ${preset_source}
     tests/FakeMidiLink.cpp ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
 target_compile_definitions(pluginmidi_test PRIVATE LAB_PLUGIN_VERSION="0")
 target_link_libraries(pluginmidi_test PRIVATE lab_vst sdk_hosting)

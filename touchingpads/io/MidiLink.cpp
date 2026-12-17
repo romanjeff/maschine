@@ -8,9 +8,9 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
-#include <cstring>
 #include <poll.h>
 #include <thread>
+#include <utility>
 
 namespace touchingpads {
 
@@ -47,13 +47,30 @@ int targetOf(snd_seq_t *seq, PortAddress source, const PortTable &ports)
     }
 }
 
+std::string announcementText(const snd_seq_event_t &event)
+{
+    const auto text = [](const snd_seq_addr_t &a) { return std::to_string(a.client) + ":" + std::to_string(a.port); };
+    const auto link = [&] { return text(event.data.connect.sender) + " to " + text(event.data.connect.dest); };
+    switch (event.type) {
+    case SND_SEQ_EVENT_CLIENT_START: return "client " + std::to_string(event.data.addr.client) + " is new";
+    case SND_SEQ_EVENT_CLIENT_EXIT: return "client " + std::to_string(event.data.addr.client) + " is gone";
+    case SND_SEQ_EVENT_CLIENT_CHANGE: return "client " + std::to_string(event.data.addr.client) + " has changed";
+    case SND_SEQ_EVENT_PORT_START: return "port " + text(event.data.addr) + " is new";
+    case SND_SEQ_EVENT_PORT_EXIT: return "port " + text(event.data.addr) + " is gone";
+    case SND_SEQ_EVENT_PORT_CHANGE: return "port " + text(event.data.addr) + " has changed";
+    case SND_SEQ_EVENT_PORT_SUBSCRIBED: return link() + ": connected";
+    case SND_SEQ_EVENT_PORT_UNSUBSCRIBED: return link() + ": disconnected";
+    default: return "type " + std::to_string(event.type);
+    }
+}
+
 } // namespace
 
 bool MidiLink::open()
 {
     if (const int error = snd_seq_open(&seq_, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK); error < 0) {
         seq_ = nullptr;
-        log_.line("ALSA sequencer: cannot open: %s", snd_strerror(error));
+        log_.urgent("ALSA sequencer: cannot open: %s", snd_strerror(error));
         return false;
     }
     snd_seq_set_client_name(seq_, "TouchingPads");
@@ -63,14 +80,14 @@ bool MidiLink::open()
     out_ = snd_seq_create_simple_port(seq_, "send", SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_NO_EXPORT,
                                       SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
     if (in_ < 0 || out_ < 0) {
-        log_.line("ALSA sequencer: cannot create ports");
+        log_.urgent("ALSA sequencer: cannot create ports");
         close();
         return false;
     }
     // The kernel keeps all other events from us: the MIDI clock, for example, would wake the thread all the time.
     const auto letThrough = [this](int type) {
         if (const int error = snd_seq_set_client_event_filter(seq_, type); error < 0)
-            log_.line("ALSA sequencer: event filter for type %d: %s", type, snd_strerror(error));
+            log_.urgent("ALSA sequencer: event filter for type %d: %s", type, snd_strerror(error));
     };
     letThrough(SND_SEQ_EVENT_NOTEON);
     letThrough(SND_SEQ_EVENT_NOTEOFF);
@@ -80,7 +97,10 @@ bool MidiLink::open()
     log_.line("ALSA sequencer: open as client %d, announcements: %s", snd_seq_client_id(seq_),
               error < 0 ? snd_strerror(error) : "OK");
     sources_.clear();
+    noteOns_.clear();
+    maschine_ = {};
     failing_.clear();
+    inputFailed_ = false;
     rescan();
     if (sources_.empty())
         log_.line("no MIDI output of '%s' yet", kMaschineClient);
@@ -118,24 +138,40 @@ void MidiLink::poll(std::vector<OutNote> &out, int64_t now)
             rescanWanted_ = true;
             continue;
         }
+        if (result < 0 && result != -EAGAIN && !std::exchange(inputFailed_, true))
+            log_.urgent("ALSA sequencer: cannot read: %s", snd_strerror(result));
         if (result < 0 || !event)
             break;
-        if (std::find(kAnnouncements.begin(), kAnnouncements.end(), event->type) != kAnnouncements.end())
+        if (std::find(kAnnouncements.begin(), kAnnouncements.end(), event->type) != kAnnouncements.end()) {
             rescanWanted_ = true;
+            if (where_ == Where::Outside)
+                log_.line("announcement: %s", announcementText(*event).c_str());
+        }
         if (event->type != SND_SEQ_EVENT_NOTEON && event->type != SND_SEQ_EVENT_NOTEOFF)
             continue;
         if (rescanWanted_)  // the note may already use the new connection
             rescan();
         const PortAddress from{event->source.client, event->source.port};
+        const bool on = event->type == SND_SEQ_EVENT_NOTEON && event->data.note.velocity > 0;
+        if (on)
+            countNoteOn(from);
         const auto source = std::find_if(sources_.begin(), sources_.end(), [&](const Source &s) { return s.address == from; });
         if (source == sources_.end() || source->target < 0)
             continue;
         const snd_seq_ev_note_t &note = event->data.note;
-        out.push_back({now, source->target, static_cast<uint8_t>(note.channel & 15),
-                       event->type == SND_SEQ_EVENT_NOTEON && note.velocity > 0, note.note, note.velocity});
+        out.push_back({now, source->target, static_cast<uint8_t>(note.channel & 15), on, note.note, note.velocity});
     }
     if (rescanWanted_)
         rescan();
+}
+
+void MidiLink::countNoteOn(PortAddress from)
+{
+    const auto known = std::find_if(noteOns_.begin(), noteOns_.end(), [&](const NoteOns &n) { return n.from == from; });
+    if (known != noteOns_.end())
+        ++known->count;
+    else
+        noteOns_.push_back({from, 1});
 }
 
 bool MidiLink::send(const MidiMsg &message)
@@ -147,7 +183,7 @@ bool MidiLink::send(const MidiMsg &message)
         failing_.resize(port + 1);
     const auto failed = [&](const char *why) {
         if (!failing_[port])
-            log_.line("cannot send to '%s': %s", ports_.name(message.port).c_str(), why);
+            log_.urgent("cannot send to '%s': %s", ports_.name(message.port).c_str(), why);
         failing_[port] = true;
         return false;
     };
@@ -185,7 +221,7 @@ void MidiLink::rescan()
     rescanWanted_ = false;
     ++scans_;
     std::vector<PortTable::Found> hardware;
-    std::vector<PortAddress> maschine;
+    std::vector<ProgramPort> programs;
     snd_seq_client_info_t *client;
     snd_seq_port_info_t *port;
     snd_seq_client_info_alloca(&client);
@@ -196,7 +232,7 @@ void MidiLink::rescan()
         if (id == SND_SEQ_CLIENT_SYSTEM || id == snd_seq_client_id(seq_))
             continue;
         const bool isHardware = snd_seq_client_info_get_type(client) == SND_SEQ_KERNEL_CLIENT;
-        const bool isMaschine = !isHardware && strcmp(snd_seq_client_info_get_name(client), kMaschineClient) == 0;
+        const bool ours = !isHardware && where_ == Where::Inside && isOurThread(snd_seq_client_info_get_pid(client));
         snd_seq_port_info_set_client(port, id);
         snd_seq_port_info_set_port(port, -1);
         while (snd_seq_query_next_port(seq_, port) >= 0) {
@@ -204,18 +240,24 @@ void MidiLink::rescan()
             const unsigned caps = snd_seq_port_info_get_capability(port);
             if (isHardware && has(caps, SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE))
                 hardware.push_back({address, snd_seq_port_info_get_name(port)});
-            if (isMaschine && has(caps, SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ))
-                maschine.push_back(address);
+            if (!isHardware && has(caps, SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ))
+                programs.push_back({address, snd_seq_client_info_get_name(client), ours});
         }
     }
     for (const PortTable::Change &c : ports_.update(hardware))
         log_.line("port %d '%s' %s", c.port, ports_.name(c.port).c_str(), c.present ? "is there" : "is gone");
 
+    MaschinePorts maschine = findMaschine(programs, kMaschineClient);
+    if (maschine != maschine_ && !maschine.ports.empty())
+        log_.line("Maschine's MIDI output is client %d '%s' with %zu ports, found by its %s", maschine.ports[0].client,
+                  maschine.client.c_str(), maschine.ports.size(), maschine.byProcess ? "process id" : "name");
+    maschine_ = std::move(maschine);
+
     std::vector<Source> sources;
-    for (const PortAddress &address : maschine) {
+    for (const PortAddress &address : maschine_.ports) {
         const int error = snd_seq_connect_from(seq_, in_, address.client, address.port);
         if (error < 0 && error != -EBUSY) {  // busy: already subscribed
-            log_.line("cannot listen to Maschine's port %d:%d: %s", address.client, address.port, snd_strerror(error));
+            log_.urgent("cannot listen to Maschine's port %d:%d: %s", address.client, address.port, snd_strerror(error));
             continue;
         }
         const Source source{address, targetOf(seq_, address, ports_)};
