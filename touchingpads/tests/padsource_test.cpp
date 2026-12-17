@@ -3,7 +3,6 @@
 #include "tests/Check.h"
 #include "tests/FakeKernel.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -44,6 +43,12 @@ void refusesUnknownLibusb()
     void *strange = dlopen(FAKEUSB_WITHOUT_IOCTL, RTLD_NOW);
     CHECK(strange);
     CHECK(refuses("0 ioctl pointers"));
+
+    // A second one is in the way even if it has no such pointer: it shows that this is not the setup we know.
+    void *known = dlopen(FAKEUSB, RTLD_NOW);
+    CHECK(known && known != strange);
+    CHECK(refuses("2 libusbs"));
+    dlclose(known);
     dlclose(strange);
 
     // Two copies of libusb: which one reads the panel?
@@ -53,7 +58,7 @@ void refusesUnknownLibusb()
     std::filesystem::copy_file(FAKEUSB, copy);
     void *first = dlopen(FAKEUSB, RTLD_NOW), *second = dlopen(copy.c_str(), RTLD_NOW);
     CHECK(first && second && first != second);
-    CHECK(refuses("2 ioctl pointers"));
+    CHECK(refuses("2 libusbs"));
     dlclose(second);
     dlclose(first);
     std::filesystem::remove_all(dir);
@@ -174,18 +179,33 @@ void someoneElseHooks(void *libusb)
     CHECK(fake::reap(kPads));
 }
 
+/// The page with libusb's pointer cannot be made read-only again: everything works, but it is reported.
+void protectionNotRestored()
+{
+    PadSource source;
+    std::string why;
+    CHECK(source.start(why) && !source.leftWritable());
+    source.stop();
+    CHECK(!source.leftWritable());
+
+    fake::refuseReadOnly = true;
+    CHECK(source.start(why) && source.hooked() && source.leftWritable());
+    CHECK(fake::reap(kPads) && popAll(source).size() == 2);
+    fake::refuseReadOnly = false;
+    source.stop();
+    CHECK(!source.hooked() && !source.leftWritable());  // stop has put it right
+
+    CHECK(source.start(why) && !source.leftWritable());
+    fake::refuseReadOnly = true;
+    source.stop();
+    CHECK(!source.hooked() && source.leftWritable());
+    fake::refuseReadOnly = false;
+}
+
 /// Two USB threads run flat out while the source is switched on and off.
 void switchesUnderLoad()
 {
-    std::atomic<bool> go{true};
-    std::atomic<long> good{0}, bad{0};
-    const auto usb = [&] {
-        while (go) {
-            ++(fake::reap({0x02, 1, 0x41, 0x00}) ? good : bad);
-            std::this_thread::sleep_for(std::chrono::microseconds(20));
-        }
-    };
-    std::thread t1(usb), t2(usb);
+    fake::Load load({0x02, 1, 0x41, 0x00});
     size_t seen = 0;
     for (int i = 0; i < 40; ++i) {
         PadSource source;
@@ -201,11 +221,9 @@ void switchesUnderLoad()
         source.stop();
         CHECK(!source.hooked());
     }
-    go = false;
-    t1.join();
-    t2.join();
-    printf("  %ld transfers under load, %zu pad events seen\n", good.load(), seen);
-    CHECK(bad == 0 && good > 1000 && seen > 500);
+    load.stop();
+    printf("  %ld transfers under load, %zu pad events seen\n", load.good(), seen);
+    CHECK(load.bad() == 0 && load.good() > 1000 && seen > 500);
 }
 
 } // namespace
@@ -217,6 +235,7 @@ int main()
     if (!libusb) { printf("%s\n", dlerror()); return 2; }
     readsPads();
     fullQueue();
+    protectionNotRestored();
     someoneElseHooks(libusb);
     switchesUnderLoad();
 

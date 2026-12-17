@@ -41,13 +41,16 @@ public:
     /// passes calls on, and the next start uses it again.
     bool hooked() const { return hooked_; }
 
+    /// The page with libusb's pointer could not be made read-only again. Pads work all the same.
+    bool leftWritable() const { return leftWritable_; }
+
 private:
     bool hook(void **slot, std::string &why);
 
     void *libusb_ = nullptr;  // a reference, so that slot_ stays valid; null when stopped
     void **slot_ = nullptr;
     int slotProtection_ = 0;
-    bool hooked_ = false;
+    bool hooked_ = false, leftWritable_ = false;
     std::array<PadEvent, kMaxPadEvents> events_{};  // of the last report taken from the queue
     int count_ = 0, next_ = 0;
 };

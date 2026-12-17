@@ -1,10 +1,11 @@
 // The Hub with a pretend MIDI connection: learning, knobs, and instances coming and going.
 #include "io/Hub.h"
 #include "tests/Check.h"
+#include "tests/FakeKernel.h"
 #include "tests/FakeMidiLink.h"
+#include "tests/LogFolder.h"
 
 #include <chrono>
-#include <cstdlib>
 #include <functional>
 #include <string>
 #include <thread>
@@ -265,17 +266,53 @@ void withoutMidi()
     fake::openWorks = true;
 }
 
+/// The pads come through a pretend libusb from here on.
+void padTrouble(const LogFolder &logs)
+{
+    CHECK(fake::loadLibusb(FAKEUSB));
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    CHECK(logs.waitFor("pad pressure: on\n", 1));
+    fake::stall = true;
+    sleepMs(20);
+    for (int i = 0; i < 1500; ++i)
+        CHECK(fake::reap({0x02, 5, 0x41, 0x23}));
+    fake::stall = false;
+    CHECK(logs.waitFor("pad queue full, reports dropped: 476\n", 1));  // now, not only at the end
+    sleepMs(250);
+    CHECK(logs.count("pad queue full") == 1);
+    hub.remove(a);
+
+    // A page that stays writable is worth one line, whether it happens at the start or at the end.
+    constexpr const char *kWritable = "could not make libusb's table read-only again";
+    CHECK(logs.count(kWritable) == 0);
+    fake::refuseReadOnly = true;
+    int b = hub.add();
+    CHECK(logs.waitFor(kWritable, 1));
+    fake::refuseReadOnly = false;
+    hub.remove(b);
+    CHECK(logs.count(kWritable) == 1);
+    b = hub.add();
+    CHECK(logs.waitFor("pad pressure: on\n", 3));
+    fake::refuseReadOnly = true;
+    hub.remove(b);
+    CHECK(logs.count(kWritable) == 2);
+    fake::refuseReadOnly = false;
+}
+
 } // namespace
 
 int main()
 {
-    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
+    const LogFolder logs;
+    logs.use();
     learnsAndSends();
     portGoesAndReturns();
     comesAndGoes();
     removedWhilePlaying();
     limits();
     withoutMidi();
+    padTrouble(logs);
     printf("hub_test: %d failed\n", checkFailures);
     return checkExit();
 }

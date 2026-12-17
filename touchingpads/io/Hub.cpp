@@ -20,6 +20,7 @@ constexpr int64_t kRetryNs = 1'000'000'000;
 constexpr int kPriority = 5;  // modest real-time priority, far below audio
 constexpr int kMaxNotesPerWake = 1024;  // the whole queue
 constexpr int kMaxPadEventsPerWake = 4096;
+constexpr char kLeftWritable[] = "could not make libusb's table read-only again; the pads work all the same";
 
 // TEMPORARY, to try out the learned destination; Task 7 replaces it by the preset's knobs.
 constexpr int kTestKnob = 8;  // knob "CC 1"
@@ -133,6 +134,9 @@ void Hub::main()
         log_.line("pad pressure: on");
     else
         log_.line("no pad pressure: %s", why.c_str());
+    const bool writableAtStart = pads.leftWritable();
+    if (writableAtStart)
+        log_.line(kLeftWritable);
     uint64_t padEvents = 0;
 
     DestinationLearner learner;
@@ -140,7 +144,7 @@ void Hub::main()
     std::array<int, kMaxInstances> states{};
     std::vector<HostNote> in;
     std::vector<OutNote> out;
-    uint32_t droppedSeen = dropped_;
+    uint32_t droppedSeen = dropped_, padsDroppedSeen = 0;
     for (bool last = false; !last;) {
         last = !running_;
         if (!last)
@@ -186,9 +190,15 @@ void Hub::main()
             log_.line("note queue full, notes dropped: %u", dropped - droppedSeen);
             droppedSeen = dropped;
         }
+        if (const uint32_t dropped = pads.dropped(); padsOn && dropped != padsDroppedSeen) {
+            log_.line("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
+            padsDroppedSeen = dropped;
+        }
     }
     if (padsOn)
         log_.line("pad events: %llu, reports dropped: %u", static_cast<unsigned long long>(padEvents), pads.dropped());
+    if (pads.leftWritable() && !writableAtStart)
+        log_.line(kLeftWritable);
     if (pads.hooked())
         log_.line("could not unhook libusb; the hook stays and only passes calls on");
     link_.close();

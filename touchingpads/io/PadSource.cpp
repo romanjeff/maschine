@@ -162,6 +162,10 @@ bool PadSource::start(std::string &why)
         why = "libusb is not loaded";
         return false;
     }
+    if (found.libraries != 1) {
+        why = std::to_string(found.libraries) + " libusbs are loaded, not 1 (one is " + found.path + ")";
+        return false;
+    }
     if (found.pointers != 1) {
         why = std::to_string(found.pointers) + " ioctl pointers in libusb, not 1 (" + found.path + ")";
         return false;
@@ -215,7 +219,7 @@ bool PadSource::hook(void **slot, std::string &why)
         return false;
     }
     const bool replaced = replace(slot, current, hookAddress());
-    protect(slot, slotProtection_);
+    leftWritable_ = !protect(slot, slotProtection_);
     if (!replaced)
         why = "someone else has just changed libusb's pointer";
     return replaced;
@@ -229,7 +233,7 @@ void PadSource::stop()
     // If someone else has hooked libusb since, our function stays in their chain.
     if (read(slot_) == hookAddress() && protect(slot_, slotProtection_ | PROT_WRITE)) {
         hooked_ = !replace(slot_, hookAddress(), reinterpret_cast<void *>(realIoctl.load()));
-        protect(slot_, slotProtection_);
+        leftWritable_ = !protect(slot_, slotProtection_);
     }
     slot_ = nullptr;
     dlclose(libusb_);

@@ -1,18 +1,26 @@
-// Plays the kernel and libusb's caller: answers the ioctl of the fake libusb (tests/fakeusb.cpp).
+// Plays the kernel and libusb's caller: answers the ioctl of the fake libusb (tests/fakeusb.cpp), and mprotect.
 // Include it in one source file of a program linked with -rdynamic, so that the fake libusb finds this ioctl.
 #pragma once
 
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <dlfcn.h>
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace fake {
 
 inline thread_local usbdevfs_urb *nextUrb = nullptr;
+inline std::atomic<bool> refuseReadOnly{false};  // memory cannot be made read-only
 inline int (*reapFunction)(unsigned long, usbdevfs_urb **) = nullptr;
 
 constexpr int kErrnoOnSuccess = 1234;  // the real one may leave anything there
@@ -49,6 +57,35 @@ inline bool reapNothing()
     return reapFunction(USBDEVFS_REAPURBNDELAY, &none) == -1 && errno == EAGAIN && !none;
 }
 
+/// Two USB threads that collect the same report flat out, from construction to stop.
+class Load {
+public:
+    explicit Load(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
+    ~Load() { stop(); }
+    void stop()
+    {
+        go_ = false;
+        for (std::thread *t : {&first_, &second_})
+            if (t->joinable())
+                t->join();
+    }
+    long good() const { return good_; }  // transfers that libusb got unchanged
+    long bad() const { return bad_; }
+
+private:
+    void run()
+    {
+        while (go_) {
+            ++(reap(bytes_) ? good_ : bad_);
+            std::this_thread::sleep_for(std::chrono::microseconds(20));
+        }
+    }
+    const std::vector<uint8_t> bytes_;
+    std::atomic<bool> go_{true};
+    std::atomic<long> good_{0}, bad_{0};
+    std::thread first_{[this] { run(); }}, second_{[this] { run(); }};  // last: they use the rest
+};
+
 } // namespace fake
 
 extern "C" __attribute__((visibility("default"))) int ioctl(int, unsigned long request, ...) noexcept
@@ -69,4 +106,14 @@ extern "C" __attribute__((visibility("default"))) int ioctl(int, unsigned long r
     fake::nextUrb = nullptr;
     errno = fake::kErrnoOnSuccess;
     return 0;
+}
+
+/// In place of glibc's, for calls from outside glibc.
+extern "C" __attribute__((visibility("default"))) int mprotect(void *start, size_t size, int protection) noexcept
+{
+    if (fake::refuseReadOnly && !(protection & PROT_WRITE)) {
+        errno = ENOMEM;
+        return -1;
+    }
+    return static_cast<int>(syscall(SYS_mprotect, start, size, protection));
 }

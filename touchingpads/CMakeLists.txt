@@ -57,6 +57,10 @@ set_target_properties(fakeusb PROPERTIES OUTPUT_NAME usb-1.0 SOVERSION 0)
 set_target_properties(fakeusb_without_ioctl PROPERTIES OUTPUT_NAME usb-1.0.so.strange)
 target_compile_definitions(fakeusb_without_ioctl PRIVATE NO_IOCTL)
 
+add_dependencies(hub_test fakeusb)
+target_compile_definitions(hub_test PRIVATE FAKEUSB="$<TARGET_FILE:fakeusb>")
+target_link_options(hub_test PRIVATE -rdynamic)
+
 tp_add_test(padsource core/PadReport.cpp io/PadSource.cpp io/PinLibrary.cpp)
 add_dependencies(padsource_test fakeusb fakeusb_without_ioctl)
 target_compile_definitions(padsource_test PRIVATE FAKEUSB="$<TARGET_FILE:fakeusb>"
