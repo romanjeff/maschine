@@ -1,6 +1,6 @@
 # USB audio and built-in audio at the same time on Maschine+
 
-Research of 2026-12-16, done with the device switched off. **Nothing here has been measured on the device.** Full findings with sources: `research.json`.
+Research of 2026-12-16. Only what is under "Measured" comes from the device; the rest is calculated or documented. Full findings with sources: `research.json`.
 
 ## Goals
 1. Use the built-in inputs/outputs and a class-compliant USB device together (project 3).
@@ -53,3 +53,14 @@ Owned: bento, OP-XY, Tonverk, Analog Four MKII, Syntakt, Digitone II. Nothing me
 
 Sources: 1010music release notes v1.5.30; synthtopia.com and synth-news.com on OP-XY OS 1.2.0; research.json for Elektron.
 Order: bento and OP-XY first, then one Overbridge box (Syntakt or Analog Four MKII).
+
+## Measured on the Maschine+ (2026-12-17, 3.7.3, no USB device attached)
+
+- `hw:Plus` is itself a USB device: 4 out, 2 in, 24 bit in S32_LE, 44.1-96 kHz, asynchronous with its own feedback endpoint. Maschine runs it at 44.1 kHz, 128 x 2.
+- One USB controller (`xhci_hcd`, one interrupt, all on core 1) serves the pads, built-in audio and any USB device.
+- `snd-aloop.ko` exists on the release image, so the virtual sound card fallback needs no extra kernel module.
+- Card "MAS" is the MIDI side of the port to a computer; it has no audio.
+
+## Decision
+
+The user asked for this to be built alongside TouchingPads (2026-12-17). Approach: bridge plug-in, capture first. Work happens on branch `usb-audio`.
