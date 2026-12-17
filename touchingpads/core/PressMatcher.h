@@ -37,6 +37,8 @@ public:
 
     /// True for a press or a pressure that can have given this velocity, as far as known.
     bool fits(int value, int velocity) const;
+    /// Stricter: within 1, which all measured notes are, and only if the map is trusted.
+    bool matches(int value, int velocity) const;
     int pressValue(int pad) const { return presses_[pad].value; }
 
 private:

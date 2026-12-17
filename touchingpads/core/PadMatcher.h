@@ -17,23 +17,31 @@
 namespace touchingpads {
 
 /// The rules for a new note, in this order. "Expected" is the velocity that the VelocityMap expects for a
-/// press; "fits" is at most 4 off. Once the map is not trusted, every velocity fits and contradicts nothing.
+/// press or a pressure. While the map is not trusted, velocity says nothing: rule 1 takes any, and the rest
+/// goes by pitch alone. An arp's notes have the velocity of the pad's pressure, sometimes of the one before a
+/// change that has only just come; an arpeggiated Harmonizer's added notes have that of the press. So a held
+/// pad MATCHES a note that is within 1 of what is expected from its press or one of its last two pressures,
+/// and is CLEARLY OFF if the note is more than 4 off all three.
 ///
 /// 1. Presses of the last 6 ms that have no notes yet. Notes of one block and one velocity are one group.
-///    Of the presses that the velocity fits:
-///    - as many as the group has notes, and at least two: one note each, rising pitch to rising pad order;
-///    - otherwise all notes go to the nearest one, or to the earliest if several are within 1 of the
-///      nearest or the map is not trusted.
+///    - As many presses within 1 of the velocity as the group has notes, and at least two: one note each,
+///      rising pitch to rising pad order.
+///    - Otherwise all notes go to the nearest press within 4, or to the earliest if several are within 1 of
+///      the nearest or the map is not trusted.
 ///    The pad then remembers these notes instead of earlier ones. If the first one has moved by whole octaves,
 ///    the notes of all pads move along; if by anything else, the other pads' notes are forgotten. The instance
 ///    of the notes owns the pads until none is held. The other rules are for owners only.
-/// 2. Held pads that remember the pitch, or else the pitch 12, 24, ... lower (arp octaves). No pad if the
-///    velocity contradicts it: more than 4 off the press and the last two pressures of each such pad. An arp's
-///    notes have the velocity of the pressure, sometimes of the one before a change that has only just come; an
-///    arpeggiated Harmonizer's added notes have that of the press.
+///    A press that got only a note with a wrong velocity speaks against the map. Known limit: a pattern in the
+///    instance being played can look like that; three such presses in a row make the map untrusted for a while.
+/// 2. Held pads that remember the pitch, or else the pitch 12, 24, ... lower (arp octaves). If they are all
+///    clearly off: the one held pad that matches, if all others are clearly off, else no pad.
+/// 2b. A pitch that no held pad remembers: the one held pad that matches, if all others are clearly off and the
+///    same was true for this pitch and pad before, since the pad's press. The pad does not remember the pitch:
+///    it may be a pattern's, matching by chance.
 /// 3. Unknown pads: held, without a note near the press, and nothing they remember has sounded since. The
 ///    pitches that no pad explains are collected until the held pads change. When one repeats and there are as
-///    many as unknown pads, they belong together, rising pitch to rising pad order.
+///    many as unknown pads, they belong together, rising pitch to rising pad order; unless rule 2b has given one
+///    of them to another pad.
 /// 4. The hardest pressed pad if Maschine is stopped, none if it plays (probably a pattern).
 ///
 /// Pads and notes come through two queues, so an event may be read after a later one, and a block note by
@@ -82,12 +90,20 @@ private:
         uint16_t pads;  // one bit each
         bool hardest;
     };
+    // A pitch that no pad remembers, and the pad whose velocity it had (rule 2b).
+    struct Match {
+        int instance;
+        uint8_t pitch;
+        int pad;
+        bool repeated;
+    };
     struct State {
         std::array<Pad, kPads> pads;
         std::vector<int> owners;
         std::vector<int> played;                         // instances that ever got the notes of a press
         std::vector<Sounding> sounding;                  // oldest first
         std::vector<std::pair<int, uint8_t>> unmatched;  // instance and pitch, since the held pads changed
+        std::vector<Match> matches;                      // one for each instance and pitch at most
         PressMatcher presses;
 
         void apply(const PadEvent &event);
@@ -101,7 +117,10 @@ private:
         void play(int pad, int instance, uint8_t pitch, bool first);
         Sounding follow(const HostNote &note);
         uint16_t rememberedBy(const HostNote &note) const;
-        bool contradicted(uint16_t its, const HostNote &note) const;
+        bool elsewhere(int pad, int instance) const;
+        bool clearlyOff(int pad, int velocity) const;
+        int onlyMatch(const HostNote &note) const;
+        int repeatedMatch(const HostNote &note);
         bool pairUnknown(const HostNote &note);
         void end(const HostNote &note);
     };

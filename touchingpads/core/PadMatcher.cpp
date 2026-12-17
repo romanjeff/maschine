@@ -138,6 +138,7 @@ void PadMatcher::State::apply(const PadEvent &event)
         pad.held = true;
         pad.noted = pad.sounded = false;
         unmatched.clear();
+        std::erase_if(matches, [&](const Match &m) { return m.pad == event.pad; });
         for (Sounding &s : sounding)  // what still sounds from the press before does not follow this one
             s.pads &= static_cast<uint16_t>(~bit(event.pad));
         break;
@@ -146,8 +147,10 @@ void PadMatcher::State::apply(const PadEvent &event)
         pad.held = false;
         pad.value = pad.valueBefore = 0;
         unmatched.clear();
-        if (!anyHeld())
+        if (!anyHeld()) {
             owners.clear();
+            matches.clear();
+        }
         break;
     case 4:
         pad.valueBefore = pad.value;
@@ -195,6 +198,7 @@ void PadMatcher::State::forget(int instance)
     std::erase(played, instance);
     std::erase_if(sounding, [&](const Sounding &s) { return s.instance == instance; });
     std::erase_if(unmatched, [&](const auto &u) { return u.first == instance; });
+    std::erase_if(matches, [&](const Match &m) { return m.instance == instance; });
     for (Pad &p : pads)
         if (p.instance == instance) {
             p.instance = -1;
@@ -274,12 +278,23 @@ PadMatcher::Sounding PadMatcher::State::follow(const HostNote &note)
     if (!owns(note.instance))
         return s;
     if (const uint16_t its = rememberedBy(note)) {
+        bool allOff = true;
         for (int p = 0; p < kPads; ++p)
-            if (its & bit(p))
+            if (its & bit(p)) {
                 pads[p].sounded = true;
-        if (!contradicted(its, note))
+                allOff &= clearlyOff(p, note.velocity);
+            }
+        if (!allOff)
             s.pads = its;
-    } else if (pairUnknown(note))
+        else if (const int pad = onlyMatch(note); pad != kNoPad)
+            s.pads = bit(pad);
+        return s;
+    }
+    const int matching = repeatedMatch(note);
+    const bool paired = pairUnknown(note);  // in any case: it makes pads remember
+    if (matching != kNoPad)
+        s.pads = bit(matching);
+    else if (paired)
         s.pads = rememberedBy(note);
     else
         s.hardest = !note.playing;
@@ -299,15 +314,52 @@ uint16_t PadMatcher::State::rememberedBy(const HostNote &note) const
     return 0;
 }
 
-/// The velocity speaks against all these pads. Without two pressures yet, a pad cannot be ruled out.
-bool PadMatcher::State::contradicted(uint16_t its, const HostNote &note) const
+/// The pad's press has played another instance.
+bool PadMatcher::State::elsewhere(int pad, int instance) const { return pads[pad].noted && pads[pad].instance != instance; }
+
+/// Without two pressures yet, a pad cannot be ruled out.
+bool PadMatcher::State::clearlyOff(int pad, int velocity) const
 {
-    for (int p = 0; p < kPads; ++p)
-        if (its & bit(p))
-            for (const int value : {presses.pressValue(p), int{pads[p].value}, int{pads[p].valueBefore}})
-                if (value == 0 || presses.fits(value, note.velocity))
-                    return false;
+    for (const int value : {presses.pressValue(pad), int{pads[pad].value}, int{pads[pad].valueBefore}})
+        if (value == 0 || presses.fits(value, velocity))
+            return false;
     return true;
+}
+
+/// The held pad that matches the note's velocity, if all others are clearly off.
+int PadMatcher::State::onlyMatch(const HostNote &note) const
+{
+    int only = kNoPad;
+    for (int p = 0; p < kPads; ++p) {
+        if (!pads[p].held || elsewhere(p, note.instance) || clearlyOff(p, note.velocity))
+            continue;
+        bool match = false;
+        for (const int value : {presses.pressValue(p), int{pads[p].value}, int{pads[p].valueBefore}})
+            match |= value != 0 && presses.matches(value, note.velocity);
+        if (!match || only != kNoPad)
+            return kNoPad;
+        only = p;
+    }
+    return only;
+}
+
+/// Rule 2b. Keeps the match for the next time.
+int PadMatcher::State::repeatedMatch(const HostNote &note)
+{
+    const int pad = onlyMatch(note);
+    if (pad == kNoPad)
+        return kNoPad;
+    const auto known = std::find_if(matches.begin(), matches.end(),
+                                    [&](const Match &m) { return m.instance == note.instance && m.pitch == note.pitch; });
+    if (known == matches.end())
+        matches.push_back({note.instance, note.pitch, pad, false});
+    else if (known->pad != pad)
+        *known = {note.instance, note.pitch, pad, false};
+    else {
+        known->repeated = true;
+        return pad;
+    }
+    return kNoPad;
 }
 
 /// Rule 3. True if the note now belongs to a pad.
@@ -316,8 +368,7 @@ bool PadMatcher::State::pairUnknown(const HostNote &note)
     std::vector<int> unknown;
     for (int p = 0; p < kPads; ++p) {
         const Pad &pad = pads[p];
-        const bool elsewhere = pad.noted && pad.instance != note.instance;  // its press played another instance
-        if (pad.held && !elsewhere && !(pad.remembers(note.instance) && pad.sounded))
+        if (pad.held && !elsewhere(p, note.instance) && !(pad.remembers(note.instance) && pad.sounded))
             unknown.push_back(p);
     }
     const std::pair<int, uint8_t> seen{note.instance, note.pitch};
@@ -333,6 +384,10 @@ bool PadMatcher::State::pairUnknown(const HostNote &note)
         return false;
     std::sort(pitches.begin(), pitches.end());
     std::sort(unknown.begin(), unknown.end(), lower);
+    for (size_t i = 0; i < unknown.size(); ++i)
+        for (const Match &m : matches)
+            if (m.repeated && m.instance == note.instance && m.pitch == pitches[i] && m.pad != unknown[i])
+                return false;
     for (size_t i = 0; i < unknown.size(); ++i)
         pads[unknown[i]].remember(note.instance, pitches[i]);
     std::erase_if(unmatched, [&](const auto &u) { return u.first == note.instance; });
