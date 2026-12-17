@@ -26,6 +26,9 @@ You need a Maschine+ with Custom VSTs unlocked and switched on (SETTINGS > SYSTE
 Why two notes: one that goes to another synth at the same moment and equally hard could be a coincidence. If the notes
 go out transposed, the two must be different ones. Two notes of a chord will do.
 
+Outside Keyboard mode each pad plays its own Sound, so press the same pad twice. With a transposed MIDI output that is
+not enough: switch to Keyboard mode and play two different keys.
+
 Aftertouch must also be assigned to something in the synth's own sound. The comments at the top of each file in
 `presets/` say what to set on that synth.
 
@@ -146,7 +149,7 @@ update".
 **No pressure**
 
 1. Output on page 5 must show a port and channel. If it says "play two notes" or "(not connected)", check the port on
-   CHANNEL > Output > MIDI and the cable, then play two different notes. If it says "no MIDI", restart Maschine.
+   CHANNEL > Output > MIDI and the cable, then play two notes (see "Why two notes" above). If it says "no MIDI", restart Maschine.
 2. Turn a knob on page 2. If the synth ignores that too, check its channel and whether it receives CCs.
 3. If the knobs work: is aftertouch assigned to something in the synth's sound? Does Pressure mode suit the synth? Is
    Pressure start too high?
@@ -158,8 +161,8 @@ note in the same few milliseconds as a pad press can briefly take that pad's pre
 
 **The wrong synth answers**
 
-1. Look at Output on page 5. After a change on the CHANNEL page the plug-in follows after two notes, so play two different ones.
-2. If Output stays wrong, stop the pattern and play two different notes, one after the other. When two Sounds play the same notes at the same
+1. Look at Output on page 5. After a change on the CHANNEL page the plug-in follows after two notes, so play two.
+2. If Output stays wrong, stop the pattern and play two notes, one after the other. When two Sounds play the same notes at the same
    time, the plug-in cannot tell them apart and stays where it was.
 3. If Output is right, look for a second synth or track that listens to the same port and channel.
 
