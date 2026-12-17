@@ -53,15 +53,11 @@ void Hub::takePlace(int instance, Engine &engine, Watched &w)
         w.applyLoaded = false;
         if (find() < 0)
             engine.restore(instance, {});  // the old place is not the project's
-    } else if (w.waiting) {
-        const DestinationLearner &learner = engine.destinations();
-        if (learner.destination(instance).known()) {  // a note was learned: it wins once it cannot be withdrawn
-            if (learner.settled(instance, nowNs())) {
-                w.waiting = false;
-                w.textPending = true;
-            }
-        } else if (link_.scans() != w.placeScan)
-            find();
+    } else if (w.waiting && !engine.destinations().destination(instance).known() && link_.scans() != w.placeScan) {
+        // A note that is learned does not end the waiting: it can be withdrawn for 20 ms, and nothing can say in time
+        // that it is not. Once it cannot be, the destination only becomes unknown through a new load or a removal,
+        // and a new load replaces pending; until then publish() prefers the known destination.
+        find();
     }
 }
 

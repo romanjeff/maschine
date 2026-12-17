@@ -197,7 +197,7 @@ std::string Hub::outputText(int instance)
     const std::lock_guard lock(textMutex_);
     const Slot &slot = slots_[instance];
     if (unseen(slot))  // what was loaded is the latest, whatever the Hub thread last published
-        return slot.loaded.empty() ? "play a note" : placeText(slot.loaded, false);
+        return slot.loaded.empty() ? "play a note" : placeText(slot.loaded, true);  // not looked for yet: no "(not connected)"
     return slot.text.empty() ? "play a note" : slot.text;
 }
 

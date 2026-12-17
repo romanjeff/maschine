@@ -23,8 +23,6 @@ public:
     Destination destination(int instance) const;
     int transpose(int instance) const;    // out pitch minus host pitch; 0 until learned
     int64_t delayNs(int instance) const;  // of the last match: out note minus host note
-    /// Whether no note that is still open can take the instance's destination away. True if it has none.
-    bool settled(int instance, int64_t now) const;
     void restore(int instance, Destination destination);  // from a saved project
     void remove(int instance);
 

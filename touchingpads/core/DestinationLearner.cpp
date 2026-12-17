@@ -58,13 +58,6 @@ Destination DestinationLearner::destination(int instance) const { return current
 int DestinationLearner::transpose(int instance) const { return current(instance).transpose; }
 int64_t DestinationLearner::delayNs(int instance) const { return current(instance).delayNs; }
 
-bool DestinationLearner::settled(int instance, int64_t now) const
-{
-    current(instance);  // brings the matches up to date
-    return std::none_of(outs_.begin(), outs_.end(),
-                        [&](const Out &o) { return o.instance == instance && now - o.note.ns <= kWindowNs; });
-}
-
 void DestinationLearner::restore(int instance, Destination destination)
 {
     if (instance < 0)

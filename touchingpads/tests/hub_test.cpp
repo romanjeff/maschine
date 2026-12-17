@@ -45,11 +45,13 @@ size_t sentCount()
 
 HostNote note(int instance, int velocity) { return {nowNs(), instance, true, 60, static_cast<uint8_t>(velocity), false}; }
 
-void leavesMaschine(int channel, int velocity)
+void leavesMaschineAt(int64_t ns, int channel, int velocity)
 {
     const std::lock_guard lock(fake::mutex);
-    fake::incoming.push_back({nowNs(), 0, static_cast<uint8_t>(channel), true, 60, static_cast<uint8_t>(velocity)});
+    fake::incoming.push_back({ns, 0, static_cast<uint8_t>(channel), true, 60, static_cast<uint8_t>(velocity)});
 }
+
+void leavesMaschine(int channel, int velocity) { leavesMaschineAt(nowNs(), channel, velocity); }
 
 void learnsAndSends()
 {
@@ -323,23 +325,47 @@ void loadsPlace()
     CHECK(takeSent()[0].status == 0xB2);
     hub.remove(a);
 
-    // A match that is withdrawn within its window does not take the project's place with it.
+    // Right after a load the Hub has not looked for the port: no "(not connected)" yet.
     fake::portIsThere = false;
+    fake::stall = true;
+    sleepMs(10);
     a = hub.add();
     hub.loadPlace(a, {"Fake Synth", 2});
+    CHECK(hub.outputText(a) == "Fake Synth ch 3");
+    fake::stall = false;
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
-    hub.pushNote(note(a, 80));
-    leavesMaschine(1, 80);
-    sleepMs(7);
-    leavesMaschine(2, 80);  // two places for one note: unclear
-    sleepMs(100);
-    CHECK(hub.outputText(a) == "Fake Synth ch 3 (not connected)");
-    CHECK(hub.savedPlace(a) == placeOf(2));
-    fake::portIsThere = true;
-    fake::rescan = true;
-    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3"; }));
-    CHECK(hub.savedPlace(a) == placeOf(2));
     hub.remove(a);
+
+    // A match that is withdrawn within its window does not take the project's place with it, however late the Hub
+    // thread is: it reads the contradicting note only after the window has passed by the clock. Gap -1: none comes.
+    for (const int gapMs : {7, 19, -1}) {
+        fake::portIsThere = false;
+        a = hub.add();
+        hub.loadPlace(a, {"Fake Synth", 2});
+        CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
+        const int64_t start = nowNs();
+        hub.pushNote({start, a, true, 60, 80, false});
+        leavesMaschineAt(start + 1'000'000, 1, 80);
+        CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 2 (not connected)"; }));  // learned
+        fake::stall = true;
+        sleepMs(10);
+        if (gapMs >= 0)
+            leavesMaschineAt(start + (1 + gapMs) * 1'000'000LL, 2, 80);  // two places for one note: unclear
+        sleepMs(40);
+        fake::stall = false;
+        const char *shown = gapMs >= 0 ? "Fake Synth ch 3 (not connected)" : "Fake Synth ch 2 (not connected)";
+        const SavedPlace saved = placeOf(gapMs >= 0 ? 2 : 1);
+        CHECK(eventually([&] { return hub.outputText(a) == shown; }));
+        sleepMs(30);
+        CHECK(hub.outputText(a) == shown);
+        CHECK(hub.savedPlace(a) == saved);
+        fake::portIsThere = true;
+        fake::rescan = true;
+        sleepMs(50);
+        CHECK(hub.outputText(a) == (gapMs >= 0 ? "Fake Synth ch 3" : "Fake Synth ch 2"));  // a learned place wins for good
+        CHECK(hub.savedPlace(a) == saved);
+        hub.remove(a);
+    }
 
     // A note that is learned before the port appears wins over the place of the project.
     fake::portIsThere = false;
