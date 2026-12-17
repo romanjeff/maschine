@@ -14,6 +14,7 @@ namespace {
 // The functions that read a part of the file return what is wrong with it, or "" if nothing is.
 
 constexpr std::string_view kSpaces = " \t";
+constexpr int kDataEntry = 6;  // the CC that carries the value of an NRPN
 constexpr char kTargets[] = "write what the knob sends as in 'cc 70', 'cc 29 61' or 'nrpn 1 20'";
 
 std::string_view trim(std::string_view s)
@@ -94,7 +95,7 @@ std::string readCc(std::string_view word, int &cc)
         return start + " is not a knob: 120 to 127 are commands such as All Notes Off";
     if (cc == 0 || cc == 32)
         return start + " cannot be used here: it selects banks";
-    if (cc == 6 || cc == 38 || (cc >= 96 && cc <= 101))
+    if (cc == kDataEntry || cc == 38 || (cc >= 96 && cc <= 101))
         return start + " cannot be used here: it is a part of NRPN messages";
     return "";
 }
@@ -110,6 +111,10 @@ std::string readTarget(std::string_view text, Knob &knob)
     }
     if (words.size() < 2 || words.size() > 3 || words[0] != "cc")
         return shown(text) + " is not clear: " + kTargets;
+    if (words.size() == 2 && numberOf(words[1]) == kDataEntry) {  // parsePreset looks whether the preset has NRPNs
+        knob.cc = kDataEntry;
+        return "";
+    }
     wrong = readCc(words[1], knob.cc);
     if (!wrong.empty() || words.size() == 2)
         return wrong;
@@ -294,6 +299,7 @@ std::optional<Preset> parsePreset(std::string_view text, std::string &error)
     if (text.starts_with("\xEF\xBB\xBF"))
         text.remove_prefix(3);
     std::vector<std::string> seen;
+    int dataEntryLine = 0;  // the first knob that sends CC 6
     for (int number = 1; !text.empty(); ++number) {
         const size_t end = std::min(text.find('\n'), text.size());
         std::string_view line = text.substr(0, end);
@@ -304,6 +310,14 @@ std::optional<Preset> parsePreset(std::string_view text, std::string &error)
             error = "line " + std::to_string(number) + ": " + wrong;
             return {};
         }
+        if (dataEntryLine == 0 && !preset.knobs.empty() && preset.knobs.back().cc == kDataEntry)
+            dataEntryLine = number;
+    }
+    const bool nrpn = std::any_of(preset.knobs.begin(), preset.knobs.end(), [](const Knob &k) { return k.nrpnMsb >= 0; });
+    if (dataEntryLine > 0 && nrpn) {
+        error = "line " + std::to_string(dataEntryLine)
+                + ": CC 6 cannot be used in a preset with nrpn knobs: it would change the NRPN that was sent last";
+        return {};
     }
     if (preset.name.empty()) {
         error = "the preset has no name; add a line such as 'name = My synth'";
@@ -339,7 +353,7 @@ void knobMessages(const Knob &knob, double normalized, Destination destination, 
     if (knob.nrpnMsb >= 0) {  // never CC 38: on Peak, for one, it is a sound parameter
         send(99, knob.nrpnMsb);
         send(98, knob.nrpnLsb);
-        send(6, value);
+        send(kDataEntry, value);
     } else if (knob.cc2 >= 0) {
         send(knob.cc, value >> 1);
         send(knob.cc2, (value & 1) * 64);

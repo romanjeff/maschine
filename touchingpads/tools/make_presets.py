@@ -12,12 +12,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 NAME_LENGTH = 14
 KNOBS = 24
-# As in core/Preset.cpp: bank select, and the parts of NRPN messages.
-REFUSED_CCS = {0, 6, 32, 38, *range(96, 102), *range(120, 128)}
+# As in core/Preset.cpp: bank select, and the parts of NRPN messages. CC 6 is only refused together with an NRPN knob.
+REFUSED_CCS = {0, 32, 38, *range(96, 102), *range(120, 128)}
 
 # replace: knob number -> a parameter of a later page, where a page repeats a parameter or its CC cannot be used.
 # rename:  clearer names than the data's shortName.
-# channel: the section of parameters that need a channel of their own, and that channel.
+# spare:   knobs that need a channel of their own. They are written as comments, because on that channel they could
+#          move another synth on the same MIDI output.
 # notes:   the settings on the synth, from requiredSettings in the data.
 PRESETS = [
     {
@@ -66,9 +67,8 @@ PRESETS = [
             "Menu > MOD MATRIX > AFTERTOUCH: at least one destination with an amount.",
             "Without it, pressure does nothing.",
         ],
-        # Knob 3 would be LPF CUT EG AMOUNT, but that is CC 6.
-        "replace": {3: "LFO 1 VCF AMOUNT", 9: "LFO 1 RATE", 13: "LFO 1 VCO AMOUNT", 24: "HPF CUTOFF"},
-        "rename": {},
+        "replace": {9: "LFO 1 RATE", 13: "LFO 1 VCF AMOUNT", 24: "HPF CUTOFF"},
+        "rename": {"LPF CUT EG AMOUNT": "LPF EG Amount"},
     },
     {
         "file": "analog-four-mk2.txt",
@@ -82,12 +82,24 @@ PRESETS = [
             "MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound",
             "In each Sound: give AFTERTOUCH destinations, or pressure does nothing.",
             "For chords: KIT > POLY CONFIG gives the track several voices",
-            "Perf A to Perf H go to channel 8, which should be the PERF CHANNEL: check it on",
-            "the synth and change 'ch 8' here if it is another. Nothing else on the same MIDI",
-            "output may listen to that channel. They do nothing until set up in the kit.",
         ],
-        "replace": {20: "Osc1 Level", 22: "Osc1 Pulsewidth"},
-        "channel": ("Performance", 8),
+        # The second page is the macros: see spare.
+        "replace": {
+            9: "Osc1 Level", 10: "Osc1 Pulsewidth", 11: "Osc2 Level", 12: "Osc2 Pulsewidth",
+            13: "Noise Level", 14: "Filter2 Frequency", 15: "Filter2 Resonance", 16: "Chorus Send Level",
+            20: "LFO1 Speed", 22: "LFO1 Depth A",
+        },
+        "spare": {
+            "channel": 8,
+            "notes": [
+                "The performance macros, to put in the place of eight other knobs: 24 is the most.",
+                "They go to a channel of their own, the PERF CHANNEL in MIDI CONFIG > CHANNELS. It",
+                "is probably 8: check it on the synth, and change 'ch 8' if it is another.",
+                "Nothing else on the same MIDI output may listen to that channel: these knobs",
+                "would change its sound. A macro does nothing until it is set up in the kit.",
+            ],
+            "keys": [f"Performance Parameter {k}" for k in "ABCDEFGH"],
+        },
         "rename": {
             "Filter1 Envelope Amount": "F1 Env Depth",
             "EnvF Attack Time": "FiltEnv Attack",
@@ -100,6 +112,9 @@ PRESETS = [
             "EnvA Release Time": "Amp Release",
             "Osc1 Level": "Osc1 Level",
             "Osc1 Pulsewidth": "Osc1 PulseW",
+            "Osc2 Level": "Osc2 Level",
+            "Osc2 Pulsewidth": "Osc2 PulseW",
+            "LFO1 Depth A": "LFO1 Depth A",
         },
     },
     {
@@ -117,7 +132,8 @@ PRESETS = [
             "Syn A to Syn H are the knobs A-H of the SYN page; what they do depends on the",
             "machine. Amp Sustain and Amp Release need AMP MODE = ADSR.",
         ],
-        "replace": {12: "lfo_1_speed", 16: "lfo_1_depth", 18: "amp_pan"},
+        # Knobs D and H are also on the first page of the data; here the row A-H stays whole.
+        "replace": {5: "lfo_1_speed", 6: "lfo_1_depth", 18: "amp_pan"},
         "rename": {
             "filter_env_depth": "Flt Env Depth",
             **{f"syn_data_entry_knob_{k}": f"Syn {k.upper()}" for k in "abcdefgh"},
@@ -149,13 +165,12 @@ def sends(p):
     return f"cc {cc} {fine}", low, high
 
 
-def knob_line(preset, key, p):
+def knob_line(preset, key, p, channel=None):
     if p["cc"] in REFUSED_CCS or p["ccLsb"] in REFUSED_CCS:
         raise SystemExit(f"{preset['file']}: {key} sends CC {p['cc']}, which a preset cannot use")
     name = preset["rename"].get(key, p["shortName"])[:NAME_LENGTH].strip()
     what, low, high = sends(p)
-    section, channel = preset.get("channel", (None, None))
-    own = f" | ch {channel}" if p["section"] == section else ""
+    own = f" | ch {channel}" if channel else ""
     return f"knob = {name} | {what} | {low}-{high}{own}"
 
 
@@ -170,6 +185,9 @@ def make(preset):
     if len(keys) != KNOBS or len(set(keys)) != KNOBS:
         raise SystemExit(f"{preset['file']}: {len(keys)} knobs, {len(set(keys))} different ones")
 
+    if any(parameters[k]["cc"] == 6 for k in keys) and any(parameters[k]["cc"] is None for k in keys):
+        raise SystemExit(f"{preset['file']}: CC 6 and an NRPN do not go together")
+
     lines = [f"# {data['manufacturer']} {preset['name']}. Made by tools/make_presets.py from docs/synths/{preset['data']}.", "#",
              "# On the synth:"]
     lines += [f"#   {note}" for note in preset["notes"]]
@@ -180,6 +198,9 @@ def make(preset):
         if i % 8 == 0:
             lines += ["", f"# Page {i // 8 + 2}"]
         lines.append(knob_line(preset, key, parameters[key]))
+    if spare := preset.get("spare"):
+        lines += [""] + [f"# {note}" for note in spare["notes"]] + ["#"]
+        lines += ["# " + knob_line(preset, key, parameters[key], spare["channel"]) for key in spare["keys"]]
     return "\n".join(lines) + "\n"
 
 

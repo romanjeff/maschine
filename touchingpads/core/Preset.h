@@ -12,7 +12,7 @@
 //
 // A knob has a name of at most 14 characters, what it sends, and its range; then, if wanted, a channel of its own
 // (1-16) and names for its values. Up to 24 knobs, in the order of the pages. # starts a comment at the beginning of
-// a line or after a space. Names are plain ASCII. Keys and words like "cc" may be written in capitals.
+// a line or after a space. CC 6 is only for presets without an nrpn knob. Names are plain ASCII. Keys and words like "cc" may be written in capitals.
 #pragma once
 
 #include "core/Events.h"

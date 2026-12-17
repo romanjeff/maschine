@@ -231,12 +231,21 @@ void refusesWithTheLine()
     lineRefused("knob = Wave | cc 70 | 0-127 | off, fifteen letters", "14");
     CHECK(knobOf("Fourteen chars | cc 70 | 0-127").name.size() == 14);
 
-    for (const int cc : {0, 6, 32, 38, 96, 97, 98, 99, 100, 101, 120, 123, 127}) {
+    for (const int cc : {0, 32, 38, 96, 97, 98, 99, 100, 101, 120, 123, 127}) {
         const std::string n = std::to_string(cc);
         lineRefused("knob = Wave | cc " + n + " | 0-127", "CC " + n);
         lineRefused("knob = Wave | cc 29 " + n + " | 0-255", "CC " + n);
         lineRefused("pressure = cc " + n, "CC " + n);
     }
+    // CC 6 is an ordinary knob on a synth without NRPN. With an NRPN knob in the preset it is refused, in any order.
+    const std::string six = "knob = Env | cc 6 | 0-127\n", nrpn = "knob = N | nrpn 1 2 | 0-127\n";
+    CHECK(sends(knobOf("Env | cc 6 | 0-127"), 1.0, 9, {{6, 127}}));
+    refused("name = X\n" + six + nrpn, "line 2: ", "nrpn");
+    refused("name = X\n" + nrpn + "\n" + six, "line 4: ", "nrpn");
+    refused("name = X\n" + six + six + nrpn, "line 2: ", "nrpn");
+    lineRefused("knob = Wave | cc 6 29 | 0-255", "CC 6");
+    lineRefused("knob = Wave | cc 29 6 | 0-255", "CC 6");
+    lineRefused("pressure = cc 6", "CC 6");
     for (const int cc : {1, 5, 7, 31, 33, 37, 39, 95, 102, 119})
         CHECK(knobOf("N | cc " + std::to_string(cc) + " | 0-127").cc == cc);
 
@@ -298,8 +307,13 @@ void builtInFiles(const std::map<std::string, std::string> &files)
         const bool noNrpn = file == "artemis.txt" || file == "typhon.txt";  // it would turn other knobs of the synth
         for (const MidiMsg &m : out) {
             CHECK(m.d1 < 120 && m.d2 < 128 && m.d1 != 38);
-            CHECK(!noNrpn || (m.d1 != 6 && (m.d1 < 96 || m.d1 > 101)));
+            CHECK(!noNrpn || m.d1 < 96 || m.d1 > 101);
         }
+        for (const Knob &knob : p.knobs)  // it could move another synth on the same MIDI output
+            CHECK(knob.channel == -1);
+        // Knobs that are there as comments, to be put in by hand.
+        for (size_t at = text.find("\n# knob = "); at != text.npos; at = text.find("\n# knob = ", at + 1))
+            parsed("name = X\n" + text.substr(at + 3, text.find('\n', at + 1) - at - 3));
         // No knob twice.
         for (size_t a = 0; a < p.knobs.size(); ++a)
             for (size_t b = a + 1; b < p.knobs.size(); ++b)
@@ -309,6 +323,7 @@ void builtInFiles(const std::map<std::string, std::string> &files)
     const Preset artemis = preset("artemis.txt"), peak = preset("peak.txt");
     CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankSpread8);
     CHECK(artemis.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
+    CHECK(artemis.knobs.size() > 2 && sends(artemis.knobs[2], 1.0, 9, {{6, 127}}));  // the filter envelope amount
     CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankNone && peak.setup.empty());
     CHECK(!peak.knobs.empty() && sends(peak.knobs[0], 1.0, 9, {{29, 127}, {61, 64}}));
     CHECK(preset("analog-four-mk2.txt").pressure == Mode::Channel);

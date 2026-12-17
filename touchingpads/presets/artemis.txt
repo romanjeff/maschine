@@ -17,7 +17,7 @@ setup = cc 31 6    # BASE: the knobs move the sound, not a modulation amount
 # Page 2
 knob = LPF Cutoff | cc 75 | 0-127
 knob = LPF Reso | cc 71 | 0-127
-knob = LFO1>LPF | cc 20 | 0-127
+knob = LPF EG Amount | cc 6 | 0-127
 knob = Wave | cc 70 | 0-127
 knob = Detune | cc 79 | 0-127
 knob = VCA Release | cc 72 | 0-127
@@ -29,7 +29,7 @@ knob = LFO1 Rate | cc 23 | 0-127
 knob = VCO Mix | cc 8 | 0-127
 knob = Sub/Noise | cc 76 | 0-127
 knob = VCO2 Tune | cc 78 | 0-127
-knob = LFO1>Pitch | cc 19 | 0-127
+knob = LFO1>LPF | cc 20 | 0-127
 knob = Pulse Width | cc 85 | 0-127
 knob = VCO FM | cc 84 | 0-127
 knob = Glide | cc 5 | 0-127
