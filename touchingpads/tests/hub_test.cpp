@@ -267,7 +267,9 @@ void removedWhilePlaying()
         }
     });
     for (int i = 0; i < 300; ++i) {
-        const int other = hub.add();
+        int other = hub.add();
+        if (other < 0)  // this goes faster than the Hub thread frees the numbers, above all with a sanitizer
+            eventually([&] { return (other = hub.add()) >= 0; });
         CHECK(other >= 0 && other != stays);
         hub.turnPreset(stays, i % 2 ? kOneKnob : presetOf("setup = cc 31 6\n"));  // the old ones are freed meanwhile
         hub.load(other, {"Fake Synth", 4}, presetOf("knob = B | cc 80 | 0-127\n"));
