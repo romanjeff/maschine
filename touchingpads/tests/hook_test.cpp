@@ -22,7 +22,11 @@ namespace {
 const std::vector<uint8_t> kPads{0x02, 5, 0x41, 0x23, 9, 0x4F, 0xFF};  // two events
 constexpr const char *kOn = "pad pressure: on\n", *kOff = "no pad pressure: ";
 
-HostApplication host;
+HostApplication &host()
+{
+    static HostApplication application;  // not global: it needs IDs of the SDK that might not be set up yet
+    return application;
+}
 
 /// One loaded file of the plug-in, with its own log directory.
 struct Library {
@@ -65,7 +69,7 @@ struct Library {
         factory->getClassInfo(0, &info);
         IComponent *c = nullptr;
         CHECK(factory->createInstance(info.cid, IComponent::iid, reinterpret_cast<void **>(&c)) == kResultOk);
-        c->initialize(&host);
+        c->initialize(&host());
         CHECK(c->setActive(true) == kResultOk);
         return c;
     }

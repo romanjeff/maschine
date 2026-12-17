@@ -46,7 +46,11 @@ struct Instance {
 };
 
 IPluginFactory *factory = nullptr;
-HostApplication host;
+HostApplication &host()
+{
+    static HostApplication application;  // not global: it needs IDs of the SDK that might not be set up yet
+    return application;
+}
 
 bool make(Instance &i)
 {
@@ -54,7 +58,7 @@ bool make(Instance &i)
     factory->getClassInfo(0, &info);
     if (factory->createInstance(info.cid, IComponent::iid, reinterpret_cast<void **>(&i.component)) != kResultOk)
         return false;
-    i.component->initialize(&host);
+    i.component->initialize(&host());
     return i.component->queryInterface(IEditController::iid, reinterpret_cast<void **>(&i.controller)) == kResultOk;
 }
 
