@@ -44,7 +44,7 @@ bool MidiLink::send(const MidiMsg &message)
 }
 
 bool MidiLink::isThere(int port) const { return port == 0 && fake::portIsThere; }
-int MidiLink::portByName(const std::string &name) { return name == "Fake Synth" ? 0 : -1; }
+int MidiLink::portByName(const std::string &name) { return fake::portIsThere && name == "Fake Synth" ? 0 : -1; }
 std::string MidiLink::portName(int port) const { return port == 0 ? "Fake Synth" : ""; }
 
 } // namespace touchingpads

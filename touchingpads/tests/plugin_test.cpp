@@ -17,9 +17,11 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -152,6 +154,97 @@ void savesAndLoads()
     playWithoutSequencer(b);
 }
 
+/// What a state does when loaded: the whole of it, or nothing.
+std::vector<uint8_t> save(Instance &i)
+{
+    MemoryStream stream;
+    CHECK(i.component->getState(&stream) == kResultOk);
+    const auto *data = reinterpret_cast<const uint8_t *>(stream.getData());
+    return {data, data + stream.getSize()};
+}
+
+tresult load(Instance &i, const std::vector<uint8_t> &bytes)
+{
+    MemoryStream stream(const_cast<uint8_t *>(bytes.data()), static_cast<TSize>(bytes.size()));
+    return i.component->setState(&stream);
+}
+
+constexpr size_t kKnobBytes = 12 + 33 * 12;  // magic, version, count, and an entry for each knob
+
+/// The state of this plug-in with the given bytes after the knobs.
+std::vector<uint8_t> withTail(std::vector<uint8_t> knobs, const std::vector<uint8_t> &tail)
+{
+    knobs.resize(kKnobBytes);
+    knobs.insert(knobs.end(), tail.begin(), tail.end());
+    return knobs;
+}
+
+void savesPlace()
+{
+    // What follows the knobs: a name, a channel, a text.
+    const std::vector<uint8_t> tail{10, 0, 0, 0, 'S', 'o', 'm', 'e', ' ', 'S', 'y', 'n', 't', 'h', 5,
+                                    3, 0, 0, 0, 'a', 'b', 'c'};
+    Instance a;
+    CHECK(make(a));
+    const std::vector<uint8_t> fresh = save(a);
+    CHECK(fresh.size() == kKnobBytes + 9);  // no place yet, no text
+    CHECK(std::vector<uint8_t>(fresh.begin() + kKnobBytes, fresh.end()) == std::vector<uint8_t>(9, 0));
+
+    a.controller->setParamNormalized(kProgramId, 40.0 / 127);
+    const std::vector<uint8_t> state = withTail(save(a), tail);
+    Instance b;
+    CHECK(make(b));
+    CHECK(load(b, state) == kResultOk);
+    CHECK(b.controller->getParamNormalized(kProgramId) == 40.0 / 127);
+    CHECK(save(b) == state);  // knobs, place, channel and the text a later version wrote, as they were
+    CHECK(outputText(b.controller) == "Some Synth ch 6 (not connected)");
+
+    // The Hub joins later, and the place goes with it: saved the same, and not lost when it is not found.
+    CHECK(b.component->setActive(true) == kResultOk);
+    CHECK(save(b) == state);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(save(b) == state);
+    // Loaded into an instance that is in the Hub already: saved as loaded at once.
+    const std::vector<uint8_t> other = withTail(state, {3, 0, 0, 0, 'x', 'y', 'z', 0, 0, 0, 0, 0});
+    CHECK(load(b, other) == kResultOk);
+    CHECK(save(b) == other);
+    CHECK(load(b, state) == kResultOk);
+    CHECK(b.component->setActive(false) == kResultOk);
+    CHECK(save(b) == state);
+    // After terminate() as well.
+    CHECK(b.component->terminate() == kResultOk);
+    CHECK(save(b) == state);
+
+    // A state that stops anywhere, has another version or too much in it changes nothing.
+    Instance c;
+    CHECK(make(c));
+    CHECK(c.component->setActive(true) == kResultOk);
+    c.controller->setParamNormalized(kProgramId, 90.0 / 127);
+    const std::vector<uint8_t> before = save(c);
+    for (size_t n = 0; n < state.size(); ++n) {
+        CHECK(load(c, std::vector<uint8_t>(state.begin(), state.begin() + static_cast<std::ptrdiff_t>(n))) == kResultFalse);
+        if (n % 50 == 0 || n + 1 >= state.size() - tail.size())
+            CHECK(save(c) == before);
+    }
+    CHECK(save(c) == before);
+    std::vector<uint8_t> version2 = state;
+    version2[4] = 2;
+    CHECK(load(c, version2) == kResultFalse);
+    std::vector<uint8_t> wrongMagic = state;
+    wrongMagic[0] = 'X';
+    CHECK(load(c, wrongMagic) == kResultFalse);
+    CHECK(load(c, withTail(state, {255, 255, 255, 255})) == kResultFalse);  // a name longer than there is
+    CHECK(load(c, withTail(state, {0, 0, 0, 0, 16, 0, 0, 0, 0})) == kResultFalse);  // not a channel
+    CHECK(save(c) == before);
+    CHECK(c.controller->getParamNormalized(kProgramId) == 90.0 / 127);
+
+    // What comes after the end does not matter.
+    std::vector<uint8_t> longer = state;
+    longer.insert(longer.end(), {1, 2, 3, 4, 5});
+    CHECK(load(c, longer) == kResultOk);
+    CHECK(save(c) == state);
+}
+
 void silent(const char *, int, const char *, int, const char *, ...) {}
 
 void *load(const char *path)
@@ -219,6 +312,7 @@ int main(int, char **argv)
     void *lib = load(argv[1]);
     if (!lib) { printf("%s\n", dlerror()); return 2; }
     savesAndLoads();
+    savesPlace();
     unload(lib);
     CHECK(!isLoaded(argv[1]));  // so that an updated plug-in can be loaded
     survivesHangingCard(argv[1]);

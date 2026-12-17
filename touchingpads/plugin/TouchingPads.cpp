@@ -1,5 +1,6 @@
 // TouchingPads: a silent VST3 instrument. It makes no sound: it sends pad pressure and CCs to hardware synths.
 // This file holds the plug-in shell and its 33 knobs; the work happens in core/ and io/.
+#include "core/SavedPlace.h"
 #include "core/Settings.h"
 #include "io/Hub.h"
 
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -73,6 +75,9 @@ public:
 
     tresult PLUGIN_API terminate() override
     {
+        for (ParamID i = 0; i < kNumParams; ++i)  // the controller side goes with the base class; getState may still come
+            if (const Parameter *parameter = parameters.getParameter(i))
+                values_[i] = parameter->getNormalized();
         leaveHub();
         return SingleComponentEffect::terminate();
     }
@@ -85,6 +90,8 @@ public:
             joined_ = true;
             for (ParamID i = 0; i < kNumParams; ++i)
                 Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
+            if (!loaded_.empty())  // the place of a project that was loaded before the instance could join
+                Hub::get().loadPlace(instance, loaded_);
             instance_ = instance;
         }
         refused_ = state && !joined_;  // no room; the next activation tries again
@@ -153,9 +160,7 @@ public:
         case kProgram: snprintf(text, sizeof(text), "%d", n + 1); break;
         case kProgramSend: snprintf(text, sizeof(text), "%s", n ? "Yes" : "No"); break;
         case kOutput:
-            snprintf(text, sizeof(text), "%s", joined_    ? Hub::get().outputText(instance_).c_str()
-                                             : refused_ ? "no MIDI"
-                                                        : "play a note");
+            snprintf(text, sizeof(text), "%s", shownOutput().c_str());
             break;
         default:
             if (specOf(id).title[0] == '-')
@@ -168,14 +173,16 @@ public:
         return kResultOk;
     }
 
-    // Task 6 adds the rest of the state; for now the 33 values.
+    /// The knobs, then where the notes go and the preset text (core/SavedPlace.h). An invalid state changes nothing.
     tresult PLUGIN_API setState(IBStream *state) override
     {
         std::array<double, kNumParams> loaded{};
         for (ParamID i = 0; i < kNumParams; ++i)
             loaded[i] = normalizedOf(specOf(i).def, specOf(i).steps);
         uint32_t version = 0;
-        if (!state || !lab::vst::readState(state, kStateMagic, version, loaded) || version != kStateVersion)
+        SavedTail tail;
+        if (!state || !lab::vst::readState(state, kStateMagic, version, loaded) || version != kStateVersion
+            || !readTail(state, tail))
             return kResultFalse;
         loadingState_ = true;  // loading a project must not make the Preset knob move other knobs
         appliedPreset_ = stepOf(loaded[kPreset], specOf(kPreset).steps);
@@ -187,6 +194,10 @@ public:
             SingleComponentEffect::setParamNormalized(i, loaded[i]);
         }
         loadingState_ = false;
+        loaded_ = std::move(tail.place);
+        preset_ = std::move(tail.preset);
+        if (joined_)
+            Hub::get().loadPlace(instance_, loaded_);
         return kResultOk;
     }
 
@@ -194,15 +205,45 @@ public:
     {
         std::array<double, kNumParams> values{};
         // From the controller side: a knob turned before the host's next process() is not in values_ yet.
+        // After terminate() there is none, and values_ has what the controller had.
         for (ParamID i = 0; i < kNumParams; ++i)
-            values[i] = parameters.getParameter(i)->getNormalized();
-        return state && lab::vst::writeState(state, kStateMagic, kStateVersion, values) ? kResultOk : kResultFalse;
+            values[i] = parameters.getParameter(i) ? parameters.getParameter(i)->getNormalized() : values_[i].load();
+        if (!state || !lab::vst::writeState(state, kStateMagic, kStateVersion, values))
+            return kResultFalse;
+        const std::vector<uint8_t> tail = encodeTail({joined_ ? Hub::get().savedPlace(instance_) : loaded_, preset_});
+        int32 written = 0;
+        return state->write(const_cast<uint8_t *>(tail.data()), static_cast<int32>(tail.size()), &written) == kResultOk
+                       && written == static_cast<int32>(tail.size())
+                   ? kResultOk
+                   : kResultFalse;
     }
 
     OBJ_METHODS(Plugin, SingleComponentEffect)
     REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
+    std::string shownOutput() const
+    {
+        if (joined_)
+            return Hub::get().outputText(instance_);
+        if (refused_)
+            return "no MIDI";
+        return loaded_.empty() ? "play a note" : placeText(loaded_, false);  // a project's place, no Hub to ask yet
+    }
+
+    /// What follows the knobs: as much as there can be, then judged by decodeTail.
+    static bool readTail(IBStream *state, SavedTail &tail)
+    {
+        std::vector<uint8_t> bytes(kMaxTailBytes);
+        size_t have = 0;
+        for (int32 got = 1; got > 0 && have < bytes.size();) {
+            got = 0;
+            state->read(bytes.data() + have, static_cast<int32>(bytes.size() - have), &got);  // a short read is the end
+            have += static_cast<size_t>(std::max<int32>(0, got));
+        }
+        return decodeTail({bytes.data(), have}, tail);
+    }
+
     void readParameters(IParameterChanges *changes)
     {
         const int32 n = changes ? changes->getParameterCount() : 0;
@@ -264,7 +305,9 @@ private:
     {
         if (!joined_)
             return;
-        Hub::get().remove(instance_.exchange(-1));
+        const int instance = instance_.exchange(-1);
+        loaded_ = Hub::get().savedPlace(instance);  // what getState saves from now on
+        Hub::get().remove(instance);
         joined_ = false;
     }
 
@@ -283,6 +326,8 @@ private:
 
     std::array<std::atomic<double>, kNumParams> values_{};
     std::atomic<int> instance_{-1};  // the Hub's number for this instance
+    SavedPlace loaded_;     // UI thread: the place of the project, until the Hub has a better one; then the last one it had
+    std::string preset_;    // UI thread: kept for the preset text of a later version
     bool joined_ = false;            // UI thread: the Hub has given this instance a number
     bool refused_ = false;           // UI thread: it had none left
     bool loadingState_ = false;  // UI thread

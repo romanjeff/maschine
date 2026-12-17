@@ -23,6 +23,8 @@ public:
     void set(int instance, const Settings &settings);
     /// Whether the transport runs. Host notes say so too, but it can start without a note.
     void setPlaying(int instance, bool playing);
+    /// A place from a saved project: unknown if the port is not there. The first note matched afterwards moves it.
+    void restore(int instance, Destination destination);
 
     void onPad(const PadEvent &event) { matcher_.onPad(event); }
     void onHostNote(const HostNote &note);

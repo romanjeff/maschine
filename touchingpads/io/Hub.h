@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/Events.h"
+#include "core/SavedPlace.h"
 #include "core/Settings.h"
 #include "io/Log.h"
 #include "io/MidiLink.h"
@@ -49,6 +50,13 @@ public:
     /// Not from the audio thread: what the Output knob shows.
     std::string outputText(int instance);
 
+    /// Not from the audio thread. A place from a project: it applies when a port of that name exists, and a note that
+    /// is learned first replaces it. Nothing is sent for it. An empty place makes the place unknown.
+    void loadPlace(int instance, const SavedPlace &place);
+    /// Not from the audio thread: the latest place there is, for the project to keep. The learned one, else the loaded
+    /// one that waits for its port, else none.
+    SavedPlace savedPlace(int instance);
+
     // Audio thread; lock-free.
     bool pushNote(const HostNote &note);  // false if the queue is full; the note is then counted as dropped
     bool pushPressure(const HostPressure &pressure);  // only of use with kForwardHostPressure
@@ -66,12 +74,21 @@ private:
         std::array<std::atomic<Knob>, kNumParams> knobs{};
         std::atomic<bool> playing{false};
         std::string text;  // guarded by textMutex_; empty until a destination is known
+        SavedPlace loaded;     // guarded by textMutex_: what loadPlace gave last, as number loads
+        SavedPlace published;  // guarded by textMutex_: the Hub thread's answer to the load number publishedLoads
+        std::atomic<uint32_t> loads{0};
+        uint32_t publishedLoads = 0;
     };
     struct Watched {  // the Hub thread's own notes about an instance
         Destination destination;
         int transpose = 0;
         int64_t largestDelayNs = 0;
         bool textPending = false;
+        uint32_t loadsSeen = 0;   // of Slot::loads
+        SavedPlace pending;       // the loaded place, as long as its port has not been found
+        bool applyLoaded = false;
+        bool waiting = false;     // pending is not empty and its port was not there
+        uint32_t placeScan = 0;   // MidiLink::scans() when the port was last looked for
         int lastCcValue = -1;
         bool unsent = false;      // lastCcValue still has to go out
         bool sendFailed = false;  // the last try; then the next one waits for one of these two:
@@ -87,6 +104,8 @@ private:
     void finish(Engine &engine);
     void sendKnob(Slot &slot, Watched &watched);
     void report(int instance, const DestinationLearner &learner, Watched &watched);
+    void takePlace(int instance, Engine &engine, Watched &watched);
+    void publish(int instance, Watched &watched);
 
     std::mutex control_;  // add and remove
     int users_ = 0;       // guarded by control_

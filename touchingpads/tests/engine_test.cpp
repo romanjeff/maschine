@@ -683,6 +683,48 @@ void twoInstances()
     CHECK(std::abs(perChannel[0xA7] - perChannel[0xA9]) < 50);
 }
 
+/// A place from a project replaces the learned one; only a note that is learned afterwards moves it again.
+void restoredPlace()
+{
+    Rig r;
+    const Place a{1, 7, 0}, b{2, 9, 0};
+    r.play(8, 60, a);
+    r.pressure(8, 2048);
+    r.run(20);
+    r.take();
+    r.engine.restore(0, {2, 9});  // what the old synth holds goes back to 0; the held note never reached the new one
+    r.run(20);
+    std::vector<MidiMsg> sent = r.take();
+    CHECK(sent.size() == 1 && is(sent[0], 1, 0xA7, 60, 0));
+    r.stop(8, 60, a);  // it ends where it began
+    CHECK(r.take().empty());
+    r.play(9, 62, b);
+    r.pressure(9, kFull);
+    r.run(20);
+    sent = r.take();
+    CHECK(sent.size() == 1 && is(sent[0], 2, 0xA9, 62, 127));
+
+    r.engine.restore(0, {});  // a project without a place, or with a port that is not there
+    r.run(20);
+    sent = r.take();
+    CHECK(sent.size() == 1 && is(sent[0], 2, 0xA9, 62, 0));
+    r.pressure(9, 1000);
+    r.run(20);
+    CHECK(r.take().empty());
+    r.stop(9, 62, b);
+
+    r.engine.restore(0, {1, 3});
+    r.play(10, 64, a);  // the first note that is learned wins
+    r.pressure(10, kFull);
+    r.run(20);
+    sent = r.take();
+    CHECK(sent.size() == 1 && is(sent[0], 1, 0xA7, 64, 127));
+
+    r.engine.restore(5, {2, 9});  // an instance that is not there
+    r.run(20);
+    CHECK(r.take().empty());
+}
+
 /// A new instance with the number of a removed one does not inherit its pads.
 void reusedNumber()
 {
@@ -785,6 +827,7 @@ int main()
     retriggerBeforeTheFirstStep();
     twoInstances();
     sharedPlace();
+    restoredPlace();
     reusedNumber();
     cost();
     printf("engine_test: %d failed\n", checkFailures);

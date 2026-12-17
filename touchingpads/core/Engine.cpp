@@ -18,6 +18,12 @@ void Engine::setPlaying(int instance, bool playing)
         it->second.setPlaying(playing);
 }
 
+void Engine::restore(int instance, Destination destination)
+{
+    if (instances_.count(instance))
+        learner_.restore(instance, destination);
+}
+
 void Engine::onHostNote(const HostNote &note)
 {
     const auto it = instances_.find(note.instance);

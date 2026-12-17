@@ -113,6 +113,9 @@ int Hub::add()
     {
         const std::lock_guard textLock(textMutex_);
         slot->text.clear();
+        slot->loaded = slot->published = {};
+        slot->loads = 0;
+        slot->publishedLoads = 0;
     }
     for (int i = 0; i < kNumParams; ++i) {  // until the plug-in loads its own
         const Spec spec = specOf(static_cast<uint32_t>(i));
@@ -238,6 +241,7 @@ void Hub::main()
         for (int i = 0; i < kMaxInstances; ++i)
             if (states[i] == kActive) {
                 engine.add(i);  // does nothing if it is there
+                takePlace(i, engine, watched[i]);
                 engine.set(i, settingsFrom([&](Param id) { return slots_[i].knobs[id].load().value; }));
             }
 
@@ -356,7 +360,7 @@ void Hub::finish(Engine &engine)
         log_.line("pressure is left on '%s': it could not be set back to 0", link_.portName(port).c_str());
 }
 
-/// Publishes a changed destination for the Output knob, and logs it.
+/// Logs a changed destination, and publishes it for the Output knob and the project.
 void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
 {
     const Destination d = learner.destination(instance);
@@ -377,14 +381,7 @@ void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
     w.textPending |= moved;
     if (moved)  // what the old synth missed is not meant for the new one
         w.unsent = w.sendFailed = false;
-    if (!w.textPending)
-        return;
-    std::string text = d.known() ? link_.portName(d.port) + " ch " + std::to_string(d.channel + 1) : "";
-    std::replace_if(text.begin(), text.end(), [](char c) { return c < 32 || c > 126; }, '?');
-    if (const std::unique_lock lock(textMutex_, std::try_to_lock); lock) {  // else at the next wake
-        slots_[instance].text = std::move(text);
-        w.textPending = false;
-    }
+    publish(instance, w);
 }
 
 void Hub::sendKnob(Slot &slot, Watched &w)

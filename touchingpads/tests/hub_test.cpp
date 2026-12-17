@@ -267,6 +267,84 @@ void withoutMidi()
     fake::openWorks = true;
 }
 
+SavedPlace placeOf(int channel) { return {"Fake Synth", static_cast<uint8_t>(channel)}; }
+
+/// The place of a project: where the Sound's notes go, from the first moment, and without a message.
+void loadsPlace()
+{
+    Hub &hub = Hub::get();
+    const SavedPlace synth{"Fake Synth", 4};
+    const double loaded = 63.0 / 127;
+    CHECK(hub.savedPlace(-1).empty());
+    hub.loadPlace(-1, synth);
+
+    // The port is there: the place is alive at once, and what the project says is not sent.
+    int a = hub.add();
+    CHECK(hub.savedPlace(a).empty());
+    hub.loadKnob(a, kCc, loaded);
+    hub.loadPlace(a, synth);
+    CHECK(hub.savedPlace(a) == synth);  // before the Hub thread has looked, and after
+    hub.setKnob(a, kCc, static_cast<float>(loaded));  // the host repeats the value
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 5"; }));
+    CHECK(hub.savedPlace(a) == synth);
+    sleepMs(30);
+    CHECK(takeSent().empty());
+    hub.setKnob(a, kCc, 1.0);
+    CHECK(eventually([&] { return sentCount() == 1; }));
+    const std::vector<MidiMsg> sent = takeSent();
+    CHECK(sent[0].port == 0 && sent[0].status == 0xB4 && sent[0].d1 == 79 && sent[0].d2 == 127);
+
+    // A project without a place makes it unknown; a note then teaches it.
+    hub.loadPlace(a, {});
+    CHECK(eventually([&] { return hub.outputText(a) == "play a note"; }));
+    CHECK(hub.savedPlace(a).empty());
+    hub.pushNote(note(a, 80));
+    leavesMaschine(1, 80);
+    CHECK(eventually([&] { return hub.savedPlace(a) == placeOf(1); }));
+    hub.remove(a);
+
+    // The port is not there yet: the place is kept and shown, nothing is sent, and it comes alive with its port.
+    fake::portIsThere = false;
+    a = hub.add();
+    hub.loadKnob(a, kCc, loaded);
+    hub.loadPlace(a, {"Fake Synth", 2});
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
+    CHECK(hub.savedPlace(a) == placeOf(2));
+    hub.setKnob(a, kCc, 1.0);
+    sleepMs(30);
+    CHECK(takeSent().empty());
+    fake::portIsThere = true;
+    fake::rescan = true;
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3"; }));
+    sleepMs(30);
+    CHECK(takeSent().empty());
+    hub.setKnob(a, kCc, 0.5);
+    CHECK(eventually([&] { return sentCount() == 1; }));
+    CHECK(takeSent()[0].status == 0xB2);
+    hub.remove(a);
+
+    // A note that is learned before the port appears wins over the place of the project.
+    fake::portIsThere = false;
+    a = hub.add();
+    hub.loadPlace(a, {"Fake Synth", 2});
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
+    hub.pushNote(note(a, 90));
+    leavesMaschine(9, 90);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
+    fake::portIsThere = true;
+    fake::rescan = true;
+    sleepMs(50);
+    CHECK(hub.outputText(a) == "Fake Synth ch 10");
+    CHECK(hub.savedPlace(a) == placeOf(9));
+    hub.remove(a);
+
+    // Whoever gets the number of a removed instance starts without a place.
+    a = hub.add();
+    CHECK(hub.savedPlace(a).empty() && hub.outputText(a) == "play a note");
+    hub.remove(a);
+    takeSent();
+}
+
 /// The pads come through a pretend libusb from here on.
 void padTrouble(const LogFolder &logs)
 {
@@ -548,6 +626,7 @@ int main()
     withoutMidi();
     padTrouble(logs);
     matchesNotesToPads(logs);
+    loadsPlace();
     sendsPressure(logs);
     printf("hub_test: %d failed\n", checkFailures);
     return checkExit();
