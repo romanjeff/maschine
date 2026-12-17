@@ -30,20 +30,10 @@ constexpr int kTestCc = 79;   // filter resonance on Peak
 /// Logs which pad each note got, for checks on the device: at most 4 lines a second.
 class PadLog {
 public:
-    void onNote(const HostNote &note)
+    void write(const std::vector<PadMatcher::Decided> &decided, Log &log, int64_t now, bool last)
     {
-        if (note.on)
-            fresh_.push_back(note);
-    }
-
-    /// Once per wake, after the matcher has had everything. Asks for a note one wake after it came, because
-    /// its press may be read that late.
-    void write(const PadMatcher &matcher, Log &log, int64_t now, bool last)
-    {
-        for (const HostNote &n : waiting_)
-            add(n, matcher.padFor(n.instance, n.pitch));
-        waiting_.clear();
-        waiting_.swap(fresh_);
+        for (const PadMatcher::Decided &d : decided)
+            add(d.note, d.pad);
         if (text_.empty() || (now < next_ && !last))
             return;
         if (left_ > 0)
@@ -68,7 +58,6 @@ private:
                  + std::to_string(n.velocity) + ">" + name;
     }
 
-    std::vector<HostNote> fresh_, waiting_;
     std::string text_;
     int left_ = 0;  // notes that did not fit
     int64_t next_ = 0;
@@ -235,12 +224,22 @@ void Hub::main()
             for (; p != padsIn.end() && p->ns <= h.ns; ++p)
                 matcher.onPad(*p);
             matcher.onNote(h);
-            if (padsOn)
-                padLog.onNote(h);
         }
         for (; p != padsIn.end(); ++p)
             matcher.onPad(*p);
-        padLog.write(matcher, log_, nowNs(), last);
+        if (const uint32_t dropped = pads.dropped(); padsOn && dropped != padsDroppedSeen) {
+            log_.line("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
+            padsDroppedSeen = dropped;
+            // Perhaps a release was among them, and the pad would stay held. The queue was full, so what was
+            // read before the loss is in padsIn; a pad pressed since then is let go too, to be safe.
+            matcher.releaseAll(padsIn.empty() ? nowNs() : padsIn.back().ns);
+        }
+        // A leaving instance's notes are forgotten below, so they are not waited for.
+        const int64_t now = nowNs();
+        const bool leaving = std::find(states.begin(), states.end(), kRemoving) != states.end();
+        const std::vector<PadMatcher::Decided> decided = matcher.takeDecided(last || leaving ? INT64_MAX : now);
+        if (padsOn)
+            padLog.write(decided, log_, now, last);
 
         for (int i = 0; i < kMaxInstances; ++i) {
             if (states[i] == kActive) {
@@ -256,10 +255,6 @@ void Hub::main()
         if (const uint32_t dropped = dropped_; dropped != droppedSeen) {
             log_.line("note queue full, notes dropped: %u", dropped - droppedSeen);
             droppedSeen = dropped;
-        }
-        if (const uint32_t dropped = pads.dropped(); padsOn && dropped != padsDroppedSeen) {
-            log_.line("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
-            padsDroppedSeen = dropped;
         }
     }
     if (padsOn)

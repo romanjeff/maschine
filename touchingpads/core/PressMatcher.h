@@ -1,4 +1,4 @@
-// The notes that come right after a press, told apart by their velocity. Part of PadMatcher, whose rule 1 this is.
+// The notes that come right after a press, told apart by their velocity. Part of PadRules, whose rule 1 this is.
 #pragma once
 
 #include "core/Events.h"
@@ -39,6 +39,8 @@ public:
     bool fits(int value, int velocity) const;
     /// Stricter: within 1, which all measured notes are, and only if the map is trusted.
     bool matches(int value, int velocity) const;
+    /// The velocity says nothing about the press, as with Fixed Velocity.
+    bool allAlike() const { return velocities_.flat(); }
     int pressValue(int pad) const { return presses_[pad].value; }
 
 private:

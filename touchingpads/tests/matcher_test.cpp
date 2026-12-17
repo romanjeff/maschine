@@ -3,10 +3,12 @@
 #include "tests/Check.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <variant>
@@ -69,7 +71,7 @@ bool trustsVelocity(Player m, double ms)
 void velocityMap()
 {
     VelocityMap m;
-    CHECK(m.trusted());
+    CHECK(m.trusted() && !m.flat());
     CHECK(m.expected(3) == 5 && m.expected(651) == 78 && m.expected(4095) == 127);
     CHECK(std::abs(m.expected(1085) - 95) < 0.5);
     CHECK(m.expected(0) == 5 && m.expected(5000) == 127);
@@ -114,6 +116,7 @@ void velocityMap()
         }
         printf("  velocity ~ press^%.1f: trusted again after %d presses, %d of 1000 expected within 4\n", power, presses, close);
         CHECK(presses < 100 && close > 800);
+        CHECK(!learned.flat());
     }
 
     // Fixed velocity.
@@ -122,6 +125,7 @@ void velocityMap()
         for (const int press : {5, 50, 500, 20, 200, 4000, 8, 80, 800})
             fixed.learn(press, 100);
     CHECK(fixed.trusted() && fixed.expected(5) == 100 && fixed.expected(4000) == 100);
+    CHECK(fixed.flat());
 }
 
 // -------------------------------------------------------------------------------- rule 1: presses
@@ -271,6 +275,31 @@ void notesBesidePresses()
             CHECK(!trustsVelocity(m, 500));
         }
     }
+}
+
+/// One press in one Sound, then Fixed Velocity is switched on and another Sound is played.
+void settingChangesInAnotherSound()
+{
+    Player m;
+    m.play(0, 12, 60);
+    m.release(50, 12);
+    m.off(51, 60);
+    unsigned random = 1;
+    int without = 0, last = 0;
+    for (int i = 1; i <= 200; ++i) {
+        random = random * 1103515245 + 12345;
+        const double ms = i * 100;
+        m.press(ms, 9, static_cast<int>(30 * std::pow(50, (random >> 16 & 0x7FFF) / 32768.0)));  // 30 to 1500
+        m.on(ms + 1, 65, 127, 1);
+        if (m.padFor(1, 65) != 9) {
+            ++without;
+            last = i;
+        }
+        m.release(ms + 50, 9);
+        m.off(ms + 51, 65, 1);
+    }
+    printf("  Fixed Velocity in another Sound: %d of 200 presses without a pad, the last one is no. %d\n", without, last);
+    CHECK(without <= 40);
 }
 
 /// Pads hit equally hard, all in one block: one note for each press.
@@ -487,9 +516,11 @@ void contradictedByVelocity()
     m.on(102, 84, 98);
     m.off(120, 84);
     m.pressure(125, 12, 3700);
-    for (int cycle = 0; cycle < 3; ++cycle)  // nothing but their velocity says whose they are
+    for (int cycle = 0; cycle < 3; ++cycle) {  // nothing but their velocity says whose they are
         for (int i = 0; i < 3; ++i)
             CHECK(m.tick(200 + 100 * cycle + 25 * i, (const int[]){92, 94, 99}[i], true, 98) == (cycle == 0 ? kNoPad : 12));
+        CHECK(m.tick(275 + 100 * cycle, 84, true, 126) == 12);  // only this shows that an arp runs
+    }
     m.press(600, 10, 418);
     CHECK(m.tick(610, 94, true, 98) == 10);  // no pressure yet, so nothing to compare with
     m.pressure(625, 10, 3250);
@@ -510,7 +541,8 @@ void contradictedByVelocity()
 }
 
 /// Pads 12 (plays 84) and 10 (plays 90) are held, with steady pressures.
-Player twoPads(int pressure12, int pressure10)
+/// With an arp, both notes have sounded again.
+Player twoPads(int pressure12, int pressure10, bool arp = true)
 {
     Player m;
     m.play(0, 12, 84);
@@ -520,6 +552,11 @@ Player twoPads(int pressure12, int pressure10)
     for (const double ms : {30.0, 55.0}) {
         m.pressure(ms, 12, pressure12);
         m.pressure(ms, 10, pressure10);
+    }
+    if (arp) {
+        const VelocityMap map;
+        CHECK(m.tick(60, 84, true, static_cast<int>(std::lround(map.expected(pressure12)))) == 12);
+        CHECK(m.tick(75, 90, true, static_cast<int>(std::lround(map.expected(pressure10)))) == 10);
     }
     return m;
 }
@@ -563,10 +600,48 @@ void recognisedByPressure()
         Player m = twoPads(1172, 2766);
         m.tick(100, 70, true, 98);
         m.release(150, 12);
-        m.press(160, 12, 300);
+        m.play(160, 12, 84);
+        m.off(165, 84);
         m.pressure(170, 12, 1172);
         m.pressure(195, 12, 1172);
-        CHECK(m.tick(200, 70, true, 98) == kNoPad && m.tick(300, 70, true, 98) == 12);
+        CHECK(m.tick(200, 70, true, 98) == kNoPad && m.tick(250, 70, true, 98) == kNoPad);
+        CHECK(m.tick(275, 84, true, 98) == 12 && m.tick(300, 70, true, 98) == 12);
+    }
+    {  // without an arp: a pattern that happens to have the velocity of a press, or of the pressure
+        Player m = twoPads(1172, 2766, false);
+        for (int i = 0; i < 4; ++i) {
+            CHECK(m.tick(100 + 100 * i, 36, true, 78) == kNoPad);
+            CHECK(m.tick(130 + 100 * i, 38, true, 98) == kNoPad);
+            CHECK(m.tick(160 + 100 * i, 90, true, 98) == kNoPad);  // nor does rule 2 give pad 10's note away
+        }
+        CHECK(m.tick(600, 84, true, 98) == 12 && m.tick(700, 38, true, 98) == 12);  // what was seen before counts
+    }
+    for (const int press : {1172, 4095}) {  // the same with one pad, also hit as hard as possible
+        Player m;
+        const int velocity = press == 4095 ? 127 : 98;
+        m.press(0, 12, press);
+        m.on(1, 84, velocity);
+        for (int i = 1; i < 5; ++i)
+            m.pressure(25 * i, 12, 4095);
+        for (int i = 0; i < 4; ++i)
+            CHECK(m.tick(200 + 100 * i, 36, true, velocity) == kNoPad && m.tick(250 + 100 * i, 38, true, 127) == kNoPad);
+    }
+    {  // Fixed Velocity, learned: every note has the velocity of every pad
+        Player m;
+        double ms = 0;
+        for (int round = 0; round < 2; ++round)
+            for (const int press : {5, 50, 500, 20, 200, 4000, 8, 80, 800}) {
+                m.press(ms += 100, 12, press);
+                m.on(ms + 1, 84, 100);
+                m.release(ms + 50, 12);
+                m.off(ms + 51, 84);
+            }
+        m.press(ms += 100, 12, 651);
+        m.on(ms + 1, 84, 100);
+        m.off(ms + 10, 84);
+        CHECK(m.tick(ms + 20, 84, true, 100) == 12);
+        for (int i = 1; i < 4; ++i)
+            CHECK(m.tick(ms + 100 * i, 36, true, 100) == kNoPad);
     }
     {  // stronger than the arp's cycle, which would give 91 to pad 9, the only unknown one
         Player m = twoPads(1172, 2766);
@@ -575,8 +650,79 @@ void recognisedByPressure()
         m.pressure(95, 9, 357);
         CHECK(m.tick(100, 91, true, 98) == kNoPad && m.tick(200, 91, true, 98) == 12);
         CHECK(m.tick(300, 91, true, 110) == kNoPad);
-        CHECK(m.tick(400, 89, true, 60) == kNoPad && m.tick(500, 89, true, 60) == 9);
     }
+}
+
+/// Rule 3 gives no pad a note whose velocity it cannot have made.
+void cycleAgainstVelocity()
+{
+    {  // a pattern beside pad 9, which is unknown
+        Player m = twoPads(1172, 2766);
+        m.press(80, 9, 300);
+        m.pressure(90, 9, 357);
+        m.pressure(115, 9, 357);
+        for (int i = 0; i < 4; ++i)
+            CHECK(m.tick(200 + 100 * i, 36, true, 110) == kNoPad);
+    }
+    for (const bool fits : {false, true}) {  // pads 8 (60) and 9 (113) are unknown
+        Player m = twoPads(1172, 2766);
+        m.press(80, 8, 300);
+        m.press(90, 9, 300);
+        for (const double ms : {100.0, 125.0}) {
+            m.pressure(ms, 8, 357);
+            m.pressure(ms, 9, 1858);
+        }
+        const int lower = fits ? 60 : 113, upper = fits ? 111 : 62;
+        CHECK(m.tick(200, 64, true, lower) == kNoPad && m.tick(300, 65, true, upper) == kNoPad);
+        CHECK(m.tick(400, 64, true, lower) == (fits ? 8 : kNoPad) && m.tick(500, 65, true, upper) == (fits ? 9 : kNoPad));
+    }
+    {  // a remembered pitch that cannot be the pad's does not make the memory valid
+        Player m;
+        m.play(0, 10, 94);
+        m.release(50, 10);
+        m.off(51, 94);
+        m.press(100, 12, 1172);
+        m.on(101, 84, 98);
+        m.press(120, 10, 418);
+        for (const double ms : {130.0, 155.0}) {
+            m.pressure(ms, 12, 1858);
+            m.pressure(ms, 10, 3300);
+        }
+        CHECK(m.tick(200, 94, true, 98) == kNoPad);
+        CHECK(m.tick(300, 97, true, 126) == kNoPad && m.tick(400, 97, true, 126) == 10);
+        CHECK(m.tick(500, 97, true, 122) == 10);  // remembered now
+    }
+}
+
+/// The pad queue was full, so a release may be lost.
+void lostRelease()
+{
+    Player m;
+    m.play(0, 12, 60);
+    m.pressure(20, 12, 400);
+    m.releaseAll(ns(30));
+    CHECK(m.hardestHeld() == kNoPad && !m.owns(0) && m.value(12) == 0 && m.tick(40, 50) == kNoPad);
+    m.play(50, 12, 60);
+    CHECK(m.hardestHeld() == 12 && m.owns(0));
+}
+
+/// What each note got at its start, once nothing can change it any more.
+void decided()
+{
+    Player m;
+    m.on(2, 60, 78);
+    m.off(3, 60);  // over before its press is read
+    m.press(1, 12, 651);
+    CHECK(m.takeDecided(ns(21)).empty());
+    m.on(10, 50, 78);
+    m.off(11, 50);
+    std::vector<PadMatcher::Decided> got = m.takeDecided(ns(23));
+    CHECK(got.size() == 1 && got[0].note.pitch == 60 && got[0].pad == 12);
+    got = m.takeDecided(INT64_MAX);
+    CHECK(got.size() == 1 && got[0].note.pitch == 50 && got[0].pad == kHardest);
+    CHECK(m.takeDecided(INT64_MAX).empty() && m.owns(0) && m.hardestHeld() == 12);
+    m.release(30, 12);
+    CHECK(!m.owns(0));
 }
 
 void keyboardModeChanges()
@@ -783,7 +929,7 @@ void samePitchTwice()
 using Recording = std::vector<std::variant<PadEvent, HostNote>>;
 
 /// PadTap's format: ms,kind,pad_or_pitch,type_or_offset,value, with # for comments.
-Recording readRecording(const std::filesystem::path &path)
+Recording readRecording(const std::filesystem::path &path, bool playing)
 {
     Recording r;
     std::ifstream file(path);
@@ -798,7 +944,7 @@ Recording readRecording(const std::filesystem::path &path)
             r.push_back(PadEvent{ns(ms), static_cast<uint8_t>(number), static_cast<uint8_t>(type), static_cast<uint16_t>(value)});
         else if (k == "note_on" || k == "note_off")
             r.push_back(HostNote{ns(ms), 0, k == "note_on", static_cast<uint8_t>(number),
-                                        static_cast<uint8_t>(std::lround(value * 127)), true});
+                                        static_cast<uint8_t>(std::lround(value * 127)), playing});
     }
     return r;
 }
@@ -825,35 +971,45 @@ bool addedByHarmonizer(int pad, int pitch, int velocity, int pressValue)
 struct Score {
     int right = 0, wrong = 0, undecided = 0;
     int checked() const { return right + wrong + undecided; }
-    void count(int got, int expected) { ++(got == expected ? right : got == kNoPad ? undecided : wrong); }
+    void count(int got, int expected) { ++(got == expected ? right : got < 0 ? undecided : wrong); }
 };
 
 /// Every note shortly after a press whose pad plays it in chromatic order must get that pad, and so must the
 /// other notes of its block and velocity (Harmonizer). Every other note is only counted: it may be the arp's.
 /// With lateNs, pad events are read that much later than they were stamped. Further recordings only need to
 /// be put into tests/data; they are expected to be chromatic, or at least partly.
-void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
+struct Minimum {
+    int checked, arpRight, othersWithPad;
+};
+void replay(const std::filesystem::path &path, int64_t lateNs, bool playing, Minimum atLeast)
 {
-    const Recording recording = readRecording(path);
+    const Recording recording = readRecording(path, playing);
     PadMatcher m;
     std::vector<PadEvent> presses, waiting;
-    Score roots, others;
-    int arpWithPad = 0, arpWrong = 0, arpWithout = 0;
+    Score roots, others, arp;
+    int arpWithPad = 0, arpWrong = 0, arpWithout = 0, plausible = 0, hardest = 0;
+    std::set<int> held;
+    std::array<std::set<int>, kPads> playedBy;  // the notes near each held pad's own press
+    bool owned = false;                         // one of them has come since a pad was first held
     HostNote root{};
     int rootPad = kNoPad;
-    struct Expected { HostNote note; int pad; };
+    struct Expected { HostNote note; int pad, arpPad; bool owned; };
     std::vector<Expected> open;  // notes whose presses may still be unread
 
     const auto judge = [&](int64_t now) {
         size_t i = 0;
         for (; i < open.size() && open[i].note.ns + lateNs < now; ++i) {  // the whole block is in
-            const auto &[note, pad] = open[i];
+            const auto &[note, pad, arpPad, wasOwned] = open[i];
             const int got = m.padFor(0, note.pitch);
+            if (arpPad != kNoPad)
+                arp.count(got, arpPad);
+            hardest += got == kHardest;
+            CHECK(got != kHardest || (wasOwned && !playing));
             if (pad != kNoPad) {
                 (chromatic(pad, note.pitch) ? roots : others).count(got, pad);
                 if (got != pad)
                     printf("  %.3f ms: note %d v%d got %d, not %d\n", static_cast<double>(note.ns) / 1e6, note.pitch, note.velocity, got, pad);
-            } else if (got == kNoPad)
+            } else if (got < 0)
                 ++arpWithout;
             else {
                 ++arpWithPad;
@@ -861,7 +1017,8 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
                 for (const PadEvent &p : presses)
                     if (p.pad == got && p.ns <= note.ns)
                         press = p.value;
-                arpWrong += !inSomeScale(got, note.pitch) && !addedByHarmonizer(got, note.pitch, note.velocity, press);
+                if (!inSomeScale(got, note.pitch))
+                    ++(addedByHarmonizer(got, note.pitch, note.velocity, press) ? plausible : arpWrong);
             }
         }
         open.erase(open.begin(), open.begin() + static_cast<std::ptrdiff_t>(i));
@@ -880,8 +1037,15 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
         if (const auto *pad = std::get_if<PadEvent>(&event)) {
             waiting.push_back(*pad);
             readPads(now);
-            if (pad->type < 2)
+            if (pad->type < 2) {
                 presses.push_back(*pad);
+                held.insert(pad->pad);
+                playedBy[pad->pad].clear();
+            } else if (pad->type < 4) {
+                held.erase(pad->pad);
+                playedBy[pad->pad].clear();
+                owned &= !held.empty();
+            }
             continue;
         }
         const HostNote &note = std::get<HostNote>(event);
@@ -897,17 +1061,31 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
             rootPad = pad;
         } else if (rootPad != kNoPad && note.ns == root.ns && note.velocity == root.velocity)
             pad = rootPad;
-        open.push_back({note, pad});
+        // Whose note it is for certain, by pitch alone: near a press, that pad's; later, that of the only pad
+        // that has played it since its press.
+        int arpPad = kNoPad;
+        std::set<int> near;
+        for (const PadEvent &p : presses)
+            if (note.ns - p.ns <= PressMatcher::kWindowNs)
+                near.insert(p.pad);
+        if (pad != kNoPad || near.size() == 1) {
+            playedBy[pad != kNoPad ? pad : *near.begin()].insert(note.pitch);
+            owned = true;
+        } else if (near.empty() && std::count_if(held.begin(), held.end(), [&](int p) { return playedBy[p].contains(note.pitch); }) == 1)
+            arpPad = *std::find_if(held.begin(), held.end(), [&](int p) { return playedBy[p].contains(note.pitch); });
+        open.push_back({note, pad, arpPad, owned && !held.empty()});
     }
     readPads(INT64_MAX / 2);
     judge(INT64_MAX / 2);
-    printf("  %s, pads read %.0f ms late: %d notes checked: %d right, %d wrong, %d undecided\n", path.filename().c_str(),
-           static_cast<double>(lateNs) / 1e6, roots.checked(), roots.right, roots.wrong, roots.undecided);
-    // "Can play" is no proof that the pad did play it.
-    printf("    their Harmonizer notes: %d right, %d wrong, %d undecided; other notes: %d with a pad (%d of a pitch it cannot play), %d without\n",
-           others.right, others.wrong, others.undecided, arpWithPad, arpWrong, arpWithout);
-    CHECK(roots.right == roots.checked() && others.right == others.checked() && arpWrong == 0);
-    CHECK(roots.checked() >= atLeast);
+    printf("  %s, %s, pads read %.0f ms late: %d notes checked: %d right, %d wrong, %d undecided\n", path.filename().c_str(),
+           playing ? "playing" : "stopped", static_cast<double>(lateNs) / 1e6, roots.checked(), roots.right, roots.wrong, roots.undecided);
+    printf("    their Harmonizer notes: %d right, %d wrong, %d undecided\n", others.right, others.wrong, others.undecided);
+    printf("    arp notes whose pad is certain by pitch: %d right, %d wrong, %d undecided\n", arp.right, arp.wrong, arp.undecided);
+    printf("    all notes not near a press: %d with a pad, %d without (%d of these follow the hardest)\n", arpWithPad, arpWithout, hardest);
+    printf("    of those with a pad: %d of a pitch it cannot play; %d arpeggiated Harmonizer notes are only plausible,\n"
+           "    by the velocity map that the matcher itself uses\n", arpWrong, plausible);
+    CHECK(roots.right == roots.checked() && others.right == others.checked() && arpWrong == 0 && arp.wrong == 0);
+    CHECK(roots.checked() >= atLeast.checked && arp.right >= atLeast.arpRight && arpWithPad >= atLeast.othersWithPad);
 }
 
 void recordings()
@@ -917,9 +1095,10 @@ void recordings()
         if (entry.path().extension() != ".csv")
             continue;
         ++files;
-        const int atLeast = entry.path().filename() == "taps.csv" ? 70 : 1;
+        const Minimum atLeast = entry.path().filename() == "taps.csv" ? Minimum{70, 230, 450} : Minimum{1, 0, 0};
         for (const int64_t lateNs : {0, 3'000'000, 10'000'000})
-            replay(entry.path(), lateNs, atLeast);
+            replay(entry.path(), lateNs, true, atLeast);
+        replay(entry.path(), 0, false, atLeast);
     }
     CHECK(files > 0);
 }
@@ -931,12 +1110,16 @@ int main()
     velocityMap();
     chords();
     notesBesidePresses();
+    settingChangesInAnotherSound();
     equalVelocities();
     readLate();
     arp();
     outdatedMemory();
     contradictedByVelocity();
     recognisedByPressure();
+    cycleAgainstVelocity();
+    lostRelease();
+    decided();
     keyboardModeChanges();
     otherNotes();
     instances();

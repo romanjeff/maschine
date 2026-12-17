@@ -32,6 +32,17 @@ double VelocityMap::expected(int pressValue) const
     return a.velocity + static_cast<double>(b.velocity - a.velocity) * (pressValue - a.press) / (b.press - a.press);
 }
 
+bool VelocityMap::flat() const
+{
+    int lowest = 128, highest = -1;
+    for (const Point &p : points_)
+        if (p.learned) {
+            lowest = std::min(lowest, p.velocity);
+            highest = std::max(highest, p.velocity);
+        }
+    return highest >= 0 && highest - lowest <= kTolerance;
+}
+
 void VelocityMap::learn(int pressValue, int velocity)
 {
     const bool agrees = std::abs(expected(pressValue) - velocity) <= kTolerance;
@@ -40,7 +51,7 @@ void VelocityMap::learn(int pressValue, int velocity)
             misses_.clear();
             return;
         }
-        misses_.push_back({pressValue, velocity});
+        misses_.push_back({pressValue, velocity, true});
         if (misses_.size() < kMissesToDoubt)
             return;
         for (const Point &miss : misses_)
@@ -49,7 +60,7 @@ void VelocityMap::learn(int pressValue, int velocity)
         trusted_ = false;
         agreed_ = 0;
     } else if (!agrees) {
-        insert({pressValue, velocity});
+        insert({pressValue, velocity, true});
         agreed_ = 0;
     } else if (++agreed_ >= kAgreedToTrust)
         trusted_ = true;

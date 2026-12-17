@@ -273,12 +273,20 @@ void padTrouble(const LogFolder &logs)
     Hub &hub = Hub::get();
     const int a = hub.add();
     CHECK(logs.waitFor("pad pressure: on\n", 1));
+    CHECK(fake::reap({0x02, 5, 0x14, 0x3D}));
+    hub.pushNote({nowNs(), a, true, 60, 95, false});
+    sleepMs(20);
     fake::stall = true;
     sleepMs(20);
     for (int i = 0; i < 1500; ++i)
         CHECK(fake::reap({0x02, 5, 0x41, 0x23}));
+    CHECK(fake::reap({0x02, 5, 0x30, 0}));  // the pad's release is lost
     fake::stall = false;
-    CHECK(logs.waitFor("pad queue full, reports dropped: 476\n", 1));  // now, not only at the end
+    CHECK(logs.waitFor("pad queue full, reports dropped: 477\n", 1));  // now, not only at the end
+    const std::string its = " " + std::to_string(a) + ":";
+    CHECK(logs.waitFor(its + "60 v95>5", 1));
+    hub.pushNote({nowNs(), a, true, 61, 80, false});
+    CHECK(logs.waitFor(its + "61 v80>none", 1));  // pad 5 counts as released, so it is not "hardest"
     sleepMs(250);
     CHECK(logs.count("pad queue full") == 1);
     hub.remove(a);
@@ -320,6 +328,11 @@ void matchesNotesToPads(const LogFolder &logs)
     CHECK(logs.waitFor(got(b, "50 v80>none"), 1) && logs.waitFor(got(b, "51 v80>hardest"), 1));
     CHECK(logs.waitFor(got(a, "66 v95>none"), 1));
 
+    // Over before the Hub has looked at it.
+    play(b, 53, 80);
+    CHECK(hub.pushNote({nowNs(), b, false, 53, 0, false}));
+    CHECK(logs.waitFor(got(b, "53 v80>hardest"), 1));
+
     // Many notes: few lines, and none of them secretly missing.
     const int lines = logs.count("notes to pads:");
     for (int i = 0; i < 100; ++i) {
@@ -343,8 +356,15 @@ void matchesNotesToPads(const LogFolder &logs)
     }));
     play(c, 52, 80);
     CHECK(logs.waitFor(got(c, "52 v80>none"), 1));
+    play(c, 54, 80);
+    play(a, 55, 80);
+    sleepMs(8);  // read, but not decided yet
     hub.remove(c);
+    CHECK(logs.waitFor(got(c, "54 v80>none"), 1) && logs.waitFor(got(a, "55 v80>none"), 1));
+    play(a, 56, 80);
+    sleepMs(8);
     hub.remove(a);
+    CHECK(logs.count(got(a, "56 v80>none")) == 1);
 }
 
 } // namespace

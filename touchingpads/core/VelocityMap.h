@@ -17,10 +17,14 @@ public:
     void learn(int pressValue, int velocity);
     /// False after 3 misses in a row of more than kTolerance; true again after 8 learned points in a row agree.
     bool trusted() const { return trusted_; }
+    /// All that was learned has about the same velocity, as with Fixed Velocity. Measured points that are left
+    /// where nobody has played since do not count.
+    bool flat() const;
 
 private:
     struct Point {
         int press, velocity;
+        bool learned = false;
     };
     void insert(Point point);
 
