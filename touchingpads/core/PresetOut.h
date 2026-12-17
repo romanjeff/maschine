@@ -2,10 +2,12 @@
 // out and when; the pressure is PressureOut's. Knows no clock and no ports: the time and a function that sends come in.
 //
 // Nothing here goes out by itself except the setup messages. Those go first: whatever else is for a synth waits for
-// them, and is dropped if the place or the preset changes meanwhile.
+// them, and is dropped if the place or the preset changes meanwhile, or if the port goes away. A port that comes back
+// counts as a new place: the synth may have been switched off.
 #pragma once
 
 #include "core/Events.h"
+#include "core/PortLimit.h"
 #include "core/Preset.h"
 #include "core/Settings.h"
 
@@ -13,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace touchingpads {
 
@@ -40,10 +43,12 @@ public:
     /// At every tick, after the two above: where all knobs are.
     void read(const Positions &positions, int64_t now);
 
-    // At every tick, in this order. True if the setup or the program change has gone out completely now.
-    bool sendSetup(int64_t now, const Send &send);
-    bool sendProgram(int64_t now, const Send &send);
-    void sendKnobs(int64_t now, const Send &send);
+    // At every tick, in this order, each for all instances before the next one: whoever comes first gets the room that
+    // the port has. True if the setup or the program change has gone out completely now.
+    bool sendSetup(int64_t now, PortLimit &limit, const Send &send);
+    bool sendProgram(int64_t now, PortLimit &limit, const Send &send);
+    /// The knobs take turns: the one that has not sent for longest goes first, whichever instance it belongs to.
+    static void sendKnobs(const std::vector<PresetOut *> &all, int64_t now, PortLimit &limit, const Send &send);
 
     /// Ports have changed: no need to wait any longer after a failure.
     void retryNow() { retryNs_ = 0; }
@@ -62,6 +67,7 @@ private:
     int bankValue() const;
     void forgetTurns();
     void checkSetup();
+    void sendKnob(size_t knob, int64_t now, PortLimit &limit, const Send &send);
     bool trySend(const MidiMsg &message, int64_t now, const Send &send);
 
     PresetPtr preset_;
@@ -71,7 +77,7 @@ private:
     bool there_ = false;
     int64_t placeNs_ = 0;     // when the place or its port came
 
-    size_t setupNext_ = 0;    // the first one that has not been sent
+    size_t setupNext_ = 0;    // the first one that has not been sent, while they wait for room on the port
     bool setupDone_ = false;  // for this preset and place
     PresetPtr donePreset_;    // the last preset and place whose setup messages have all been sent
     Destination donePlace_;

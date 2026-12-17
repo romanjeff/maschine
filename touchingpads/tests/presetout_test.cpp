@@ -2,10 +2,15 @@
 #include "core/PresetOut.h"
 #include "tests/Check.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace touchingpads;
@@ -32,9 +37,11 @@ struct Sent {
 
 struct Rig {
     PresetOut out;
+    PortLimit limit;
     PresetOut::Positions positions{};
     Destination place;
     bool there = true, works = true;
+    int failFrom = -1;  // this many more messages get through, then none; -1: all
     int attempts = 0;
     double ms = 1000;
     std::vector<Sent> sent;
@@ -49,15 +56,17 @@ struct Rig {
     {
         const PresetOut::Send send = [this](const MidiMsg &m) {
             ++attempts;
-            if (works)
-                sent.push_back({ms, m.status, m.d1, m.d2});
-            return works;
+            if (!works || failFrom == 0)
+                return false;
+            failFrom -= failFrom > 0;
+            sent.push_back({ms, m.status, m.d1, m.d2});
+            return true;
         };
         out.setPlace(place, there && place.known(), ns());
         out.read(positions, ns());
-        out.sendSetup(ns(), send);
-        out.sendProgram(ns(), send);
-        out.sendKnobs(ns(), send);
+        out.sendSetup(ns(), limit, send);
+        out.sendProgram(ns(), limit, send);
+        PresetOut::sendKnobs({&out}, ns(), limit, send);
         ms += 2;
     }
     void run(double forMs)
@@ -195,7 +204,7 @@ void knobs()
     std::vector<int> seen;
     for (int i = 255; i >= 0; --i) {
         r.turn(kFirstCc + 1, i / 255.0);
-        r.run(6);
+        r.run(8);  // slow enough for the port's limit
         CHECK(r.sent.size() == (i == 255 ? 0u : 2u));
         if (r.sent.size() == 2)
             CHECK(r.sent[0].d1 == 29 && r.sent[1].d1 == 61 && r.sent[0].d2 * 2 + r.sent[1].d2 / 64 == i);
@@ -367,6 +376,180 @@ void loading()
     CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
 }
 
+/// B's setup fails halfway: the synth is no longer as A left it, so going back to A sets it up again.
+void halfASetup()
+{
+    Rig r;
+    r.place = kPeak;
+    const PresetPtr a = presetOf("setup = cc 50 1\n"), b = presetOf("setup = cc 31 6\nsetup = cc 40 1\n");
+    r.preset(a, false);
+    r.run(200);
+    CHECK(r.took({{0, 0xB9, 50, 1}}));
+    r.preset(b);
+    r.failFrom = 1;
+    r.run(500);
+    CHECK(r.took({{0, 0xB9, 31, 6}}));
+    r.failFrom = -1;
+    r.preset(a);
+    r.run(2000);
+    CHECK(r.took({{0, 0xB9, 50, 1}}));
+
+    // The port goes away in the middle and comes back: from the first line.
+    r.preset(b);
+    r.failFrom = 1;
+    r.run(500);
+    r.there = false;
+    r.run(100);
+    r.failFrom = -1;
+    r.there = true;
+    r.sent.clear();
+    r.run(2000);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
+    // Also if nobody noticed more than the failure.
+    r.preset(a);
+    r.run(1000);
+    r.preset(b);
+    r.failFrom = 1;
+    r.sent.clear();
+    r.run(500);
+    r.failFrom = -1;
+    r.sent.clear();
+    r.run(2000);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
+}
+
+/// The port goes away and comes back, perhaps with a synth that was switched off: set up again, and nothing of what was
+/// turned without it, or just before.
+void portAway()
+{
+    Rig r;
+    r.place = kPeak;
+    r.preset(presetOf(std::string(kTwo) + "bank = direct 4\n"), false);
+    r.load(kProgramSend, 1.0);
+    r.run(1000);
+    r.sent.clear();
+    r.turnTo(kProgram, 8);
+    r.run(10);
+    r.there = false;
+    r.run(100);
+    r.turn(kFirstCc, 1.0);
+    r.turnTo(kProgram, 9);
+    r.run(1000);
+    CHECK(r.took({}));
+    r.there = true;
+    const double back = r.ms;
+    r.run(3000);
+    CHECK(r.sent.size() == 2 && r.sent[0].ms == back + 100);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
+    r.turn(kFirstCc, 0.0);
+    r.run(100);
+    CHECK(r.took({{0, 0xB9, 70, 0}}));
+}
+
+/// Two instances on one port with every knob automated: notes keep their room, all knobs get their turns, and a
+/// program change does not have to queue.
+void sharesThePort()
+{
+    std::string pairs = "bank = direct 4\n", nrpns;
+    for (int i = 0; i < 24; ++i) {
+        pairs += "knob = K | cc " + std::to_string(40 + i) + " " + std::to_string(70 + i) + " | 0-255\n";
+        nrpns += "knob = N | nrpn 1 " + std::to_string(i) + " | 0-127\n";
+    }
+    for (const bool two : {false, true}) {
+        PresetOut a, b;
+        PortLimit limit;
+        PresetOut::Positions atA, atB;
+        atA.fill({0.f, 1});
+        atB.fill({0.f, 1});
+        atA[kProgramSend] = {1.f, 1};
+        std::vector<Sent> sent;
+        double ms = 1000;
+        const PresetOut::Send send = [&](const MidiMsg &m) {
+            sent.push_back({ms, m.status, m.d1, m.d2});
+            return true;
+        };
+        const auto ns = [&] { return static_cast<int64_t>(std::llround(ms * 1e6)); };
+        a.setPreset(presetOf(pairs), false, ns());
+        b.setPreset(presetOf(nrpns), false, ns());
+        const auto tick = [&] {
+            for (const auto &[out, at, place] : {std::tuple(&a, &atA, kPeak), std::tuple(&b, &atB, kArtemis)}) {
+                out->setPlace(place, true, ns());
+                out->read(*at, ns());
+            }
+            for (PresetOut *out : {&a, &b})
+                out->sendSetup(ns(), limit, send);
+            for (PresetOut *out : {&a, &b})
+                out->sendProgram(ns(), limit, send);
+            PresetOut::sendKnobs({&a, &b}, ns(), limit, send);
+            ms += 2;
+        };
+        while (ms < 2000)
+            tick();
+        CHECK(sent.empty());
+        const double start = ms, turned = start + 300;
+        for (int step = 1; ms < start + 1000; ++step) {
+            for (size_t i = 0; i < 24; ++i) {
+                atA[kFirstCc + i] = {static_cast<float>(((step * 7 + static_cast<int>(i)) % 256) / 255.0), 0};
+                if (two)
+                    atB[kFirstCc + i] = {static_cast<float>(((step * 5 + static_cast<int>(i)) % 128) / 127.0), 0};
+            }
+            if (ms == turned)
+                atA[kProgram] = {static_cast<float>(normalizedOf(5, 127)), 0};
+            tick();
+        }
+        // Never more than 300 in a second, nor more than 12 at once.
+        const size_t during = sent.size();
+        CHECK(during > 280 && during <= 300);
+        std::map<double, int> atOnce;
+        for (const Sent &s : sent)
+            CHECK(++atOnce[s.ms] <= 12);
+        // Every knob had its turns, about as many as the others.
+        std::map<std::pair<int, int>, int> turns;
+        for (size_t i = 0; i < sent.size(); ++i)
+            if (sent[i].status == 0xB9 ? sent[i].d1 >= 40 && sent[i].d1 < 64 : sent[i].d1 == 98)
+                ++turns[{sent[i].status, sent[i].status == 0xB9 ? sent[i].d1 : sent[i].d2}];
+        CHECK(turns.size() == (two ? 48u : 24u));
+        int least = 1000, most = 0;
+        for (const auto &[knob, count] : turns) {
+            least = std::min(least, count);
+            most = std::max(most, count);
+        }
+        CHECK(least >= 2 && most - least <= 2);
+        // The program change: bank first, at once when its time had come.
+        const auto at = std::find_if(sent.begin(), sent.end(), [](const Sent &s) { return s.status == 0xC9; });
+        CHECK(at != sent.end() && at != sent.begin() && at->d1 == 5 && at->ms >= turned + 400 && at->ms <= turned + 450);
+        CHECK(at != sent.end() && at != sent.begin() && (at - 1)->status == 0xB9 && (at - 1)->d1 == 0);
+        // Nothing is torn apart, and all end where the knobs stand.
+        while (ms < start + 2000)
+            tick();
+        std::array<int, 24> endA{}, endB{};
+        for (size_t i = 0; i < sent.size();) {
+            const Sent *const s = &sent[i];
+            if (s->status == 0xC9 || s->d1 == 0) {
+                ++i;
+            } else if (s->status == 0xB9) {
+                const bool whole = i + 1 < sent.size() && s[1].status == 0xB9 && s[1].d1 == s->d1 + 30 && s[1].ms == s->ms;
+                CHECK(whole);
+                if (!whole)
+                    break;
+                endA[static_cast<size_t>(s->d1 - 40)] = s->d2 * 2 + s[1].d2 / 64;
+                i += 2;
+            } else {
+                const bool whole = i + 2 < sent.size() && s->d1 == 99 && s[1].d1 == 98 && s[2].d1 == 6 && s[2].ms == s->ms;
+                CHECK(whole);
+                if (!whole)
+                    break;
+                endB[static_cast<size_t>(s[1].d2)] = s[2].d2;
+                i += 3;
+            }
+        }
+        for (size_t i = 0; i < 24; ++i) {
+            CHECK(endA[i] == std::lround(atA[kFirstCc + i].value * 255));
+            CHECK(endB[i] == std::lround(atB[kFirstCc + i].value * 127));
+        }
+    }
+}
+
 /// On one tick: setup, bank, program, knobs.
 void order()
 {
@@ -398,6 +581,9 @@ int main()
     lateEchoes();
     loading();
     order();
+    halfASetup();
+    portAway();
+    sharesThePort();
     printf("presetout_test: %d failed\n", checkFailures);
     return checkExit();
 }

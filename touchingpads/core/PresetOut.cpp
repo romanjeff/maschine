@@ -42,11 +42,14 @@ void PresetOut::setPreset(PresetPtr preset, bool turned, int64_t now)
 void PresetOut::setPlace(Destination place, bool there, int64_t now)
 {
     const bool moved = place != place_;
+    const bool wentAway = !moved && there_ && !there;
     if (moved || (there && !there_))
         placeNs_ = now;
     place_ = place;
     there_ = there;
-    if (moved) {
+    if (wentAway)
+        donePreset_.reset();
+    if (moved || wentAway) {
         retryNs_ = 0;
         forgetTurns();
         checkSetup();
@@ -61,7 +64,7 @@ void PresetOut::read(const Positions &positions, int64_t now)
         knob.position = at.value;
         if (const int value = valueOf(i); value != knob.value) {
             knob.value = value;
-            knob.unsent = place_.known();
+            knob.unsent = there_;
         }
         if (at.loaded)
             knob.unsent = false;
@@ -78,7 +81,7 @@ void PresetOut::read(const Positions &positions, int64_t now)
     const bool switchedOn = programSend_ && !sendBefore && !positions[kProgramSend].loaded && now - presetNs_ >= kPresetNs;
     if ((bankValue() != bankBefore && !positions[kBank].loaded) || (program_ != programBefore && !positions[kProgram].loaded)
         || switchedOn) {
-        programUnsent_ = place_.known();
+        programUnsent_ = there_;
         programNs_ = now + kProgramNs;
     }
     if (!programSend_)
@@ -93,15 +96,19 @@ bool PresetOut::trySend(const MidiMsg &message, int64_t now, const Send &send)
     return false;
 }
 
-bool PresetOut::sendSetup(int64_t now, const Send &send)
+bool PresetOut::sendSetup(int64_t now, PortLimit &limit, const Send &send)
 {
     if (!preset_ || setupDone_ || !place_.known() || !there_ || now < settledNs_ || now < placeNs_ + kPlaceNs || now < retryNs_)
         return false;
     donePreset_.reset();  // from the first message on, the synth is no longer as the last preset left it
     for (; setupNext_ < preset_->setup.size(); ++setupNext_) {
-        const auto &[cc, value] = preset_->setup[setupNext_];
-        if (!trySend({place_.port, static_cast<uint8_t>(0xB0 | place_.channel), cc, value}, now, send))
+        if (!limit.take(place_.port, 1, now))
             return false;
+        const auto &[cc, value] = preset_->setup[setupNext_];
+        if (!trySend({place_.port, static_cast<uint8_t>(0xB0 | place_.channel), cc, value}, now, send)) {
+            setupNext_ = 0;  // who knows what became of the synth: all of them again
+            return false;
+        }
     }
     setupDone_ = true;
     donePreset_ = preset_;
@@ -109,11 +116,14 @@ bool PresetOut::sendSetup(int64_t now, const Send &send)
     return true;
 }
 
-bool PresetOut::sendProgram(int64_t now, const Send &send)
+bool PresetOut::sendProgram(int64_t now, PortLimit &limit, const Send &send)
 {
     if (!programUnsent_ || !setupDone_ || now < programNs_ || now < retryNs_)
         return false;
-    if (const int bank = bankValue(); bank >= 0) {
+    const int bank = bankValue();
+    if (!limit.take(place_.port, bank >= 0 ? 2 : 1, now))
+        return false;
+    if (bank >= 0) {
         const int value = preset_->bankKind == kBankSpread8 ? bank * 16 + 8 : bank;
         if (!trySend({place_.port, static_cast<uint8_t>(0xB0 | place_.channel), 0, static_cast<uint8_t>(value)}, now, send))
             return false;
@@ -124,23 +134,36 @@ bool PresetOut::sendProgram(int64_t now, const Send &send)
     return true;
 }
 
-void PresetOut::sendKnobs(int64_t now, const Send &send)
+void PresetOut::sendKnobs(const std::vector<PresetOut *> &all, int64_t now, PortLimit &limit, const Send &send)
 {
-    if (!setupDone_ || now < retryNs_)
+    struct Due {
+        int64_t nextNs;
+        PresetOut *out;
+        size_t knob;
+    };
+    std::vector<Due> due;
+    for (PresetOut *out : all)
+        for (size_t i = 0; out->setupDone_ && i < out->knobs_.size(); ++i)
+            if (const KnobState &knob = out->knobs_[i]; knob.unsent && now >= knob.nextNs)
+                due.push_back({knob.nextNs, out, i});
+    std::stable_sort(due.begin(), due.end(), [](const Due &a, const Due &b) { return a.nextNs < b.nextNs; });
+    for (const Due &d : due)
+        d.out->sendKnob(d.knob, now, limit, send);
+}
+
+void PresetOut::sendKnob(size_t i, int64_t now, PortLimit &limit, const Send &send)
+{
+    if (now < retryNs_)  // perhaps only since the knob before this one
         return;
-    std::vector<MidiMsg> messages;
-    for (size_t i = 0; i < knobs_.size(); ++i) {
-        KnobState &knob = knobs_[i];
-        if (!knob.unsent || now < knob.nextNs)
-            continue;
-        messages.clear();
-        knobMessages(preset_->knobs[i], knob.position, place_, messages);
-        for (const MidiMsg &message : messages)
-            if (!trySend(message, now, send))
-                return;
-        knob.unsent = false;
-        knob.nextNs = now + kKnobNs;
-    }
+    std::vector<MidiMsg> messages;  // a pair or an NRPN: never only a part of it
+    knobMessages(preset_->knobs[i], knobs_[i].position, place_, messages);
+    if (!limit.take(place_.port, static_cast<int>(messages.size()), now))
+        return;
+    for (const MidiMsg &message : messages)
+        if (!trySend(message, now, send))
+            return;
+    knobs_[i].unsent = false;
+    knobs_[i].nextNs = now + kKnobNs;
 }
 
 } // namespace touchingpads

@@ -35,42 +35,52 @@ Aftertouch must also be assigned to something in the synth's own sound. The comm
 | Pressure curve | Soft 3 to Hard 3, like the pads' velocity curves |
 | Pressure start | Pressure below this is ignored |
 | Smoothing | Longer is smoother, and later |
-| Bank, Program | Sent 0.4 s after the last turn, if Program send is Yes. Bank shows "-" if the preset has no banks |
-| Program send | Switching it to Yes by hand sends the current program once |
+| Bank, Program | Sent together 0.4 s after the last turn of either, if Program send is Yes: turning only Bank sends the program too. Bank shows "-" if the preset has no banks |
+| Program send | Switching it to Yes by hand sends the current program once, but not within 0.4 s after changing the preset or opening a project: then turn it to No and to Yes again |
 
 Pages 2 to 4 are the preset's knobs; "-" means unused. Page 5 has only Output, and turning it does nothing.
 
 Opening a project sends only the preset's setup messages. Choosing a preset never sends knob values or a program change.
 The knobs keep their positions, so the first turn after either may make the sound jump.
 
+The setup messages go out again when the Sound moves to another port or channel, and when a USB synth is plugged in
+again. The plug-in cannot see a synth on the DIN output being switched on. If you switch it on late, send them by hand:
+turn Preset to another one, wait a second, and turn it back. What you turn while the synth's port is missing is not
+sent later.
+
 ## Your own presets
 
 Peak, Artemis, Analog Four MKII and Syntakt are built in. To change one or add another synth, put text files in
-`TouchingPads/Presets/` on the SD card (not inside `Native Instruments`), one per synth, ending in `.txt`:
+`TouchingPads/Presets/` on the SD card (not inside `Native Instruments`), one per synth, ending in `.txt`. Switch the
+Maschine+ **off** before you take the card out.
 
 ```
-name = Peak
+name = My Synth
 pressure = poly            # poly, channel, or cc 74
 program send = no
 bank = none                # none, spread 8 (CC 0 = bank * 16 + 8), direct 4 (CC 0 = bank)
-setup = cc 31 6            # optional, repeatable, sent when the preset loads
+setup = cc 7 100           # optional, repeatable, sent when the preset loads; here: volume (CC 7) to 100
 knob = Cutoff | cc 29 61 | 0-255
 knob = Wave | cc 70 | 0-127
 knob = Name | nrpn 1 20 | 0-127 | ch 14 | off, on
 ```
 
-(These lines show the format. The real Peak preset is `presets/peak.txt`, a good file to start from.)
+These lines only show the format; the numbers are in your synth's manual. `presets/peak.txt` is a good file to start from.
 
 - A knob line is: name | what it sends | range | channel, if not the Sound's | names for the values, if wanted.
 - `cc 29 61` is a pair of CCs for 256 steps. Use spaces between numbers, not commas.
 - Up to 24 knobs; names have at most 14 plain letters, digits and signs. A preset's name has at most 24.
 - A `#` after a space starts a comment, but not on the `name` line.
 - A file with the name of a built-in preset replaces it. The others follow at the end of the list, sorted by file name.
-- At most 64 files are read, when the plug-in is loaded. After a change, load the plug-in or the project again.
-- A project keeps a copy of its preset and goes on using that copy. To use a changed file in an old project, turn
-  Preset to it in a newly loaded TouchingPads.
+- At most 64 files are read, each time the plug-in is loaded. A new file appears after loading the plug-in or the
+  project again.
+- A project that already uses a preset keeps its own copy, so a changed file does not change it. To use the changed file
+  there, load a fresh TouchingPads on the Sound, choose the preset, and set its knobs again.
 
 A file with a mistake is skipped, and the log says which line is wrong.
+
+Knobs and program changes together send at most 300 messages a second to one port, so that notes are never held up. If
+many knobs are automated at once, they take turns and move in coarser steps.
 
 ## Log
 

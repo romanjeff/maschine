@@ -481,6 +481,16 @@ void loadsProject()
     all([&](int id) { hub.setKnob(a, id, 1.0); });
     sleepMs(700);
     CHECK(same(takeSent(), {{0xB4, 31, 6}}));
+    // Unplugged and back: set up again, but nothing of what was turned meanwhile.
+    fake::portIsThere = false;
+    sleepMs(30);
+    hub.setKnob(a, kCc, 0.2);
+    hub.setKnob(a, kProgram, 0.2);
+    sleepMs(600);
+    fake::portIsThere = true;
+    fake::rescan = true;
+    sleepMs(700);
+    CHECK(same(takeSent(), {{0xB4, 31, 6}}));
     hub.remove(a);
 }
 

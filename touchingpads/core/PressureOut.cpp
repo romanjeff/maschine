@@ -100,11 +100,8 @@ size_t PressureOut::update(int64_t now, const std::vector<Wanted> &wanted, std::
     size_t zeros = 0;
     for (Value *v : due) {
         Port &port = ports_[v->port];
-        port.credit = std::min(kBurst * kCost, port.credit + std::max<int64_t>(0, now - port.ns));
-        port.ns = now;
-        if (now < port.retryNs || port.credit < kCost)
+        if (now < port.retryNs || !port.bucket.take(1, now))
             continue;
-        port.credit -= kCost;
         port.tried = true;
         const auto value = static_cast<uint8_t>(v->newest);
         out.push_back(isChannel(v->status) ? MidiMsg{v->port, v->status, value, 0}

@@ -403,10 +403,26 @@ void presetsInProjects(const LogFolder &logs)
     b.controller->setParamNormalized(kPresetId, position(2));
     CHECK(b.controller->getParamNormalized(kPresetId) == position(4) && textIn(save(b)) == mine);
     CHECK(b.controller->getParamNormalized(kModeId) == kCc && handler.edits.empty());
+    // Each time the host is told to look again, or the screen would show the preset that was not taken.
+    handler.flags = handler.restarts = 0;
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(handler.restarts == 1 && (handler.flags & kParamValuesChanged));
     // After a real turn that position is one like any other.
     b.controller->setParamNormalized(kPresetId, position(3));
     b.controller->setParamNormalized(kPresetId, position(2));
     CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff");
+    // Also if the preset stays the same: past the end of the list.
+    CHECK(load(b, withTail(second, tailOf("", 0, mine))) == kResultOk);
+    b.controller->setParamNormalized(kPresetId, position(9));
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff");
+    // And some time after loading it is a turn, even the first one.
+    CHECK(load(b, withTail(second, tailOf("", 0, mine))) == kResultOk);
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(titleOf(b.controller, kKnobId) == "Mine");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff" && b.controller->getParamNormalized(kPresetId) == position(2));
 
     // The project's text wins over the preset of that name, wherever the knob stood.
     CHECK(load(b, withTail(second, tailOf("", 0, "name = ARTEMIS\nknob = Old | cc 70 | 0-127\n"))) == kResultOk);
@@ -419,12 +435,20 @@ void presetsInProjects(const LogFolder &logs)
     CHECK(load(b, withTail(second, tailOf("Some Synth", 5, "name = X\nnonsense\n"))) == kResultOk);
     CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff" && outputText(b.controller) == "Some Synth ch 6");
     CHECK(b.controller->getParamNormalized(kModeId) == kCc);
+    // Perhaps a later version can read it: it is kept until another preset is chosen.
+    CHECK(load(b, save(b)) == kResultOk);
+    CHECK(save(b) == withTail(second, tailOf("Some Synth", 5, "name = X\nnonsense\n")));
+    b.controller->setParamNormalized(kPresetId, position(1));
+    b.controller->setParamNormalized(kPresetId, position(2));
+    const std::vector<uint8_t> chosen = save(b), end = tailOf("Some Synth", 5, textIn(second));
+    CHECK(std::vector<uint8_t>(chosen.begin() + kKnobBytes, chosen.end()) == end);
+    CHECK(load(b, withTail(second, tailOf("Some Synth", 5, "name = X\nnonsense\n"))) == kResultOk);
 
     // What was wrong is in the log once there is one.
     logs.use();
     CHECK(b.component->setActive(true) == kResultOk);
     CHECK(logs.waitFor("preset file 'broken.txt': line 2: 'loud'", 1));
-    CHECK(logs.waitFor("project's preset not used: line 2: 'nonsense'", 1));
+    CHECK(logs.waitFor("project's preset not used: line 2: 'nonsense'", 3));
     CHECK(load(b, withTail(second, tailOf("", 0, "volume = 3"))) == kResultOk);
     CHECK(logs.waitFor("project's preset not used: line 1: 'volume'", 1));
     CHECK(logs.waitFor("preset 'Analog Four MKII'", 2));

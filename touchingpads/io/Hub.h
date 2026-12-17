@@ -126,7 +126,8 @@ private:
     std::mutex textMutex_;  // the Hub thread only tries to take it, so the UI cannot hold it up
 
     Log log_;
-    MidiLink link_{log_};  // Hub thread only
+    MidiLink link_{log_};  // Hub thread only, as is the next
+    PortLimit limit_;
 };
 
 } // namespace touchingpads

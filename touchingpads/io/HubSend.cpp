@@ -68,14 +68,16 @@ void Hub::sendPresets(const std::array<int, kMaxInstances> &states, std::array<W
                 act(i, watched[i].out);
     };
     forEach([&](int i, PresetOut &out) {
-        if (out.sendSetup(now, send))
+        if (out.sendSetup(now, limit_, send))
             log_.line("instance %d: the synth is set up for the preset", i);
     });
     forEach([&](int i, PresetOut &out) {
-        if (out.sendProgram(now, send))
+        if (out.sendProgram(now, limit_, send))
             log_.line("instance %d: program change sent", i);
     });
-    forEach([&](int, PresetOut &out) { out.sendKnobs(now, send); });
+    std::vector<PresetOut *> all;
+    forEach([&](int, PresetOut &out) { all.push_back(&out); });
+    PresetOut::sendKnobs(all, now, limit_, send);
 }
 
 } // namespace touchingpads

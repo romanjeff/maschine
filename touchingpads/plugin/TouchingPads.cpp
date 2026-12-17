@@ -1,5 +1,6 @@
 // TouchingPads: a silent VST3 instrument. It makes no sound: it sends pad pressure and CCs to hardware synths.
 // This file holds the plug-in shell and its 33 knobs; the work happens in core/ and io/.
+#include "core/Events.h"
 #include "core/SavedPlace.h"
 #include "core/Settings.h"
 #include "io/Hub.h"
@@ -36,6 +37,8 @@ constexpr uint32_t kStateVersion = 1;
 // A preset moves the knobs Pressure mode and Program send. Still to be seen on the device: does Maschine show that
 // when it happens within setParamNormalized?
 constexpr bool kPresetMovesKnobs = true;
+
+constexpr int64_t kRepeatNs = 2'000'000'000;  // after loading a project, how long its host may repeat the values
 
 static_assert(std::is_same_v<std::underlying_type_t<Param>, ParamID>);
 
@@ -133,13 +136,18 @@ public:
     {
         if (id == kPreset) {
             const int position = stepOf(value, specOf(kPreset).steps);
-            if (position == repeated_)  // what the project said: the knob has moved since, with the preset's place on the list
+            // What the project said, right after loading it: the host repeats it, but the preset has another place on
+            // this list. Any other turn of the knob ends that, and so does a little time.
+            if (position != stepOf(getParamNormalized(kPreset), specOf(kPreset).steps) && position != repeated_)
+                repeated_ = -1;
+            if (position == repeated_ && nowNs() < repeatedUntilNs_) {
+                showValues();
                 return kResultTrue;
+            }
             // Only a real change of preset moves other knobs: a host may repeat the current value after setState,
             // and that must not overwrite the saved Pressure mode.
             if (const PresetPtr &preset = presets_.at(position); preset != preset_) {
                 SingleComponentEffect::setParamNormalized(id, value);
-                repeated_ = -1;
                 turnTo(preset);
                 return kResultTrue;
             }
@@ -195,7 +203,8 @@ public:
             values[i] = parameters.getParameter(i) ? parameters.getParameter(i)->getNormalized() : values_[i].load();
         if (!state || !lab::vst::writeState(state, kStateMagic, kStateVersion, values))
             return kResultFalse;
-        const std::vector<uint8_t> tail = encodeTail({joined_ ? Hub::get().savedPlace(instance_) : loaded_, preset_->text});
+        const std::vector<uint8_t> tail = encodeTail({joined_ ? Hub::get().savedPlace(instance_) : loaded_,
+                                                      unread_.empty() ? preset_->text : unread_});
         int32 written = 0;
         return state->write(const_cast<uint8_t *>(tail.data()), static_cast<int32>(tail.size()), &written) == kResultOk
                        && written == static_cast<int32>(tail.size())
@@ -303,9 +312,11 @@ private:
     {
         const int saved = stepOf(knob, specOf(kPreset).steps);
         repeated_ = -1;
+        unread_.clear();
         std::string error;
         const int position = presets_.load(text, error);
         if (position < 0) {
+            unread_ = text;
             if (!error.empty())
                 log("project's preset not used: " + error);
             return presets_.at(saved);
@@ -313,6 +324,7 @@ private:
         const PresetPtr &preset = presets_.at(position);
         if (presets_.at(saved) != preset) {
             repeated_ = saved;
+            repeatedUntilNs_ = nowNs() + kRepeatNs;
             knob = normalizedOf(position, specOf(kPreset).steps);
         }
         return preset;
@@ -333,9 +345,20 @@ private:
             componentHandler->restartComponent(kParamTitlesChanged | kParamValuesChanged);
     }
 
+    /// The host shows a value that was not taken: it has to ask for the real one.
+    void showValues()
+    {
+        if (!componentHandler || showingValues_)  // it may set values again while it does so
+            return;
+        showingValues_ = true;
+        componentHandler->restartComponent(kParamValuesChanged);
+        showingValues_ = false;
+    }
+
     /// The user has turned the Preset knob. The screen changes at once, the Hub waits until the knob has come to rest.
     void turnTo(const PresetPtr &preset)
     {
+        unread_.clear();
         usePreset(preset);
         if (joined_)
             Hub::get().turnPreset(instance_, preset_);
@@ -381,7 +404,10 @@ private:
     SavedPlace loaded_;     // UI thread: the place of the project, until the Hub has a better one; then the last one it had
     PresetList presets_;                  // UI thread
     PresetPtr preset_ = presets_.at(0);   // UI thread: the one in use, never null
-    int repeated_ = -1;  // UI thread: the position in the project, if its preset has another one here; a host may repeat it
+    std::string unread_;  // UI thread: the project's preset text if it cannot be read, kept for a version that can
+    int repeated_ = -1;   // UI thread: the position in the project, if its preset has another one here
+    int64_t repeatedUntilNs_ = 0;  // UI thread: until then it counts as the host's repeat of it, not as a turn
+    bool showingValues_ = false;   // UI thread
     std::vector<std::string> messages_;   // UI thread: for the log, until there is one
     bool joined_ = false;            // UI thread: the Hub has given this instance a number
     bool refused_ = false;           // UI thread: it had none left

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/Events.h"
+#include "core/PortLimit.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -61,14 +62,12 @@ private:
         uint64_t oldestNote = 0, newestNote = 0;
     };
     struct Port {
-        int64_t credit = kBurst * kCost;
-        int64_t ns = 0;
+        Bucket bucket{kBurst, kPerSecond};
         int64_t retryNs = INT64_MIN;     // after a failure
         int64_t waitNs = kFirstRetryNs;  // after the next one; doubles until something gets through
         bool tried = false, failed = false;  // in the last update
     };
     static constexpr int64_t kFirstRetryNs = 50'000'000;
-    static constexpr int64_t kCost = 1'000'000'000 / kPerSecond + 1;  // ns of waiting that one message takes
 
     static uint64_t keyOf(int port, uint8_t status, uint8_t number);
     void ask(const Wanted &wanted);
