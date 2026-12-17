@@ -26,14 +26,19 @@ public:
     /// The next Hub to open a log opens it here.
     void use() const { setenv("TOUCHINGPADS_LOG_DIR", path.c_str(), 1); }
 
-    int count(const std::string &what) const
+    std::string text() const
     {
         std::stringstream all;
         for (const auto &f : std::filesystem::directory_iterator(path))
-            all << std::ifstream(f.path()).rdbuf();
-        const std::string text = all.str();
+            if (f.is_regular_file() && std::filesystem::file_size(f.path()) > 0)
+                all << std::ifstream(f.path()).rdbuf();
+        return all.str();
+    }
+    int count(const std::string &what) const
+    {
+        const std::string all = text();
         int n = 0;
-        for (size_t p = 0; (p = text.find(what, p)) != std::string::npos; ++p)
+        for (size_t p = 0; (p = all.find(what, p)) != std::string::npos; ++p)
             ++n;
         return n;
     }

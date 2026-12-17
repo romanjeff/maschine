@@ -1,12 +1,18 @@
 // PadSource with a fake libusb and a fake kernel: what it reads, when it refuses, and that libusb never notices.
+#include "io/FindIoctl.h"
 #include "io/PadSource.h"
 #include "tests/Check.h"
 #include "tests/FakeKernel.h"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
+#include <cstring>
+#include <elf.h>
 #include <filesystem>
+#include <iterator>
 #include <link.h>
+#include <memory>
 #include <string>
 #include <sys/mman.h>
 #include <thread>
@@ -63,6 +69,72 @@ void refusesUnknownLibusb()
     dlclose(first);
     std::filesystem::remove_all(dir);
     CHECK(refuses("not loaded"));
+}
+
+/// A library made by hand, in one segment: a dynamic section, its tables, and the slot of ioctl. kOutside is memory of
+/// this program too, but not the library's.
+struct HandMade {
+    static constexpr size_t kBytes = 1024, kOutside = 2048;
+    alignas(16) std::array<std::byte, 4096> memory{};
+    ElfW(Phdr) headers[2] = {};
+    // Where in the memory things are.
+    size_t symbols = 256, strings = 320, relocations = 384, slot = 512, name = 1;
+    bool absolute = true;  // as glibc leaves the entries of the dynamic section
+
+    template <class T>
+    void put(size_t at, const T &value) { memcpy(memory.data() + at, &value, sizeof(T)); }
+
+    IoctlPointers find()
+    {
+        const auto base = reinterpret_cast<uintptr_t>(memory.data());
+        const size_t shift = absolute ? base : 0;
+        const ElfW(Dyn) dynamic[] = {{DT_SYMTAB, {symbols + shift}}, {DT_STRTAB, {strings + shift}}, {DT_JMPREL, {relocations + shift}},
+                                     {DT_PLTRELSZ, {sizeof(ElfW(Rela))}}, {DT_NULL, {0}}};
+        for (size_t i = 0; i < std::size(dynamic); ++i)
+            put(64 + i * sizeof(ElfW(Dyn)), dynamic[i]);
+        ElfW(Sym) ioctl{};
+        ioctl.st_name = static_cast<ElfW(Word)>(name);
+        put(symbols + sizeof(ElfW(Sym)), ioctl);
+        memcpy(memory.data() + strings + 1, "ioctl", 6);
+        put(relocations, ElfW(Rela){slot, ELF64_R_INFO(1, R_X86_64_JUMP_SLOT), 0});
+        headers[0] = {PT_LOAD, PF_R | PF_W, 0, 0, 0, kBytes, kBytes, 4096};
+        headers[1] = {PT_DYNAMIC, PF_R, 64, 64, 64, sizeof(dynamic), sizeof(dynamic), 8};
+        dl_phdr_info info{};
+        info.dlpi_addr = base;
+        info.dlpi_name = "by hand";
+        info.dlpi_phdr = headers;
+        info.dlpi_phnum = 2;
+        return findIoctlPointers(info);
+    }
+    bool finds()
+    {
+        const IoctlPointers found = find();
+        return found.count == 1 && !found.unreadable && found.slot == reinterpret_cast<void **>(memory.data() + slot);
+    }
+    bool refuses()
+    {
+        const IoctlPointers found = find();
+        return found.count == 0 && found.unreadable && !found.slot;
+    }
+};
+
+/// Tables as another loader leaves them, and tables that lead out of the library: those are not even read.
+void unusualTables()
+{
+    const auto made = [](auto change) {
+        auto library = std::make_unique<HandMade>();
+        change(*library);
+        return library;
+    };
+    CHECK(made([](HandMade &) {})->finds());
+    CHECK(made([](HandMade &m) { m.absolute = false; })->finds());
+    CHECK(made([](HandMade &m) { m.symbols = HandMade::kOutside; })->refuses());
+    CHECK(made([](HandMade &m) { m.strings = HandMade::kOutside; })->refuses());
+    CHECK(made([](HandMade &m) { m.relocations = HandMade::kOutside; })->refuses());
+    CHECK(made([](HandMade &m) { m.relocations = HandMade::kBytes - 8; })->refuses());  // only its start is inside
+    CHECK(made([](HandMade &m) { m.slot = HandMade::kOutside; })->refuses());
+    CHECK(made([](HandMade &m) { m.name = 1'000'000; })->refuses());
+    CHECK(made([](HandMade &m) { m.name = 0; })->find().count == 0);  // another function
 }
 
 void readsPads()
@@ -139,18 +211,14 @@ int (*strangersNext)(int, unsigned long, void *) = nullptr;
 int strangersIoctl(int fd, unsigned long request, void *arg) { return strangersNext(fd, request, arg); }
 
 /// Another program part hooks the same pointer, before us or after us.
-void someoneElseHooks(void *libusb)
+void someoneElseHooks()
 {
-    // The pointer lies behind the dynamic section, in the same page or so. Make it writable for the test.
-    link_map *map = nullptr;
-    dlinfo(libusb, RTLD_DI_LINKMAP, &map);
-    void **slot = reinterpret_cast<void **>(map->l_ld);
-    void *const normal = dlsym(RTLD_DEFAULT, "ioctl");
-    for (int i = 0; i < 200 && *slot != normal; ++i)
-        ++slot;
-    CHECK(*slot == normal);
-    if (*slot != normal)
+    void **const slot = fake::slotOfIoctl();
+    void *const normal = fake::normalIoctl();
+    CHECK(slot && *slot == normal);
+    if (!slot)
         return;
+    // Writable for the test.
     CHECK(mprotect(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(slot) & ~uintptr_t{4095}), 4096, PROT_READ | PROT_WRITE) == 0);
     const auto strangerHooks = [&] {
         strangersNext = reinterpret_cast<int (*)(int, unsigned long, void *)>(*slot);
@@ -231,12 +299,13 @@ void switchesUnderLoad()
 int main()
 {
     refusesUnknownLibusb();
+    unusualTables();
     void *libusb = fake::loadLibusb(FAKEUSB);
     if (!libusb) { printf("%s\n", dlerror()); return 2; }
     readsPads();
     fullQueue();
     protectionNotRestored();
-    someoneElseHooks(libusb);
+    someoneElseHooks();
     switchesUnderLoad();
 
     // While it is on, libusb cannot be unloaded under it; afterwards it can.

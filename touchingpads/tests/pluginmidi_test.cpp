@@ -14,13 +14,36 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <functional>
 #include <initializer_list>
+#include <new>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
+
+/// This thread has no memory left.
+static thread_local bool noMemory = false;
+
+void *operator new(std::size_t size)
+{
+    void *const p = noMemory ? nullptr : std::malloc(size ? size : 1);
+    if (!p)
+        throw std::bad_alloc();
+    return p;
+}
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept
+{
+    return noMemory ? nullptr : std::malloc(size ? size : 1);
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -129,6 +152,8 @@ public:
     tresult PLUGIN_API restartComponent(int32) override
     {
         repeatAll();
+        if (inRestart)
+            inRestart();
         return kResultOk;
     }
     tresult PLUGIN_API queryInterface(const TUID, void **) override { return kNoInterface; }
@@ -139,6 +164,7 @@ public:
     IEditController *controller = nullptr;
     IAudioProcessor *processor = nullptr;
     std::vector<std::pair<ParamID, double>> waiting;  // for the next process()
+    std::function<void()> inRestart;                   // what else the host does within restartComponent
 };
 
 double position(int n) { return n / 63.0; }
@@ -233,6 +259,127 @@ void onlyWhatIsAsked()
     CHECK(sent({{0xB4, 31, 1}}));
 }
 
+/// The host uses one thread for the screen and for saving, and another one for turning. The thread sanitizer judges.
+void twoThreads()
+{
+    Sound s;
+    CHECK(s.component->setActive(true) == kResultOk);
+    std::atomic<bool> go{true};
+    std::atomic<int> looks{0};
+    std::thread screen([&] {
+        while (go) {
+            for (ParamID id = 0; id < kCount; ++id) {
+                String128 text{};
+                ParameterInfo info{};
+                CHECK(s.controller->getParamStringByValue(id, 0.5, text) == kResultOk);
+                CHECK(s.controller->getParameterInfo(static_cast<int32>(id), info) == kResultOk && info.title[0] != 0);
+                s.controller->getParamNormalized(id);
+            }
+            CHECK(s.save().size() > 12 + kCount * 12);
+            ++looks;
+        }
+    });
+    const std::vector<uint8_t> state = s.save();
+    for (int i = 0; i < 300 || looks < 20; ++i) {
+        s.turn(kPreset, position(i % 7));
+        s.process();
+        if (i % 50 == 0)
+            s.load(state);
+    }
+    go = false;
+    screen.join();
+}
+
+/// Within restartComponent the host may ask from another thread, and wait for the answer.
+void calledBackElsewhere()
+{
+    Sound s;
+    int asked = 0;
+    s.inRestart = [&] {
+        ++asked;
+        std::thread([&] {
+            String128 text{};
+            CHECK(s.controller->getParamStringByValue(kPreset, position(2), text) == kResultOk);
+            s.controller->setParamNormalized(kKnob, 0.25);
+            s.save();
+        }).join();
+    };
+    s.controller->setParamNormalized(kPreset, position(2));
+    CHECK(asked == 1 && s.controller->getParamNormalized(kKnob) == 0.25);
+    s.load(s.save());
+    s.inRestart = nullptr;
+}
+
+/// No memory for a moment: Maschine's code must not see the exception, and all works again afterwards.
+void withoutMemory()
+{
+    const auto refuses = [](const std::function<tresult()> &call) {
+        tresult result = kResultOk;
+        bool thrown = false;
+        noMemory = true;
+        try {
+            result = call();
+        } catch (...) {
+            thrown = true;
+        }
+        noMemory = false;
+        CHECK(!thrown);
+        return !thrown && result != kResultOk;
+    };
+    Sound s;
+    const std::vector<uint8_t> state = s.save();
+    std::vector<uint8_t> copy = state;
+    MemoryStream stream(copy.data(), static_cast<TSize>(copy.size()));
+    CHECK(refuses([&] { return s.component->setState(&stream); }));
+    CHECK(refuses([&] { return s.component->getState(&stream); }));
+    CHECK(refuses([&] { return s.controller->setParamNormalized(kPreset, position(3)); }));
+    String128 text{};
+    CHECK(refuses([&] { return s.controller->getParamStringByValue(kPreset, position(1), text); }));
+    refuses([&] { return s.controller->getParamNormalized(kKnob) == 0.0 ? kResultFalse : kResultOk; });
+    refuses([&] { return s.component->setActive(true); });
+    s.component->setActive(false);
+    PClassInfo info{};
+    IPluginFactory *factory = GetPluginFactory();
+    factory->getClassInfo(0, &info);
+    IComponent *none = nullptr;
+    CHECK(refuses([&] { return factory->createInstance(info.cid, IComponent::iid, reinterpret_cast<void **>(&none)); }));
+    CHECK(!none);
+
+    CHECK(s.component->setActive(true) == kResultOk);
+    s.load(state);
+    s.controller->setParamNormalized(kPreset, position(1));
+    s.controller->setParamNormalized(kPreset, position(3));
+    CHECK(s.controller->getParamStringByValue(kPreset, position(3), text) == kResultOk && text[0] == 'S');  // Syntakt
+    CHECK(s.save().size() > 12 + kCount * 12);
+}
+
+/// How Maschine uses its threads is not documented: the log shows it.
+void tellsThreads(const LogFolder &logs)
+{
+    const int before = logs.count("host calls setState on thread ");
+    Sound s;
+    s.load(s.save());
+    CHECK(s.component->setActive(true) == kResultOk);
+    const std::string here = std::to_string(gettid());
+    CHECK(logs.waitFor("host calls setState on thread " + here + "\n", before + 1));
+    CHECK(logs.count("host calls initialize on thread " + here + "\n") > 0);
+    CHECK(logs.count("host calls setActive on thread " + here + "\n") > 0);
+    s.load(s.save());
+    std::string there;
+    std::thread([&] {
+        there = std::to_string(gettid());
+        s.load(s.save());
+        s.process();
+    }).join();
+    CHECK(logs.waitFor("host calls setState now on thread " + there + "\n", 1));
+    s.save();
+    CHECK(logs.waitFor("host calls process on thread " + there + "\n", 1));
+    CHECK(logs.count("host calls setState on thread ") == before + 1);  // not for every call
+    for (int i = 0; i < 100; ++i)
+        std::thread([&] { s.controller->getParamNormalized(kKnob); }).join();
+    CHECK(logs.waitFor("; further changes are not told\n", 1));
+}
+
 } // namespace
 
 int main()
@@ -240,6 +387,10 @@ int main()
     const LogFolder logs;
     logs.use();
     onlyWhatIsAsked();
+    tellsThreads(logs);
+    twoThreads();
+    calledBackElsewhere();
+    withoutMemory();
     printf("pluginmidi_test: %d failed\n", checkFailures);
     return checkExit();
 }

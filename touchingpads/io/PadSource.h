@@ -33,6 +33,8 @@ public:
 
     /// Next event, oldest first; false if there is none. Also after stop, for what came before it.
     bool pop(PadEvent &event);
+    /// How many reports pop has taken from the queue since start.
+    uint64_t taken() const { return taken_; }
 
     /// Reports lost since start because the queue was full.
     uint32_t dropped() const;
@@ -53,6 +55,7 @@ private:
     bool hooked_ = false, leftWritable_ = false;
     std::array<PadEvent, kMaxPadEvents> events_{};  // of the last report taken from the queue
     int count_ = 0, next_ = 0;
+    uint64_t taken_ = 0;
 };
 
 } // namespace touchingpads

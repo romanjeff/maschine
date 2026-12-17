@@ -1,5 +1,6 @@
 #include "io/PadSource.h"
 
+#include "io/FindIoctl.h"
 #include "io/PinLibrary.h"
 #include "io/Queue.h"
 
@@ -9,7 +10,6 @@
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
-#include <elf.h>
 #include <link.h>
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
@@ -66,12 +66,11 @@ int hookedIoctl(int fd, unsigned long request, void *arg)
 void *hookAddress() { return reinterpret_cast<void *>(&hookedIoctl); }
 
 struct Found {
-    int libraries = 0, pointers = 0;
-    void **slot = nullptr;
+    int libraries = 0;
+    IoctlPointers pointers;
     std::string path;
 };
 
-/// Looks through one loaded library for the pointer through which libusb calls ioctl.
 int visit(dl_phdr_info *info, size_t, void *out)
 {
     if (!info->dlpi_name || !strstr(info->dlpi_name, "libusb-1.0.so"))
@@ -79,39 +78,7 @@ int visit(dl_phdr_info *info, size_t, void *out)
     auto &found = *static_cast<Found *>(out);
     ++found.libraries;
     found.path = info->dlpi_name;
-    const ElfW(Dyn) *dyn = nullptr;
-    for (int i = 0; i < info->dlpi_phnum; ++i)
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC)
-            dyn = reinterpret_cast<const ElfW(Dyn) *>(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-    if (!dyn)
-        return 0;
-    const ElfW(Sym) *symbols = nullptr;
-    const char *strings = nullptr;
-    const ElfW(Rela) *tables[2] = {};
-    size_t bytes[2] = {};
-    for (; dyn->d_tag != DT_NULL; ++dyn)
-        switch (dyn->d_tag) {  // glibc has already turned these into addresses
-        case DT_SYMTAB: symbols = reinterpret_cast<const ElfW(Sym) *>(dyn->d_un.d_ptr); break;
-        case DT_STRTAB: strings = reinterpret_cast<const char *>(dyn->d_un.d_ptr); break;
-        case DT_JMPREL: tables[0] = reinterpret_cast<const ElfW(Rela) *>(dyn->d_un.d_ptr); break;
-        case DT_PLTRELSZ: bytes[0] = dyn->d_un.d_val; break;
-        case DT_RELA: tables[1] = reinterpret_cast<const ElfW(Rela) *>(dyn->d_un.d_ptr); break;
-        case DT_RELASZ: bytes[1] = dyn->d_un.d_val; break;
-        default: break;
-        }
-    if (!symbols || !strings)
-        return 0;
-    for (int t = 0; t < 2; ++t)
-        for (size_t i = 0; tables[t] && i < bytes[t] / sizeof(ElfW(Rela)); ++i) {
-            const ElfW(Rela) &r = tables[t][i];
-            const auto type = ELF64_R_TYPE(r.r_info);
-            const auto symbol = ELF64_R_SYM(r.r_info);
-            if (symbol && (type == R_X86_64_JUMP_SLOT || type == R_X86_64_GLOB_DAT)
-                && strcmp(strings + symbols[symbol].st_name, "ioctl") == 0) {
-                found.slot = reinterpret_cast<void **>(info->dlpi_addr + r.r_offset);
-                ++found.pointers;
-            }
-        }
+    found.pointers = findIoctlPointers(*info);
     return 0;
 }
 
@@ -166,8 +133,12 @@ bool PadSource::start(std::string &why)
         why = std::to_string(found.libraries) + " libusbs are loaded, not 1 (one is " + found.path + ")";
         return false;
     }
-    if (found.pointers != 1) {
-        why = std::to_string(found.pointers) + " ioctl pointers in libusb, not 1 (" + found.path + ")";
+    if (found.pointers.unreadable) {
+        why = "the tables of libusb are not where they should be (" + found.path + ")";
+        return false;
+    }
+    if (found.pointers.count != 1) {
+        why = std::to_string(found.pointers.count) + " ioctl pointers in libusb, not 1 (" + found.path + ")";
         return false;
     }
     void *const libusb = dlopen(found.path.c_str(), RTLD_NOW | RTLD_NOLOAD);
@@ -178,15 +149,16 @@ bool PadSource::start(std::string &why)
     Report old;
     while (reports.pop(old)) {}
     count_ = next_ = 0;
+    taken_ = 0;
     droppedReports = 0;
     capturing = true;
-    if (!hook(found.slot, why)) {
+    if (!hook(found.pointers.slot, why)) {
         capturing = false;
         dlclose(libusb);
         return false;
     }
     libusb_ = libusb;
-    slot_ = found.slot;
+    slot_ = found.pointers.slot;
     hooked_ = true;
     return true;
 }
@@ -246,6 +218,7 @@ bool PadSource::pop(PadEvent &event)
         Report r;
         if (!reports.pop(r))
             return false;
+        ++taken_;
         count_ = parsePadReport(r.data.data(), r.length, r.ns, events_);
         next_ = 0;
     }

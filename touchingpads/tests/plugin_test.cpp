@@ -454,6 +454,7 @@ void presetsInProjects(const LogFolder &logs)
     CHECK(b.component->setActive(true) == kResultOk);
     CHECK(logs.waitFor("preset file 'broken.txt': line 2: 'loud'", 1));
     CHECK(logs.waitFor("project's preset not used: line 2: 'nonsense'", 3));
+    CHECK(logs.waitFor("preset 'Analog Four MKII'", 1));  // else the Hub may only see the next one
     CHECK(load(b, withTail(second, tailOf("", 0, "volume = 3"))) == kResultOk);
     CHECK(logs.waitFor("project's preset not used: line 1: 'volume'", 1));
     CHECK(logs.waitFor("preset 'Analog Four MKII'", 2));

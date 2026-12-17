@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <dlfcn.h>
+#include <link.h>
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -25,10 +26,29 @@ inline int (*reapFunction)(unsigned long, usbdevfs_urb **) = nullptr;
 
 constexpr int kErrnoOnSuccess = 1234;  // the real one may leave anything there
 
+inline void *normalIoctl() { return dlsym(RTLD_DEFAULT, "ioctl"); }
+
+inline void **slot = nullptr;
+/// The pointer through which the fake libusb calls ioctl.
+inline void **slotOfIoctl() { return slot; }
+
+/// It lies behind the dynamic section, in the same page or so. Only before anything is hooked.
+inline void **findSlot(void *libusb)
+{
+    link_map *map = nullptr;
+    dlinfo(libusb, RTLD_DI_LINKMAP, &map);
+    void **at = reinterpret_cast<void **>(map->l_ld);
+    for (int i = 0; i < 200; ++i, ++at)
+        if (*at == normalIoctl())
+            return at;
+    return nullptr;
+}
+
 /// Loads a fake libusb. Returns its handle.
 inline void *loadLibusb(const char *path)
 {
     void *lib = dlopen(path, RTLD_NOW);
+    slot = lib ? findSlot(lib) : nullptr;
     reapFunction = lib ? reinterpret_cast<int (*)(unsigned long, usbdevfs_urb **)>(dlsym(lib, "fake_reap")) : nullptr;
     return lib;
 }
