@@ -1,6 +1,7 @@
 // Loads the built plug-in as a host does and checks what it saves and how the Preset knob behaves.
 // Usage: plugin_test <path to TouchingPads.so>
 #include "tests/Check.h"
+#include "tests/HangingCard.h"
 
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -9,6 +10,8 @@
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
 #include "pluginterfaces/vst/ivstevents.h"
+
+#include <alsa/asoundlib.h>
 
 #include <algorithm>
 #include <array>
@@ -111,16 +114,8 @@ void playWithoutSequencer(Instance &i)
     processor->release();
 }
 
-} // namespace
-
-int main(int, char **argv)
+void savesAndLoads()
 {
-    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
-    void *lib = dlopen(argv[1], RTLD_NOW);
-    if (!lib) { printf("%s\n", dlerror()); return 2; }
-    reinterpret_cast<bool (*)(void *)>(dlsym(lib, "ModuleEntry"))(lib);
-    factory = reinterpret_cast<IPluginFactory *(*)()>(dlsym(lib, "GetPluginFactory"))();
-
     Instance a;
     CHECK(make(a));
     CHECK(a.controller->getParameterCount() == 33);
@@ -155,6 +150,78 @@ int main(int, char **argv)
     CHECK(b.controller->getParamStringByValue(kOutputId, 0.3, text) == kResultOk && text[0] == 'p');
 
     playWithoutSequencer(b);
+}
+
+void silent(const char *, int, const char *, int, const char *, ...) {}
+
+void *load(const char *path)
+{
+    void *lib = dlopen(path, RTLD_NOW);
+    if (!lib)
+        return nullptr;
+    reinterpret_cast<bool (*)(void *)>(dlsym(lib, "ModuleEntry"))(lib);
+    factory = reinterpret_cast<IPluginFactory *(*)()>(dlsym(lib, "GetPluginFactory"))();
+    return lib;
+}
+
+void unload(void *lib)
+{
+    factory->release();
+    reinterpret_cast<bool (*)()>(dlsym(lib, "ModuleExit"))();
+    dlclose(lib);
+}
+
+bool isLoaded(const char *path)
+{
+    void *lib = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+    if (lib)
+        dlclose(lib);
+    return lib != nullptr;
+}
+
+/// The SD card hangs while the plug-in is removed and unloaded, and answers later.
+void survivesHangingCard(const char *path)
+{
+    char dir[] = "/tmp/tp-plugin-XXXXXX";
+    CHECK(mkdtemp(dir));
+    setenv("TOUCHINGPADS_LOG_DIR", dir, 1);
+    HangingCard card(dir);
+    void *lib = load(path);
+    {
+        Instance i;
+        CHECK(make(i));
+        CHECK(i.component->setActive(true) == kResultOk);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto start = std::chrono::steady_clock::now();
+        i.component->setActive(false);
+        i.controller->release();
+        i.controller = nullptr;
+        i.component->terminate();
+        i.component->release();
+        i.component = nullptr;
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(300));
+    }
+    unload(lib);
+    CHECK(isLoaded(path));  // its log thread still needs the code
+    card.wakeUp();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(card.read().find("TouchingPads stopped\n") != std::string::npos);
+}
+
+} // namespace
+
+int main(int, char **argv)
+{
+    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
+    // alsa-lib would print that there is no sequencer. Only this test may silence it: in Maschine, the
+    // handler is Maschine's.
+    snd_lib_error_set_handler(silent);
+    void *lib = load(argv[1]);
+    if (!lib) { printf("%s\n", dlerror()); return 2; }
+    savesAndLoads();
+    unload(lib);
+    CHECK(!isLoaded(argv[1]));  // so that an updated plug-in can be loaded
+    survivesHangingCard(argv[1]);
 
     printf("plugin_test: %d failed\n", checkFailures);
     return checkExit();

@@ -112,13 +112,13 @@ public:
     /// Stays in it when switched off, so that the learned destination is kept.
     tresult PLUGIN_API setActive(TBool state) override
     {
-        if (state && !joined_) {
+        if (const int instance = state && !joined_ ? Hub::get().add() : -1; instance >= 0) {
             joined_ = true;
-            const int instance = Hub::get().add();
             for (ParamID i = 0; i < kNumParams; ++i)
                 Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
             instance_ = instance;
         }
+        refused_ = state && !joined_;  // no room; the next activation tries again
         return SingleComponentEffect::setActive(state);
     }
 
@@ -184,7 +184,9 @@ public:
         case kProgram: snprintf(text, sizeof(text), "%d", n + 1); break;
         case kProgramSend: snprintf(text, sizeof(text), "%s", n ? "Yes" : "No"); break;
         case kOutput:
-            snprintf(text, sizeof(text), "%s", joined_ ? Hub::get().outputText(instance_).c_str() : "play a note");
+            snprintf(text, sizeof(text), "%s", joined_    ? Hub::get().outputText(instance_).c_str()
+                                             : refused_ ? "no MIDI"
+                                                        : "play a note");
             break;
         default:
             if (specOf(id).title[0] == '-')
@@ -304,7 +306,8 @@ private:
 
     std::array<std::atomic<double>, kNumParams> values_{};
     std::atomic<int> instance_{-1};  // the Hub's number for this instance
-    bool joined_ = false;            // UI thread: asked the Hub for a number, even if it had none
+    bool joined_ = false;            // UI thread: the Hub has given this instance a number
+    bool refused_ = false;           // UI thread: it had none left
     bool loadingState_ = false;  // UI thread
     int appliedPreset_ = 0;      // UI thread: the preset whose Pressure mode was last set
 };

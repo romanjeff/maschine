@@ -29,8 +29,12 @@ public:
     /// Adds the notes Maschine has sent since the last call. Also follows ports that come and go.
     void poll(std::vector<OutNote> &out, int64_t now);
 
-    /// False if the port is gone, or for a message this plug-in has no business sending.
+    /// False if the port is gone or refuses it, or for a message this plug-in has no business sending.
+    /// Logs the first failure of a port, and the first success after it.
     bool send(const MidiMsg &message);
+
+    /// Goes up whenever ports or connections may have changed: a failed send is then worth another try.
+    uint32_t scans() const { return scans_; }
 
     int portByName(const std::string &name);  // -1 if absent
     std::string portName(int port) const;
@@ -48,7 +52,9 @@ private:
     int in_ = -1, out_ = -1;
     PortTable ports_;
     std::vector<Source> sources_;
+    std::vector<bool> failing_;  // by port number
     bool rescanWanted_ = false;
+    uint32_t scans_ = 0;
 };
 
 } // namespace touchingpads

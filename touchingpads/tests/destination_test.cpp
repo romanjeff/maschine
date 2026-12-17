@@ -156,6 +156,61 @@ void chord()
     CHECK(at(l, 0, 1, 7) && l.transpose(0) == 12);
 }
 
+/// Two Sounds in step with equal notes cannot be told apart. They keep what they had, right or wrong,
+/// and the first note that one of them plays alone puts it right.
+void inStepThenAlone()
+{
+    for (const bool swapped : {false, true}) {
+        DestinationLearner l;
+        l.onHostNote(host(0, 0, 60, 80));
+        l.onOutNote(out(1, 1, 7, 60, 80));
+        l.onHostNote(host(100, 1, 60, 80));
+        l.onOutNote(out(101, 1, 9, 60, 80));
+        // Both move: to two new channels, or to each other's.
+        const int to0 = swapped ? 9 : 2, to1 = swapped ? 7 : 3;
+        for (int beat = 1; beat <= 8; ++beat) {
+            l.onHostNote(host(500 * beat, 0, 50, 90));
+            l.onHostNote(host(500 * beat, 1, 50, 90));
+            l.onOutNote(out(500 * beat + 1, 1, to0, 50, 90));
+            l.onOutNote(out(500 * beat + 1, 1, to1, 50, 90));
+            CHECK(at(l, 0, 1, 7) && at(l, 1, 1, 9));  // known weakness: the old places, now wrong
+        }
+        l.onHostNote(host(5000, 0, 50, 90));
+        l.onOutNote(out(5001, 1, to0, 50, 90));
+        CHECK(at(l, 0, 1, to0));
+        l.onHostNote(host(5100, 1, 50, 90));
+        l.onOutNote(out(5101, 1, to1, 50, 90));
+        CHECK(at(l, 0, 1, to0) && at(l, 1, 1, to1));
+    }
+}
+
+/// Twelve Sounds play three-note chords on the beat with one velocity; each beat also ends the last chord.
+void denseBeat()
+{
+    constexpr int kSounds = 12;
+    DestinationLearner l;
+    for (int i = 0; i < kSounds; ++i) {
+        l.onHostNote(host(100 * i, i, 60, 100));
+        l.onOutNote(out(100 * i + 1, 0, i, 60, 100));
+    }
+    for (int beat = 0; beat < 4; ++beat) {
+        const double ms = 5000 + 500 * beat;
+        for (int i = 0; i < kSounds; ++i)
+            for (const bool on : {false, true})
+                for (const int p : {60, 64, 67})
+                    l.onHostNote(host(ms, i, p, 100, on));
+        for (int i = 0; i < kSounds; ++i)
+            for (const bool on : {false, true})
+                for (const int p : {60, 64, 67})
+                    l.onOutNote(out(ms + 1, 0, i == 0 ? 14 : i, p, 100, on));
+    }
+    CHECK(at(l, 0, 0, 14));
+    for (int i = 1; i < kSounds; ++i)
+        CHECK(at(l, i, 0, i));
+    for (int i = 0; i < kSounds; ++i)
+        CHECK(l.transpose(i) == 0);
+}
+
 void restoreAndRemove()
 {
     DestinationLearner l;
@@ -190,6 +245,8 @@ int main()
     sameTransposeBothMoved();
     otherSound();
     chord();
+    inStepThenAlone();
+    denseBeat();
     restoreAndRemove();
     printf("destination_test: %d failed\n", checkFailures);
     return checkExit();

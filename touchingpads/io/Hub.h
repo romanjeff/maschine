@@ -62,6 +62,10 @@ private:
         int64_t largestDelayNs = 0;
         bool textPending = false;
         int lastCcValue = -1;
+        bool unsent = false;      // lastCcValue still has to go out
+        bool sendFailed = false;  // the last try; then the next one waits for one of these two:
+        int64_t retryNs = 0;
+        uint32_t failedScan = 0;  // ... MidiLink::scans() to change
     };
     static_assert(std::atomic<Knob>::is_always_lock_free);
 

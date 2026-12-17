@@ -5,9 +5,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <pthread.h>
 #include <sched.h>
-#include <system_error>
 #include <vector>
 
 namespace touchingpads {
@@ -15,6 +15,7 @@ namespace touchingpads {
 namespace {
 
 constexpr int kWakeMs = 2;
+constexpr int64_t kRetryNs = 1'000'000'000;
 constexpr int kPriority = 5;  // modest real-time priority, far below audio
 constexpr int kMaxNotesPerWake = 1024;  // the whole queue
 
@@ -53,7 +54,7 @@ int Hub::add()
         try {  // an exception must not reach Maschine
             log_.start();
             thread_ = std::thread([this] { main(); });
-        } catch (const std::system_error &) {
+        } catch (const std::exception &) {
             running_ = false;
             log_.stop();
             return -1;
@@ -192,6 +193,8 @@ void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
     w.destination = d;
     w.transpose = transpose;
     w.textPending |= moved;
+    if (moved)  // what the old synth missed is not meant for the new one
+        w.unsent = w.sendFailed = false;
     if (!w.textPending)
         return;
     std::string text = d.known() ? link_.portName(d.port) + " ch " + std::to_string(d.channel + 1) : "";
@@ -207,12 +210,21 @@ void Hub::sendKnob(Slot &slot, Watched &w)
     const Knob knob = slot.knobs[kTestKnob];
     const float unit = knob.value >= 0.f ? std::min(knob.value, 1.f) : 0.f;  // NaN becomes 0
     const int value = std::min(127, static_cast<int>(unit * 128.f));         // the step the knob shows
-    if (value == w.lastCcValue)
-        return;
+    if (value != w.lastCcValue)
+        w.unsent = w.destination.known();
+    if (knob.loaded)
+        w.unsent = false;
     w.lastCcValue = value;
-    if (!knob.loaded && w.destination.known())
-        link_.send({w.destination.port, static_cast<uint8_t>(0xB0 | w.destination.channel), kTestCc,
-                    static_cast<uint8_t>(value)});
+    if (!w.unsent)
+        return;
+    const int64_t now = nowNs();
+    if (w.sendFailed && now < w.retryNs && link_.scans() == w.failedScan)
+        return;
+    w.sendFailed = !link_.send({w.destination.port, static_cast<uint8_t>(0xB0 | w.destination.channel), kTestCc,
+                                static_cast<uint8_t>(value)});
+    w.unsent = w.sendFailed;
+    w.retryNs = now + kRetryNs;
+    w.failedScan = link_.scans();
 }
 
 } // namespace touchingpads

@@ -108,6 +108,70 @@ void learnsAndSends()
     CHECK(fake::opened == 1 && fake::closed == 1);
 }
 
+/// A synth is unplugged while its knob is turned.
+void portGoesAndReturns()
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    const auto turn = [&](int value) { hub.setKnob(a, kCc, value / 127.0); };
+    hub.pushNote(note(a, 80));
+    leavesMaschine(7, 80);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
+    takeSent();
+
+    fake::sendWorks = false;
+    fake::sendAttempts = 0;
+    for (int value = 1; value <= 50; ++value) {
+        turn(value);
+        sleepMs(3);
+    }
+    CHECK(fake::sendAttempts == 1);  // not once per wake
+    fake::sendWorks = true;
+    fake::rescan = true;
+    CHECK(eventually([&] { return sentCount() > 0; }));
+    sleepMs(20);
+    std::vector<MidiMsg> sent = takeSent();
+    CHECK(sent.size() == 1 && sent[0].d2 == 50);  // the latest value, once
+
+    // Without any sign from ALSA it tries again after a second.
+    fake::sendWorks = false;
+    turn(60);
+    sleepMs(50);
+    fake::sendWorks = true;
+    sleepMs(300);
+    CHECK(sentCount() == 0);
+    CHECK(eventually([&] { return sentCount() == 1; }));
+    sent = takeSent();
+    CHECK(sent.size() == 1 && sent[0].d2 == 60);
+
+    // A project loaded meanwhile replaces the unsent value, and is not sent.
+    fake::sendWorks = false;
+    turn(70);
+    sleepMs(20);
+    hub.loadKnob(a, kCc, 70 / 127.0);
+    sleepMs(20);
+    fake::sendWorks = true;
+    fake::rescan = true;
+    sleepMs(50);
+    CHECK(sentCount() == 0);
+
+    // A value the old synth missed does not go to the next one.
+    fake::sendWorks = false;
+    turn(80);
+    sleepMs(20);
+    hub.pushNote(note(a, 90));
+    leavesMaschine(9, 90);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
+    fake::sendWorks = true;
+    fake::rescan = true;
+    sleepMs(50);
+    CHECK(sentCount() == 0);
+    turn(81);
+    CHECK(eventually([&] { return sentCount() == 1; }));
+    CHECK(takeSent()[0].status == 0xB9);
+    hub.remove(a);
+}
+
 void comesAndGoes()
 {
     Hub &hub = Hub::get();
@@ -207,6 +271,7 @@ int main()
 {
     setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
     learnsAndSends();
+    portGoesAndReturns();
     comesAndGoes();
     removedWhilePlaying();
     limits();

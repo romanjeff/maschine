@@ -1,17 +1,9 @@
 // A text log on the SD card, so that it can be read in a PC. Writing to the card can take long, so it
-// has its own low-priority thread. A missing or full card only means that there is no log.
+// has its own low-priority thread. A missing, full or hanging card only means that there is no log.
 #pragma once
 
-#include "io/Queue.h"
-
-#include <array>
-#include <atomic>
-#include <condition_variable>
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <mutex>
-#include <string>
+#include <memory>
 #include <thread>
 
 namespace touchingpads {
@@ -22,32 +14,21 @@ public:
 
     // Not from the audio thread, and not both at once. After a stop, start goes on in the same file.
     void start();
+    /// Waits 200 ms at most for the card. If it still hangs then, the log thread is left behind, and
+    /// there is no log until a start finds that thread finished.
     void stop();
 
-    /// Any thread but the audio thread (it formats text). Never waits; a line too many is dropped.
+    /// Any thread but the audio thread (it formats text), between start and stop. Never waits; a line
+    /// too many is dropped.
     void line(const char *format, ...) __attribute__((format(printf, 2, 3)));
 
 private:
-    struct Line {
-        int64_t ns;
-        std::array<char, 200> text;
-    };
-
-    void main();
-    void writeQueued(FILE *&file);
+    struct Worker;  // one run of the log thread and all it touches
 
     const size_t maxBytes_;
-    Queue<Line, 256> queue_;
-    std::atomic<uint32_t> dropped_{0};
+    std::shared_ptr<Worker> worker_;  // the latest run; its thread keeps it alive too
+    bool active_ = false;             // between start and stop, and not without a log
     std::thread thread_;
-    std::mutex mutex_;  // for stopping_ only
-    std::condition_variable wake_;
-    bool stopping_ = false;
-
-    // Log thread only
-    std::string path_;
-    size_t written_ = 0;
-    int64_t startNs_ = 0;
 };
 
 } // namespace touchingpads

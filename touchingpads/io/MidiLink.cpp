@@ -19,6 +19,12 @@ namespace {
 constexpr const char *kMaschineClient = "Maschine 3";
 constexpr int kMaxEventsPerPoll = 1000;  // so that a flood cannot hold up the Hub thread
 
+/// Ports and connections that come, go or change.
+constexpr std::array kAnnouncements{
+    SND_SEQ_EVENT_CLIENT_START, SND_SEQ_EVENT_CLIENT_EXIT, SND_SEQ_EVENT_CLIENT_CHANGE,
+    SND_SEQ_EVENT_PORT_START, SND_SEQ_EVENT_PORT_EXIT, SND_SEQ_EVENT_PORT_CHANGE,
+    SND_SEQ_EVENT_PORT_SUBSCRIBED, SND_SEQ_EVENT_PORT_UNSUBSCRIBED};
+
 bool has(unsigned caps, unsigned wanted) { return (caps & wanted) == wanted; }
 
 /// The hardware port that one of Maschine's ports is connected to, as a port number; -1 if none.
@@ -62,15 +68,19 @@ bool MidiLink::open()
         return false;
     }
     // The kernel keeps all other events from us: the MIDI clock, for example, would wake the thread all the time.
-    for (const int type : {SND_SEQ_EVENT_NOTEON, SND_SEQ_EVENT_NOTEOFF, SND_SEQ_EVENT_CLIENT_START,
-                           SND_SEQ_EVENT_CLIENT_EXIT, SND_SEQ_EVENT_CLIENT_CHANGE, SND_SEQ_EVENT_PORT_START,
-                           SND_SEQ_EVENT_PORT_EXIT, SND_SEQ_EVENT_PORT_CHANGE, SND_SEQ_EVENT_PORT_SUBSCRIBED,
-                           SND_SEQ_EVENT_PORT_UNSUBSCRIBED})
-        snd_seq_set_client_event_filter(seq_, type);
+    const auto letThrough = [this](int type) {
+        if (const int error = snd_seq_set_client_event_filter(seq_, type); error < 0)
+            log_.line("ALSA sequencer: event filter for type %d: %s", type, snd_strerror(error));
+    };
+    letThrough(SND_SEQ_EVENT_NOTEON);
+    letThrough(SND_SEQ_EVENT_NOTEOFF);
+    for (const int type : kAnnouncements)
+        letThrough(type);
     const int error = snd_seq_connect_from(seq_, in_, SND_SEQ_CLIENT_SYSTEM, SND_SEQ_PORT_SYSTEM_ANNOUNCE);
     log_.line("ALSA sequencer: open as client %d, announcements: %s", snd_seq_client_id(seq_),
               error < 0 ? snd_strerror(error) : "OK");
     sources_.clear();
+    failing_.clear();
     rescan();
     if (sources_.empty())
         log_.line("no MIDI output of '%s' yet", kMaschineClient);
@@ -110,10 +120,10 @@ void MidiLink::poll(std::vector<OutNote> &out, int64_t now)
         }
         if (result < 0 || !event)
             break;
-        if (event->type != SND_SEQ_EVENT_NOTEON && event->type != SND_SEQ_EVENT_NOTEOFF) {
-            rescanWanted_ = true;  // only announcements pass the filter besides notes
+        if (std::find(kAnnouncements.begin(), kAnnouncements.end(), event->type) != kAnnouncements.end())
+            rescanWanted_ = true;
+        if (event->type != SND_SEQ_EVENT_NOTEON && event->type != SND_SEQ_EVENT_NOTEOFF)
             continue;
-        }
         if (rescanWanted_)  // the note may already use the new connection
             rescan();
         const PortAddress from{event->source.client, event->source.port};
@@ -130,9 +140,20 @@ void MidiLink::poll(std::vector<OutNote> &out, int64_t now)
 
 bool MidiLink::send(const MidiMsg &message)
 {
-    const auto target = ports_.address(message.port);
-    if (!seq_ || !target)
+    if (!seq_ || message.port < 0)
         return false;
+    const auto port = static_cast<size_t>(message.port);
+    if (port >= failing_.size())
+        failing_.resize(port + 1);
+    const auto failed = [&](const char *why) {
+        if (!failing_[port])
+            log_.line("cannot send to '%s': %s", ports_.name(message.port).c_str(), why);
+        failing_[port] = true;
+        return false;
+    };
+    const auto target = ports_.address(message.port);
+    if (!target)
+        return failed("the port is gone");
     snd_seq_event_t event;
     snd_seq_ev_clear(&event);
     snd_seq_ev_set_source(&event, static_cast<unsigned char>(out_));
@@ -146,7 +167,12 @@ bool MidiLink::send(const MidiMsg &message)
     case 0xD0: snd_seq_ev_set_chanpress(&event, channel, message.d1); break;
     default: return false;  // notes and pitch bend are Maschine's to send
     }
-    return snd_seq_event_output_direct(seq_, &event) >= 0;
+    if (const int error = snd_seq_event_output_direct(seq_, &event); error < 0)
+        return failed(snd_strerror(error));
+    if (failing_[port])
+        log_.line("sending to '%s' works again", ports_.name(message.port).c_str());
+    failing_[port] = false;
+    return true;
 }
 
 int MidiLink::portByName(const std::string &name) { return ports_.byName(name); }
@@ -156,6 +182,7 @@ std::string MidiLink::portName(int port) const { return ports_.name(port); }
 void MidiLink::rescan()
 {
     rescanWanted_ = false;
+    ++scans_;
     std::vector<PortTable::Found> hardware;
     std::vector<PortAddress> maschine;
     snd_seq_client_info_t *client;

@@ -22,8 +22,11 @@ set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 
 lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp
     core/DestinationLearner.cpp io/Hub.cpp io/Log.cpp io/MidiLink.cpp)
-target_link_libraries(TouchingPads PRIVATE asound pthread)
+target_link_libraries(TouchingPads PRIVATE asound pthread ${CMAKE_DL_LIBS})
 target_include_directories(TouchingPads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# Without this, std::to_string and the like leave "unique" symbols in the library, and glibc then never
+# unloads it: an updated plug-in would only be loaded after a restart of Maschine.
+target_compile_options(TouchingPads PRIVATE -fno-gnu-unique)
 
 # Each test is one program named <name>_test; build.sh runs every such program it finds.
 function(tp_add_test name)
@@ -31,7 +34,7 @@ function(tp_add_test name)
     target_include_directories(${name}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_features(${name}_test PRIVATE cxx_std_20)
     target_compile_options(${name}_test PRIVATE -Wall -Wextra)
-    target_link_libraries(${name}_test PRIVATE pthread)
+    target_link_libraries(${name}_test PRIVATE pthread ${CMAKE_DL_LIBS})
 endfunction()
 
 tp_add_test(smoke)
@@ -44,5 +47,5 @@ tp_add_test(hub tests/FakeMidiLink.cpp core/DestinationLearner.cpp io/Hub.cpp io
 
 # Loads the built plug-in the way a host does (build.sh passes its path).
 tp_add_test(plugin ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
-target_link_libraries(plugin_test PRIVATE sdk_hosting ${CMAKE_DL_LIBS})
+target_link_libraries(plugin_test PRIVATE sdk_hosting asound)
 add_dependencies(plugin_test TouchingPads)

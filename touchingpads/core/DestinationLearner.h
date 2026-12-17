@@ -4,8 +4,8 @@
 
 #include "core/Events.h"
 
+#include <cstddef>
 #include <cstdint>
-#include <map>
 #include <vector>
 
 namespace touchingpads {
@@ -14,9 +14,11 @@ namespace touchingpads {
 /// because a later note can show that it was not as clear as it looked. Not thread-safe.
 class DestinationLearner {
 public:
+    // Both only take the note in. The work is done once, at the next question, however many came.
     void onHostNote(const HostNote &note);
     void onOutNote(const OutNote &note);
 
+    // Instances are small numbers from 0: they index a table.
     Destination destination(int instance) const;
     int transpose(int instance) const;    // out pitch minus host pitch; 0 until learned
     int64_t delayNs(int instance) const;  // of the last match: out note minus host note
@@ -24,6 +26,7 @@ public:
     void remove(int instance);
 
     static constexpr int64_t kWindowNs = 20'000'000;
+    static constexpr size_t kMaxOpen = 128;  // open notes on each side
 
 private:
     struct State {
@@ -45,9 +48,21 @@ private:
         uint64_t host = 0;
         State after;        // that instance's state with this match
     };
+    /// The places one instance's open notes could have gone to: none, one or several.
+    struct Places {
+        const OutNote *first = nullptr;
+        bool several = false;
+        void add(const OutNote &note);
+        bool otherThan(const OutNote &note) const;
+    };
+    struct Candidate {
+        Places all, fitting;
+    };
 
+    State &state(std::vector<State> &states, int instance);
+    State current(int instance) const;
     void advance(int64_t ns);
-    void settleOldest();
+    void settle(size_t count);
     void settleAll();
     void resolve();
     void resolveUnclear(Out &out);
@@ -55,9 +70,11 @@ private:
     static bool same(const Host &host, const Out &out);
     bool fits(const Host &host, const Out &out) const;
 
-    std::map<int, State> settled_, current_;  // before and after the matches still open
-    std::vector<Host> hosts_;                 // oldest first, as are outs_
+    std::vector<State> settled_, current_;  // by instance: before and after the matches still open
+    std::vector<Host> hosts_;               // oldest first, as are outs_
     std::vector<Out> outs_;
+    std::vector<Candidate> candidates_;     // by instance; only within resolve()
+    bool changed_ = false;                  // notes have come in since resolve()
     int64_t now_ = 0;
     uint64_t nextId_ = 1;
 };

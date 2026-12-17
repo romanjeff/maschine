@@ -29,10 +29,15 @@ void MidiLink::poll(std::vector<OutNote> &out, int64_t)
     const std::lock_guard lock(fake::mutex);
     out.insert(out.end(), fake::incoming.begin(), fake::incoming.end());
     fake::incoming.clear();
+    if (fake::rescan.exchange(false))
+        ++scans_;
 }
 
 bool MidiLink::send(const MidiMsg &message)
 {
+    ++fake::sendAttempts;
+    if (!fake::sendWorks)
+        return false;
     const std::lock_guard lock(fake::mutex);
     fake::sent.push_back(message);
     return true;
