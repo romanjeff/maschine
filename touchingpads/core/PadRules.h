@@ -29,7 +29,8 @@ namespace touchingpads {
 ///    A press that got only a note with a wrong velocity speaks against the map, unless another instance owns the
 ///    pads or another held pad remembers the pitch. Known limit: a pattern in the instance being played can look
 ///    like that, and so can one beside presses without notes, such as choosing patterns. Three such presses in a
-///    row make the map untrusted, until three normal ones.
+///    row make the map untrusted and start a new one. Three presses in a row within 1 of the old map bring that
+///    back; otherwise the new one is trusted once 16 in a row have agreed with it.
 /// 2. Held pads that remember the pitch, or else the pitch 12, 24, ... lower (arp octaves), unless they are all
 ///    clearly off. If so, the note belongs to the pad that it shows by velocity, else to none.
 ///    Velocity shows a pad if that pad matches, all other held pads are clearly off, and an arp runs on it: a

@@ -6,21 +6,21 @@ Draft, not sent.
 
 ## What happens
 
-The pads of the Maschine+ sense pressure. While a pad is held, the hardware reports its pressure over USB, for
+The pads of the Maschine+ sense pressure. In our tests, while a pad is held, the hardware reports its pressure over USB, for
 each pad on its own, in 4,096 steps and about every 25 ms while it changes. It ends with 0 when the pad is let go.
 
-Maschine does not pass this on:
+In our tests, Maschine did not pass this on:
 
-- A custom VST3 instrument receives the notes of the pads, but no poly pressure events (`kPolyPressureEvent`).
-- The MIDI output of a Sound carries the notes, but no aftertouch from the pads.
+- A custom VST3 instrument received the notes of the pads, but no poly pressure events (`kPolyPressureEvent`).
+- The MIDI output of a Sound carried the notes, but no aftertouch from the pads.
 
 ## What we expected
 
 The README of your Maschine+ plug-in examples says: "Maschine+ sends polyphonic pressure for each pad. Zacken uses it to
 open the filter of the note on that pad."
 
-Maschine already uses the pressure itself: with the arpeggiator on, the velocity of the repeated notes follows how hard
-the pad is being pressed at that moment.
+The pressure does reach Maschine: in our tests, the velocity of the arpeggiator's notes follows the pad's current
+pressure.
 
 ## How to see it
 
@@ -62,8 +62,13 @@ Where each fact is recorded ("design" is docs/superpowers/specs/2026-12-17-melod
 
 Please check before sending:
 
-- MIDI output: docs/ has only the one sentence in "Intent", no recording of it. Repeat step 2 under "How to see it" with a
-  MIDI monitor, without TouchingPads loaded.
+- Repeat both recipes under "How to see it", without TouchingPads and PadTap loaded and with no pattern playing. If
+  either shows pressure, the report is wrong.
+- One of our recordings does have poly pressure events:
+  spikes/pad-probe/logs/PadProbe/probe-20261217-014644-763-0.csv. They came from a test pattern, not from the pads:
+  notes 40 to 42, the same five values 38 times each, on the beat. So Maschine can send pressure to a plug-in, from a
+  pattern. If NI points that out, it does not contradict the report.
+- MIDI output: docs/ has only the one sentence in "Intent", no recording of it. So recipe 2 matters most.
 - System 2.4.0: docs/ names it as the version of the documentation and the SDK, not as read from your device. Compare
   with SETTINGS > SYSTEM.
 - If NI asks how the USB values were measured, decide yourself how much to say.

@@ -20,8 +20,11 @@ You need a Maschine+ with Custom VSTs unlocked and switched on (SETTINGS > SYSTE
    **only one** copy on the card, backups under another name included.
 3. Remove PadTap, the earlier test plug-in. The two must never be loaded together.
 4. Put the card back, switch on, and press RESCAN at SETTINGS > SYSTEM > ADVANCED > Custom VSTs.
-5. Load TouchingPads (vendor Maschine Lab) on a Sound, choose the preset, and play a note. The Output knob on page 5
+5. Load TouchingPads (vendor Maschine Lab) on a Sound, choose the preset, and play two notes. The Output knob on page 5
    shows the port and channel. Until it does, nothing is sent.
+
+Why two notes: one that goes to another synth at the same moment and equally hard could be a coincidence. If the notes
+go out transposed, the two must be different ones. Two notes of a chord will do.
 
 Aftertouch must also be assigned to something in the synth's own sound. The comments at the top of each file in
 `presets/` say what to set on that synth.
@@ -32,6 +35,9 @@ Aftertouch must also be assigned to something in the synth's own sound. The comm
 2. Delete the whole folder `Native Instruments/VST/TouchingPads.vst3`.
 3. If you like, delete the folder `TouchingPads` too. It holds the logs and your own presets.
 4. Put the card back, switch on, and press RESCAN as above.
+
+Projects that were saved with the plug-in lose its settings: preset, knob positions and place. If you want to go back
+to it, do not save such a project without the plug-in, or save it under another name.
 
 Everything of the plug-in is on the card. Notes, pitch bend and mod wheel come from Maschine, so they still reach the
 synth.
@@ -44,12 +50,13 @@ on it.
 
 1. Check that Custom VSTs is still switched on, and press RESCAN.
 2. In an empty project, load TouchingPads on a Sound. Play, press harder, and turn a knob on page 2.
-3. Take TouchingPads out of the Sound again, switch off, and read the newest log on the PC:
+3. Take TouchingPads out of the Sound again, switch off, take the card out, and read the newest log on the PC:
 
 | The log says | It means |
 |---|---|
 | `pad pressure: on`, and `pad events:` with a number above 0 near the end | The pads are being read |
-| `no pad pressure:` and a reason | The pressure is off; the rest works |
+| `no pad pressure: switched off by pads-off.txt` | You have switched it off, see below |
+| `no pad pressure:` and another reason | The pressure is off; the rest works |
 | `pad pressure: on`, but `pad events: 0` although you played | The pads send something that the plug-in does not know. No pressure; the rest works |
 | `no MIDI output of 'Maschine 3' yet`, and no later line with `Maschine's port` | The plug-in does not find Maschine's MIDI output. No pressure, and knobs at most in projects that already know their synth. Maschine's notes go on |
 
@@ -57,11 +64,17 @@ The check cannot notice everything: if the pressure is there but feels wrong, do
 any of this with a setting. It takes a new version of the plug-in, and the log is what is needed to make it. If Maschine
 crashes, see "If something is wrong".
 
+**Switching the pad pressure off.** Reading the pads is the one thing the plug-in does inside Maschine itself. To have
+all the rest without it, put a file `pads-off.txt` into the folder `TouchingPads` on the card, next to `Presets` and
+`Logs`. It may be empty. Use it if Maschine crashes or the pads misbehave after an update, or to try the plug-in
+carefully after one: first with the file, then without. It is read when the first TouchingPads is loaded. Windows may
+hide the ending: the file must not be called `pads-off.txt.txt`.
+
 ## Knobs
 
 | Page 1 | |
 |---|---|
-| Preset | The synth. Names, Pressure mode and Program send change at once; the synth gets the preset's setup messages when the knob has rested for 0.4 s |
+| Preset | The synth. Names, Pressure mode and Program send change at once; the synth gets the preset's setup messages when the knob has rested for 0.4 s. So resting that long on another preset while you scroll sends that one's setup |
 | Pressure mode | Poly, Channel or CC |
 | Pressure curve | Soft 3 to Hard 3, like the pads' velocity curves |
 | Pressure start | Pressure below this is ignored |
@@ -120,30 +133,33 @@ Page 5 of the knobs and the newest log (see below) answer most questions.
 **Maschine does not start, or crashes with the plug-in**
 
 1. Switch the Maschine+ off; holding the power button shuts it down. Only then take the SD card out.
-2. Switch it on without the card. The plug-in is only on the card, so if the trouble stays, it is not the plug-in.
-3. Switch off. On the PC, keep a copy of the newest log, then delete the folder
-   `Native Instruments/VST/TouchingPads.vst3`.
-4. Put the card back and switch on. Your sound is back to what it was without the plug-in; what you had not saved is lost.
+2. On the PC, keep a copy of the newest log, then delete the folder `Native Instruments/VST/TouchingPads.vst3`.
+3. Put the card back and switch on. Give it three minutes before you switch it off again, even if the screen stays dark:
+   after three failed starts in a row the Maschine+ starts its recovery system, and switching off early can count as
+   one. The recovery system alone is no reason to reset anything.
+4. Your sound is back to what it was without the plug-in; what you had not saved is lost. If the trouble stays, it is
+   not the plug-in, which is only on the card.
 
-After three failed starts in a row the Maschine+ starts its recovery system. That alone is no reason to reset anything:
-do the steps above first.
+If it crashed only when you played the pads or loaded the plug-in, `pads-off.txt` is worth a try: see "After a Maschine
+update".
 
 **No pressure**
 
-1. Output on page 5 must show a port and channel. If it says "play a note" or "(not connected)", check the port on
-   CHANNEL > Output > MIDI and the cable, then play a note. If it says "no MIDI", restart Maschine.
+1. Output on page 5 must show a port and channel. If it says "play two notes" or "(not connected)", check the port on
+   CHANNEL > Output > MIDI and the cable, then play two different notes. If it says "no MIDI", restart Maschine.
 2. Turn a knob on page 2. If the synth ignores that too, check its channel and whether it receives CCs.
 3. If the knobs work: is aftertouch assigned to something in the synth's sound? Does Pressure mode suit the synth? Is
    Pressure start too high?
 4. Look for `no pad pressure:` in the log. If the reason names PadTap or a second copy of TouchingPads, remove that one.
-   Otherwise see "After a Maschine update".
+   If it is `pads-off.txt`, delete that file from the card. Otherwise see "After a Maschine update".
 
-Only the pads you play give pressure, not a pattern or an external keyboard.
+Only the pads you play give pressure, not a pattern or an external keyboard. A pattern in the same Sound that plays a
+note in the same few milliseconds as a pad press can briefly take that pad's pressure.
 
 **The wrong synth answers**
 
-1. Look at Output on page 5. After a change on the CHANNEL page the plug-in follows with the next note, so play one.
-2. If Output stays wrong, stop the pattern and play one note alone. When two Sounds play the same notes at the same
+1. Look at Output on page 5. After a change on the CHANNEL page the plug-in follows after two notes, so play two different ones.
+2. If Output stays wrong, stop the pattern and play two different notes, one after the other. When two Sounds play the same notes at the same
    time, the plug-in cannot tell them apart and stays where it was.
 3. If Output is right, look for a second synth or track that listens to the same port and channel.
 
@@ -170,7 +186,17 @@ from 0.
 ## Log
 
 `TouchingPads/Logs/` on the SD card: usually one text file for each start of Maschine with the plug-in, with date
-and time in the name. Switch the Maschine+ **off** before you take the card out. A file stops growing at 5 MB.
+and time in the name. Switch the Maschine+ **off** before you take the card out. At 5 MB a file gets no more lines of the kinds that come all the time (`notes to pads`
+and `stats`), and at 6 MB it ends.
+
+Its first line has the version and the commit it was built from: send it along with any question. Lines that help when
+something is missing:
+
+| Line | What it shows |
+|---|---|
+| `stats:` | every 10 s if something moved: what came from the pads, from Maschine and out of it, and what was sent |
+| `unmatched:` | the first notes whose partner was not found, with the nearest one |
+| `nearest press:` | the first notes with the pad press that fits them, and the velocity it should have |
 
 ## Not yet tried on the device
 
