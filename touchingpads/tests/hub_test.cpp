@@ -300,6 +300,53 @@ void padTrouble(const LogFolder &logs)
     fake::refuseReadOnly = false;
 }
 
+void matchesNotesToPads(const LogFolder &logs)
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add(), b = hub.add();
+    sleepMs(50);  // until the Hub reads the pads
+    const auto got = [](int instance, const char *what) { return " " + std::to_string(instance) + ":" + what; };
+    const auto play = [&](int instance, int pitch, int velocity, bool playing = false) {
+        CHECK(hub.pushNote({nowNs(), instance, true, static_cast<uint8_t>(pitch), static_cast<uint8_t>(velocity), playing}));
+    };
+    CHECK(fake::reap({0x02, 10, 0x14, 0x3D, 8, 0x11, 0xD4}));  // hit with 1085 and 468
+    play(b, 64, 68);
+    play(b, 66, 95);
+    CHECK(logs.waitFor(got(b, "64 v68>8"), 1) && logs.waitFor(got(b, "66 v95>10"), 1));
+    sleepMs(10);  // the window of the presses is over
+    play(b, 50, 80, true);
+    play(b, 51, 80);
+    play(a, 66, 95);
+    CHECK(logs.waitFor(got(b, "50 v80>none"), 1) && logs.waitFor(got(b, "51 v80>hardest"), 1));
+    CHECK(logs.waitFor(got(a, "66 v95>none"), 1));
+
+    // Many notes: few lines, and none of them secretly missing.
+    const int lines = logs.count("notes to pads:");
+    for (int i = 0; i < 100; ++i) {
+        play(b, 64, 68);
+        sleepMs(5);
+    }
+    sleepMs(700);
+    const int more = logs.count("notes to pads:") - lines;
+    CHECK(more >= 1 && more <= 6);
+    CHECK(logs.count(" more") >= 1);
+
+    // Whoever gets b's number starts without its notes and pads.
+    hub.remove(b);
+    int c = -1;
+    CHECK(eventually([&] {
+        c = hub.add();
+        if (c == b)
+            return true;
+        hub.remove(c);
+        return false;
+    }));
+    play(c, 52, 80);
+    CHECK(logs.waitFor(got(c, "52 v80>none"), 1));
+    hub.remove(c);
+    hub.remove(a);
+}
+
 } // namespace
 
 int main()
@@ -313,6 +360,7 @@ int main()
     limits();
     withoutMidi();
     padTrouble(logs);
+    matchesNotesToPads(logs);
     printf("hub_test: %d failed\n", checkFailures);
     return checkExit();
 }

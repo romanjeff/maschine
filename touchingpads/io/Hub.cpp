@@ -1,6 +1,7 @@
 #include "io/Hub.h"
 
 #include "core/DestinationLearner.h"
+#include "core/PadMatcher.h"
 #include "io/PadSource.h"
 
 #include <algorithm>
@@ -25,6 +26,53 @@ constexpr char kLeftWritable[] = "could not make libusb's table read-only again;
 // TEMPORARY, to try out the learned destination; Task 7 replaces it by the preset's knobs.
 constexpr int kTestKnob = 8;  // knob "CC 1"
 constexpr int kTestCc = 79;   // filter resonance on Peak
+
+/// Logs which pad each note got, for checks on the device: at most 4 lines a second.
+class PadLog {
+public:
+    void onNote(const HostNote &note)
+    {
+        if (note.on)
+            fresh_.push_back(note);
+    }
+
+    /// Once per wake, after the matcher has had everything. Asks for a note one wake after it came, because
+    /// its press may be read that late.
+    void write(const PadMatcher &matcher, Log &log, int64_t now, bool last)
+    {
+        for (const HostNote &n : waiting_)
+            add(n, matcher.padFor(n.instance, n.pitch));
+        waiting_.clear();
+        waiting_.swap(fresh_);
+        if (text_.empty() || (now < next_ && !last))
+            return;
+        if (left_ > 0)
+            log.line("notes to pads:%s and %d more", text_.c_str(), left_);
+        else
+            log.line("notes to pads:%s", text_.c_str());
+        text_.clear();
+        left_ = 0;
+        next_ = now + 250'000'000;
+    }
+
+private:
+    /// instance:pitch velocity>pad
+    void add(const HostNote &n, int pad)
+    {
+        if (text_.size() > 140) {  // a log line holds 199
+            ++left_;
+            return;
+        }
+        const std::string name = pad == PadMatcher::kNoPad ? "none" : pad == PadMatcher::kHardest ? "hardest" : std::to_string(pad);
+        text_ += (text_.empty() ? " " : ", ") + std::to_string(n.instance) + ":" + std::to_string(n.pitch) + " v"
+                 + std::to_string(n.velocity) + ">" + name;
+    }
+
+    std::vector<HostNote> fresh_, waiting_;
+    std::string text_;
+    int left_ = 0;  // notes that did not fit
+    int64_t next_ = 0;
+};
 
 } // namespace
 
@@ -139,6 +187,10 @@ void Hub::main()
         log_.line(kLeftWritable);
     uint64_t padEvents = 0;
 
+    PadMatcher matcher;
+    PadLog padLog;
+    std::vector<PadEvent> padsIn;
+
     DestinationLearner learner;
     std::array<Watched, kMaxInstances> watched{};
     std::array<int, kMaxInstances> states{};
@@ -170,11 +222,25 @@ void Hub::main()
         for (; o != out.end(); ++o)
             learner.onOutNote(*o);
 
+        // After the notes were taken: a press is then nearly always here before its note is matched.
         if (last)
             pads.stop();
+        padsIn.clear();
         PadEvent padEvent;
         for (int n = 0; n < kMaxPadEventsPerWake && pads.pop(padEvent); ++n)
-            ++padEvents;  // Task 4 uses them
+            padsIn.push_back(padEvent);
+        padEvents += padsIn.size();
+        auto p = padsIn.begin();
+        for (const HostNote &h : in) {
+            for (; p != padsIn.end() && p->ns <= h.ns; ++p)
+                matcher.onPad(*p);
+            matcher.onNote(h);
+            if (padsOn)
+                padLog.onNote(h);
+        }
+        for (; p != padsIn.end(); ++p)
+            matcher.onPad(*p);
+        padLog.write(matcher, log_, nowNs(), last);
 
         for (int i = 0; i < kMaxInstances; ++i) {
             if (states[i] == kActive) {
@@ -182,6 +248,7 @@ void Hub::main()
                 sendKnob(slots_[i], watched[i]);
             } else if (states[i] == kRemoving) {
                 learner.remove(i);
+                matcher.remove(i);
                 watched[i] = {};
                 slots_[i].state = kFree;
             }
