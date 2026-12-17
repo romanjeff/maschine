@@ -17,7 +17,7 @@ constexpr std::string_view kSpaces = " \t";
 constexpr char kChannelOrNames[] = " is neither a channel, as in 'ch 14', nor names with commas, as in 'off, on'";
 constexpr int kDataEntry = 6;  // the CC that carries the value of an NRPN
 constexpr size_t kMaxSetup = 32;
-constexpr char kSpaceNotComma[] = ": put a space between the two numbers, not a comma";
+constexpr char kSpaceNotComma[] = ": use spaces instead of commas";
 constexpr char kTargets[] = "write what the knob sends as in 'cc 70', 'cc 29 61' or 'nrpn 1 20'";
 
 std::string_view trim(std::string_view s)
@@ -151,6 +151,9 @@ std::string readValues(std::string_view text, Knob &knob)
         return shown(text) + ": there is a comma too many, or a name is missing";
     if (names.size() > static_cast<size_t>(knob.max - knob.min + 1))
         return "there are more names than values in the range";
+    if (const std::vector<std::string> first = wordsOf(names[0]);
+        first.size() > 2 && first[0] == "ch" && numberOf(first[1]) >= 0)
+        return shown(text) + ": there is a | missing after the channel, as in 'ch 14 | off, on'";
     for (const std::string_view name : names)
         if (std::string wrong = readName(name, "value", kMaxKnobName, knob.values.emplace_back()); !wrong.empty())
             return wrong;

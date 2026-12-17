@@ -35,6 +35,10 @@ PRESETS = [
             "some Depth. Without it, pressure does nothing.",
             "Firmware 2.2 or later, for fine steps on the knobs with two CCs",
         ],
+        "hints": [
+            "ModEnv1>Filter, LFO1>Filter: no effect in the middle",
+            "Osc1 to Osc3 Shape: neutral in the middle",
+        ],
         "replace": {17: "LFO 1 Rate", 20: "Filter Overdrive"},
         "rename": {
             "Filter ModEnv1 > Filter": "ModEnv1>Filter",
@@ -71,6 +75,8 @@ PRESETS = [
         "hints": [
             "Sub/Noise: both silent in the middle, sub to one side, noise to the other",
             "Pulse Width: at maximum the square wave is silent",
+            "VCO Mix: both oscillators equal in the middle",
+            "VCO2 Tune: not shifted in the middle",
         ],
         "replace": {9: "LFO 1 RATE", 13: "LFO 1 VCF AMOUNT", 24: "HPF CUTOFF"},
         "rename": {"LPF CUT EG AMOUNT": "LPF EG Amount"},

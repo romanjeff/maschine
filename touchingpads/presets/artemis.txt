@@ -11,6 +11,8 @@
 # Good to know:
 #   Sub/Noise: both silent in the middle, sub to one side, noise to the other
 #   Pulse Width: at maximum the square wave is silent
+#   VCO Mix: both oscillators equal in the middle
+#   VCO2 Tune: not shifted in the middle
 
 name = Artemis
 pressure = poly

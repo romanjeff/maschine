@@ -6,6 +6,10 @@
 #   In each patch: a Mod Matrix slot with source AftTouch, a destination and
 #   some Depth. Without it, pressure does nothing.
 #   Firmware 2.2 or later, for fine steps on the knobs with two CCs
+#
+# Good to know:
+#   ModEnv1>Filter, LFO1>Filter: no effect in the middle
+#   Osc1 to Osc3 Shape: neutral in the middle
 
 name = Peak
 pressure = poly

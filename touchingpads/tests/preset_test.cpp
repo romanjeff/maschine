@@ -244,6 +244,8 @@ void refusesWithTheLine()
     lineRefused("knob = Wave | cc 29, 61 | 0-255", "space");
     lineRefused("knob = Wave | nrpn 1,20 | 0-127", "space");
     lineRefused("setup = cc 31,6", "space");
+    for (const char *comma : {"knob = Wave | cc 70, | 0-127", "knob = Wave | cc 29,61 | 0-255", "setup = cc 31, 6"})
+        lineRefused(comma, "use spaces instead of commas");
     lineRefused("= 3", "before the '='");
 
     // A # after a space starts a comment, also where a name was meant to go on.
@@ -259,6 +261,10 @@ void refusesWithTheLine()
     std::string error;
     CHECK(!parsePreset("name = X\npressure = loud\n", error) && error.find('#') == std::string::npos);
     lineRefused("knob = Wave | cc 70 | 0-1 | a, b, c", "more names");
+    for (const char *names : {"ch 14 off, on", "CH 14  off, on", "ch 99 off, on"})  // a | is missing after the channel
+        lineRefused(std::string("knob = Wave | cc 70 | 0-127 | ") + names, "there is a | missing after the channel");
+    CHECK(knobOf("Out | cc 5 | 0-1 | off, ch 2 on").values.size() == 2);
+    CHECK(knobOf("Out | cc 5 | 0-1 | ch one a, b").values.size() == 2);
     lineRefused("knob = Wave | cc 70 | 0-127 | off, on | ch 3", "order");
     lineRefused("knob = Wave | cc 70 | 0-127 | ch 3 | off, on | x", "order");
     lineRefused("knob = Fifteen letters | cc 70 | 0-127", "14");
@@ -368,6 +374,13 @@ void builtInFiles(const std::map<std::string, std::string> &files)
                 CHECK(p.knobs[a].name != p.knobs[b].name);
     }
     const auto preset = [&](const char *file) { return files.contains(file) ? parsed(files.at(file)) : Preset{}; };
+    const auto hasHint = [&](const char *file, const char *hint) {
+        return files.contains(file) && files.at(file).find(std::string("\n#   ") + hint) != std::string::npos;
+    };
+    CHECK(hasHint("peak.txt", "ModEnv1>Filter, LFO1>Filter: no effect in the middle"));
+    CHECK(hasHint("peak.txt", "Osc1 to Osc3 Shape: neutral in the middle"));
+    CHECK(hasHint("artemis.txt", "VCO Mix: both oscillators equal in the middle"));
+    CHECK(hasHint("artemis.txt", "VCO2 Tune: not shifted in the middle"));
     const Preset artemis = preset("artemis.txt"), peak = preset("peak.txt");
     CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankSpread8);
     CHECK(artemis.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
