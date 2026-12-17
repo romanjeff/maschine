@@ -28,15 +28,18 @@ namespace touchingpads {
 ///    of the notes owns the pads until none is held. The other rules are for owners only.
 ///    A press that got only a note with a wrong velocity speaks against the map, unless another instance owns the
 ///    pads or another held pad remembers the pitch. Known limit: a pattern in the instance being played can look
-///    like that; three such presses in a row make the map untrusted for a while.
+///    like that, and so can one beside presses without notes, such as choosing patterns. Three such presses in a
+///    row make the map untrusted, until three normal ones.
 /// 2. Held pads that remember the pitch, or else the pitch 12, 24, ... lower (arp octaves), unless they are all
 ///    clearly off. If so, the note belongs to the pad that it shows by velocity, else to none.
 ///    Velocity shows a pad if that pad matches, all other held pads are clearly off, and an arp runs on it: a
-///    pitch that it remembers has sounded again since its press, not clearly off. Without an arp, a pattern's
-///    constant velocity would do. (Known limit: a pattern that also plays the pad's own pitch looks like an arp.)
+///    pitch that it remembers has sounded again since its press, not clearly off, and at most 2 s ago. Without an
+///    arp, a pattern's constant velocity would do. Known limit: a pattern that also plays the pad's own pitch, or
+///    that pitch octaves up, looks like an arp.
 ///    A map that has learned the same velocity for every press shows nothing.
 /// 2b. A pitch that no held pad remembers: the pad that its velocity shows, if the pitch has matched that pad
-///    before, also the last time it matched any. The pad does not remember the pitch: it may still be a pattern's, matching by chance.
+///    before, also the last time it matched any. The pad does not remember the pitch: it may still be a
+///    pattern's, matching by chance.
 /// 3. Unknown pads: held, without a note near the press, and nothing they remember has sounded since (not clearly
 ///    off). The pitches that no pad explains are collected until the held pads change. When one repeats and there
 ///    are as many as unknown pads, they belong together, rising pitch to rising pad order. Not if one of them was
@@ -44,6 +47,8 @@ namespace touchingpads {
 /// 4. The hardest pressed pad if Maschine is stopped, none if it plays (probably a pattern).
 struct PadRules {
     static constexpr int kNoPad = -1, kHardest = -2;
+    static constexpr int64_t kArpNs = 2'000'000'000;  // an arp's pad sounds again within this time
+    static constexpr int64_t kNever = INT64_MIN / 2;
 
     struct Pad {
         bool held = false;
@@ -54,7 +59,7 @@ struct PadRules {
         std::bitset<128> pitches;
         bool noted = false;    // the latest press got its notes (rule 1), in this instance
         bool sounded = false;  // one of pitches has sounded since the latest press
-        bool arp = false;      // ... and again, after the press's own notes
+        int64_t arpNs = kNever;  // when one last did, after the press's own notes
 
         bool remembers(int anInstance) const { return instance == anInstance && pitches.any(); }
         void remember(int anInstance, uint8_t pitch);
@@ -108,6 +113,7 @@ private:
     Sounding follow(const HostNote &note);
     uint16_t rememberedBy(const HostNote &note) const;
     bool elsewhere(int pad, int instance) const;
+    bool arpRuns(int pad, int64_t ns) const { return ns - pads[pad].arpNs <= kArpNs; }
     bool clearlyOff(int pad, int velocity) const;
     int onlyMatch(const HostNote &note) const;
     int repeatedMatch(const HostNote &note);

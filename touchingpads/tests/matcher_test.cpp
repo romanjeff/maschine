@@ -86,11 +86,15 @@ void velocityMap()
     m.learn(864, 105);
     CHECK(!m.trusted());
     CHECK(m.expected(651) == 90 && m.expected(768) == 100 && m.expected(864) == 105);
-    for (int i = 0; i < 7; ++i)
+    CHECK(m.expected(5) == 90 && m.expected(4000) == 105);  // nothing is left of the old map
+    for (int i = 0; i < 15; ++i)
         m.learn(768, 100);
     CHECK(!m.trusted());
     m.learn(768, 100);
     CHECK(m.trusted());
+    for (int i = 0; i < 3; ++i)
+        m.learn(651, 78);  // the measured map again, but it has been dropped
+    CHECK(!m.trusted());
 
     // Another setting: it finds the new function from ordinary playing, whichever way it bends.
     for (const double power : {0.2, 0.5, 1.0, 2.0}) {
@@ -121,11 +125,41 @@ void velocityMap()
 
     // Fixed velocity.
     VelocityMap fixed;
-    for (int round = 0; round < 2; ++round)
+    for (int round = 0; round < 3; ++round)
         for (const int press : {5, 50, 500, 20, 200, 4000, 8, 80, 800})
             fixed.learn(press, 100);
     CHECK(fixed.trusted() && fixed.expected(5) == 100 && fixed.expected(4000) == 100);
     CHECK(fixed.flat());
+    for (int i = 0; i < 25; ++i)  // another one, and only hard presses
+        fixed.learn(300 + 100 * i, 127);
+    CHECK(fixed.trusted() && fixed.flat() && fixed.expected(5) == 127);
+}
+
+/// Trust was lost although the setting is the same: the map comes back as it was.
+void falseAlarm()
+{
+    VelocityMap learned;  // not the measured one, to see that it is kept too
+    const auto velocity = [](int press) { return static_cast<int>(std::lround(127 * std::sqrt(press / 4095.0))); };
+    for (int i = 0; !(i > 10 && learned.trusted()); ++i)
+        learned.learn(10 + i * 997 % 3000, velocity(10 + i * 997 % 3000));
+    for (VelocityMap m : {VelocityMap(), learned}) {
+        const VelocityMap before = m;
+        const auto own = [&](int press) { return static_cast<int>(std::lround(before.expected(press))); };
+        for (const int press : {100, 500, 900})
+            m.learn(press, 1);
+        CHECK(!m.trusted());
+        m.learn(500, own(500));
+        m.learn(900, own(900) - 2);  // not within 1: not in a row
+        m.learn(100, own(100));
+        m.learn(700, own(700));
+        CHECK(!m.trusted());
+        m.learn(2000, own(2000));
+        CHECK(m.trusted());
+        bool same = true;
+        for (int press = 0; press < 4096; ++press)
+            same &= m.expected(press) == before.expected(press);
+        CHECK(same);
+    }
 }
 
 // -------------------------------------------------------------------------------- rule 1: presses
@@ -300,6 +334,91 @@ void settingChangesInAnotherSound()
     }
     printf("  Fixed Velocity in another Sound: %d of 200 presses without a pad, the last one is no. %d\n", without, last);
     CHECK(without <= 40);
+}
+
+/// A pattern is chosen with the pads while another Sound's pattern plays: presses without notes, and now and
+/// then a note right after one, which looks like a press's note with a wrong velocity.
+void choosingPatterns()
+{
+    int lost = 0, back = 0, memory = 0;
+    for (unsigned seed = 1; seed <= 200; ++seed) {
+        unsigned random = seed;
+        const auto next = [&](int below) {
+            random = random * 1103515245 + 12345;
+            return static_cast<int>((random >> 16 & 0x7FFF) * static_cast<unsigned>(below) / 32768);
+        };
+        Player m;
+        m.play(0, 8, 64);
+        m.play(20, 9, 65);
+        m.release(50, 8);
+        m.release(50, 9);
+        m.off(51, 64);
+        m.off(51, 65);
+        int step = 1;  // the pattern's, 125 ms each
+        const auto patternUntil = [&](double ms) {
+            for (; step * 125 < ms; ++step) {
+                m.on(step * 125, 36, 100, 1, true);
+                m.off(step * 125 + 60, 36, 1);
+            }
+        };
+        double ms = 200;
+        for (int i = 0; i < 100; ++i, ms += 300 + next(250)) {
+            patternUntil(ms);
+            m.press(ms, next(4), 100 + next(1000));  // the top row
+            patternUntil(ms + 100);
+            m.release(ms + 100, 0);
+            for (int p = 1; p < 4; ++p)
+                m.release(ms + 100, p);
+        }
+        lost += !trustsVelocity(m, ms);
+        for (int i = 0; i < 3; ++i) {
+            m.play(ms + 100 * i, 12, 60);
+            CHECK(m.padFor(0, 60) == 12);
+            m.release(ms + 100 * i + 50, 12);
+            m.off(ms + 100 * i + 51, 60);
+        }
+        back += trustsVelocity(m, ms + 400);
+        // What the pads played is still known: 9 joins an arp on 8.
+        m.play(ms + 500, 8, 64);
+        m.press(ms + 600, 9, 300);
+        memory += m.tick(ms + 700, 65, true) == 9;
+    }
+    printf("  choosing patterns: velocity map lost in %d of 200 runs; back after 3 presses in %d, notes known in %d\n", lost, back, memory);
+    CHECK(lost > 100 && back == 200 && memory == 200);
+}
+
+/// Fixed Velocity after other settings: still no velocity can show a pad.
+void settingsInARow()
+{
+    const auto root = [](int press) { return static_cast<int>(std::lround(127 * std::sqrt(press / 4095.0))); };
+    for (const bool fixedFirst : {true, false})
+        for (const int softest : {300, 30}) {
+            int taken = 0;
+            for (unsigned seed = 1; seed <= 200; ++seed) {
+                unsigned random = seed;
+                Player m;
+                double ms = 0;
+                const int fixed = fixedFirst ? 127 : 100;
+                for (int i = 0; i < 160; ++i) {
+                    random = random * 1103515245 + 12345;
+                    const int press = static_cast<int>(softest * std::pow(3000.0 / softest, (random >> 16 & 0x7FFF) / 32768.0));
+                    m.press(ms += 100, 12, press);
+                    m.on(ms + 1, 84, i >= 80 ? fixed : fixedFirst ? 100 : root(press));
+                    if (i == 159)
+                        break;
+                    m.release(ms + 50, 12);
+                    m.off(ms + 51, 84);
+                }
+                m.off(ms + 10, 84);
+                for (int i = 1; i < 4; ++i) {
+                    m.tick(ms + 100 * i, 84, true, fixed);
+                    taken += m.tick(ms + 100 * i + 50, 36, true, fixed) != kNoPad;
+                }
+            }
+            printf("  %s, presses from %d: the pattern took the pad %d times in 200 runs\n",
+                   fixedFirst ? "Fixed 100, then Fixed 127" : "press^0.5, then Fixed 100", softest, taken);
+            CHECK(taken == 0);
+        }
 }
 
 /// Pads hit equally hard, all in one block: one note for each press.
@@ -615,6 +734,13 @@ void recognisedByPressure()
             CHECK(m.tick(160 + 100 * i, 90, true, 98) == kNoPad);  // nor does rule 2 give pad 10's note away
         }
         CHECK(m.tick(600, 84, true, 98) == 12 && m.tick(700, 38, true, 98) == 12);  // what was seen before counts
+    }
+    {  // the arp has stopped; a pattern plays the same velocity
+        Player m = twoPads(1172, 2766);
+        CHECK(m.tick(1000, 84, true, 98) == 12);
+        CHECK(m.tick(1200, 36, true, 98) == kNoPad && m.tick(2990, 36, true, 98) == 12);
+        CHECK(m.tick(3010, 36, true, 98) == kNoPad && m.tick(3020, 90, true, 98) == kNoPad);
+        CHECK(m.tick(3100, 96, true, 98) == 12 && m.tick(3200, 36, true, 98) == 12);  // an octave up counts too
     }
     for (const int press : {1172, 4095}) {  // the same with one pad, also hit as hard as possible
         Player m;
@@ -1108,9 +1234,12 @@ void recordings()
 int main()
 {
     velocityMap();
+    falseAlarm();
     chords();
     notesBesidePresses();
     settingChangesInAnotherSound();
+    choosingPatterns();
+    settingsInARow();
     equalVelocities();
     readLate();
     arp();

@@ -23,7 +23,8 @@ void PadRules::apply(const PadEvent &event)
     case 1:
         presses.press(event);
         pad.held = true;
-        pad.noted = pad.sounded = pad.arp = false;
+        pad.noted = pad.sounded = false;
+        pad.arpNs = kNever;
         unmatched.clear();
         std::erase_if(matches, [&](const Match &m) { return m.pad == event.pad; });
         for (Sounding &s : sounding)  // what still sounds from the press before does not follow this one
@@ -184,18 +185,19 @@ PadRules::Sounding PadRules::follow(const HostNote &note)
         bool allOff = true;
         for (int p = 0; p < kPads; ++p)
             if (its & bit(p) && !clearlyOff(p, note.velocity)) {
-                pads[p].sounded = pads[p].arp = true;
+                pads[p].sounded = true;
+                pads[p].arpNs = note.ns;
                 allOff = false;
             }
         if (!allOff)
             s.pads = its;
-        else if (const int pad = onlyMatch(note); pad != kNoPad && pads[pad].arp)
+        else if (const int pad = onlyMatch(note); pad != kNoPad && arpRuns(pad, note.ns))
             s.pads = bit(pad);
         return s;
     }
     const int matching = repeatedMatch(note);
     const bool paired = pairUnknown(note);  // in any case: it makes pads remember
-    if (matching != kNoPad && pads[matching].arp)
+    if (matching != kNoPad && arpRuns(matching, note.ns))
         s.pads = bit(matching);
     else if (paired)
         s.pads = rememberedBy(note);
