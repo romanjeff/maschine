@@ -6,8 +6,14 @@
 #   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
 #   In each Sound: SETUP > AFTERTOUCH needs targets, or pressure does nothing.
 #   OS 1.40A or later
-#   Syn A to Syn H are the knobs A-H of the SYN page; what they do depends on the
-#   machine. Amp Sustain and Amp Release need AMP MODE = ADSR.
+#   Amp Sustain and Amp Release need AMP MODE = ADSR
+#
+# Good to know:
+#   Syn A to Syn H: the knobs A-H of the SYN page; the machine decides what they do
+#   Flt Env Depth: no effect in the middle
+#   Pan: centre in the middle
+#   LFO1 Speed: zero in the middle
+#   LFO1 Depth: no effect in the middle
 
 name = Syntakt
 pressure = channel

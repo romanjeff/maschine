@@ -7,6 +7,10 @@
 #   Menu > PC IN = ON, for program changes
 #   Menu > MOD MATRIX > AFTERTOUCH: at least one destination with an amount.
 #   Without it, pressure does nothing.
+#
+# Good to know:
+#   Sub/Noise: both silent in the middle, sub to one side, noise to the other
+#   Pulse Width: at maximum the square wave is silent
 
 name = Artemis
 pressure = poly

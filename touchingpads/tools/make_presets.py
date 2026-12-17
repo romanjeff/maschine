@@ -20,6 +20,7 @@ REFUSED_CCS = {0, 32, 38, *range(96, 102), *range(120, 128)}
 # spare:   knobs that need a channel of their own. They are written as comments, because on that channel they could
 #          move another synth on the same MIDI output.
 # notes:   the settings on the synth, from requiredSettings in the data.
+# hints:   knobs that may surprise: one short line each.
 PRESETS = [
     {
         "file": "peak.txt",
@@ -67,6 +68,10 @@ PRESETS = [
             "Menu > MOD MATRIX > AFTERTOUCH: at least one destination with an amount.",
             "Without it, pressure does nothing.",
         ],
+        "hints": [
+            "Sub/Noise: both silent in the middle, sub to one side, noise to the other",
+            "Pulse Width: at maximum the square wave is silent",
+        ],
         "replace": {9: "LFO 1 RATE", 13: "LFO 1 VCF AMOUNT", 24: "HPF CUTOFF"},
         "rename": {"LPF CUT EG AMOUNT": "LPF EG Amount"},
     },
@@ -83,6 +88,12 @@ PRESETS = [
             "In each Sound: give AFTERTOUCH destinations, or pressure does nothing.",
             "For chords: KIT > POLY CONFIG gives the track several voices",
         ],
+        "hints": [
+            "Overdrive: clean in the middle, distorts to both sides",
+            "F1 Env Depth: no effect in the middle",
+            "LFO1 Speed: zero in the middle, runs backwards below it",
+            "LFO1 Depth A: no effect in the middle",
+        ],
         # The second page is the macros: see spare.
         "replace": {
             9: "Osc1 Level", 10: "Osc1 Pulsewidth", 11: "Osc2 Level", 12: "Osc2 Pulsewidth",
@@ -93,8 +104,8 @@ PRESETS = [
             "channel": 8,
             "notes": [
                 "The performance macros, to put in the place of eight other knobs: 24 is the most.",
-                "They go to a channel of their own, the PERF CHANNEL in MIDI CONFIG > CHANNELS. It",
-                "is probably 8: check it on the synth, and change 'ch 8' if it is another.",
+                "Elektron does not say on which channel the synth receives them. 8 comes from a",
+                "forum, as the usual PERF CHANNEL: try it, and change 'ch 8' if nothing moves.",
                 "Nothing else on the same MIDI output may listen to that channel: these knobs",
                 "would change its sound. A macro does nothing until it is set up in the kit.",
             ],
@@ -129,8 +140,14 @@ PRESETS = [
             "MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound",
             "In each Sound: SETUP > AFTERTOUCH needs targets, or pressure does nothing.",
             "OS 1.40A or later",
-            "Syn A to Syn H are the knobs A-H of the SYN page; what they do depends on the",
-            "machine. Amp Sustain and Amp Release need AMP MODE = ADSR.",
+            "Amp Sustain and Amp Release need AMP MODE = ADSR",
+        ],
+        "hints": [
+            "Syn A to Syn H: the knobs A-H of the SYN page; the machine decides what they do",
+            "Flt Env Depth: no effect in the middle",
+            "Pan: centre in the middle",
+            "LFO1 Speed: zero in the middle",
+            "LFO1 Depth: no effect in the middle",
         ],
         # Knobs D and H are also on the first page of the data; here the row A-H stays whole.
         "replace": {5: "lfo_1_speed", 6: "lfo_1_depth", 18: "amp_pan"},
@@ -191,6 +208,8 @@ def make(preset):
     lines = [f"# {data['manufacturer']} {preset['name']}. Made by tools/make_presets.py from docs/synths/{preset['data']}.", "#",
              "# On the synth:"]
     lines += [f"#   {note}" for note in preset["notes"]]
+    if "hints" in preset:
+        lines += ["#", "# Good to know:"] + [f"#   {hint}" for hint in preset["hints"]]
     lines += ["", f"name = {preset['name']}", f"pressure = {preset['pressure']}", "program send = no",
               f"bank = {preset['bank']}"]
     lines += [f"setup = {message}" for message in preset.get("setup", [])]

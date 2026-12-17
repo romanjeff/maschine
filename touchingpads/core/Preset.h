@@ -1,18 +1,21 @@
 // A preset: what the knobs are called and send for one synth, and how its pressure, program change and banks work.
 // It is a text file that musicians write themselves. One "key = value" per line, in any order:
 //
-//     name = Peak                # needed; at most 24 characters
+//     # The name is needed, with at most 24 characters.
+//     name = Peak
 //     pressure = poly            # poly, channel (if the line is missing) or a CC, as in: cc 74
 //     program send = no          # yes or no (if the line is missing)
 //     bank = none                # none (if the line is missing), spread 8 or direct 4
-//     setup = cc 31 6            # sent when the preset loads; as many such lines as needed
+//     setup = cc 31 6            # sent when the preset loads; up to 32 such lines
 //     knob = Cutoff | cc 29 61 | 0-255
 //     knob = Wave | cc 70 | 0-127
 //     knob = Name | nrpn 1 20 | 0-127 | ch 14 | off, on
 //
 // A knob has a name of at most 14 characters, what it sends, and its range; then, if wanted, a channel of its own
 // (1-16) and names for its values. Up to 24 knobs, in the order of the pages. # starts a comment at the beginning of
-// a line or after a space. CC 6 is only for presets without an nrpn knob. Names are plain ASCII. Keys and words like "cc" may be written in capitals.
+// a line or after a space, but not behind a name: there it is refused, as it may have been meant for the name. CC 6 is
+// only for presets without an nrpn knob and without CC 98-101 as setup. Names are plain ASCII. Keys and words like
+// "cc" may be written in capitals.
 #pragma once
 
 #include "core/Events.h"

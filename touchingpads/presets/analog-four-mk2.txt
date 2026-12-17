@@ -6,6 +6,12 @@
 #   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
 #   In each Sound: give AFTERTOUCH destinations, or pressure does nothing.
 #   For chords: KIT > POLY CONFIG gives the track several voices
+#
+# Good to know:
+#   Overdrive: clean in the middle, distorts to both sides
+#   F1 Env Depth: no effect in the middle
+#   LFO1 Speed: zero in the middle, runs backwards below it
+#   LFO1 Depth A: no effect in the middle
 
 name = Analog Four MKII
 pressure = channel
@@ -43,8 +49,8 @@ knob = FiltEnv Sust | cc 110 | 0-127
 knob = FiltEnv Rel | cc 111 | 0-127
 
 # The performance macros, to put in the place of eight other knobs: 24 is the most.
-# They go to a channel of their own, the PERF CHANNEL in MIDI CONFIG > CHANNELS. It
-# is probably 8: check it on the synth, and change 'ch 8' if it is another.
+# Elektron does not say on which channel the synth receives them. 8 comes from a
+# forum, as the usual PERF CHANNEL: try it, and change 'ch 8' if nothing moves.
 # Nothing else on the same MIDI output may listen to that channel: these knobs
 # would change its sound. A macro does nothing until it is set up in the kit.
 #

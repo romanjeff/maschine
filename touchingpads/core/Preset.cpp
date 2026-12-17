@@ -14,7 +14,10 @@ namespace {
 // The functions that read a part of the file return what is wrong with it, or "" if nothing is.
 
 constexpr std::string_view kSpaces = " \t";
+constexpr char kChannelOrNames[] = " is neither a channel, as in 'ch 14', nor names with commas, as in 'off, on'";
 constexpr int kDataEntry = 6;  // the CC that carries the value of an NRPN
+constexpr size_t kMaxSetup = 32;
+constexpr char kSpaceNotComma[] = ": put a space between the two numbers, not a comma";
 constexpr char kTargets[] = "write what the knob sends as in 'cc 70', 'cc 29 61' or 'nrpn 1 20'";
 
 std::string_view trim(std::string_view s)
@@ -77,7 +80,7 @@ std::string readName(std::string_view text, const char *what, size_t limit, std:
     if (text.empty())
         return std::string("the name of the ") + what + " is missing";
     if (std::any_of(text.begin(), text.end(), [](char c) { return c < 32 || c > 126; }))
-        return shown(text) + ": names can only have plain letters (A-Z, no accents), digits, signs and spaces";
+        return shown(text) + ": names can only have plain letters (no accents), digits, signs and spaces";
     if (text.size() > limit)
         return shown(text) + " is too long: the name of a " + what + " has at most " + std::to_string(limit)
                + " characters, this one has " + std::to_string(text.size());
@@ -102,6 +105,8 @@ std::string readCc(std::string_view word, int &cc)
 
 std::string readTarget(std::string_view text, Knob &knob)
 {
+    if (text.find(',') != text.npos)
+        return shown(text) + kSpaceNotComma;
     const std::vector<std::string> words = wordsOf(text);
     std::string wrong;
     if (words.size() == 3 && words[0] == "nrpn") {
@@ -138,11 +143,12 @@ std::string readRange(std::string_view text, Knob &knob)
     return "";
 }
 
+/// A field with at least one comma.
 std::string readValues(std::string_view text, Knob &knob)
 {
     const std::vector<std::string_view> names = split(text, ',');
-    if (names.size() < 2)
-        return "the knob needs at least two names for its values, as in 'off, on'";
+    if (std::any_of(names.begin(), names.end(), [](std::string_view name) { return name.empty(); }))
+        return shown(text) + ": there is a comma too many, or a name is missing";
     if (names.size() > static_cast<size_t>(knob.max - knob.min + 1))
         return "there are more names than values in the range";
     for (const std::string_view name : names)
@@ -163,19 +169,23 @@ std::string readKnob(std::string_view text, Knob &knob)
         wrong = readRange(fields[2], knob);
     if (!wrong.empty())
         return wrong;
+    const auto hasComma = [&](size_t i) { return fields[i].find(',') != std::string_view::npos; };
     size_t next = 3;
-    if (next < fields.size() && fields[next].find(',') == std::string_view::npos) {
-        if (const std::vector<std::string> words = wordsOf(fields[next]); words.size() == 2 && words[0] == "ch") {
-            const int channel = numberOf(words[1]);
-            if (channel < 1 || channel > 16)
-                return shown(words[1]) + " is not a channel from 1 to 16";
-            knob.channel = channel - 1;
-            ++next;
-        }
+    if (next < fields.size() && !hasComma(next)) {
+        const std::vector<std::string> words = wordsOf(fields[next]);
+        if (words.size() != 2 || words[0] != "ch")
+            return shown(fields[next]) + kChannelOrNames;
+        const int channel = numberOf(words[1]);
+        if (channel < 1 || channel > 16)
+            return shown(words[1]) + " is not a channel from 1 to 16";
+        knob.channel = channel - 1;
+        ++next;
     }
     if (fields.size() > next + 1)
         return "there is too much in this line; the order is: name | cc | range | ch | names of the values";
-    return next < fields.size() ? readValues(fields[next], knob) : "";
+    if (next == fields.size())
+        return "";
+    return hasComma(next) ? readValues(fields[next], knob) : shown(fields[next]) + kChannelOrNames;
 }
 
 std::string readPressure(std::string_view text, Preset &preset)
@@ -216,6 +226,10 @@ std::string readBank(std::string_view text, Preset &preset)
 
 std::string readSetup(std::string_view text, Preset &preset)
 {
+    if (preset.setup.size() == kMaxSetup)
+        return "this is one setup line too many: there is room for " + std::to_string(kMaxSetup);
+    if (text.find(',') != text.npos)
+        return shown(text) + kSpaceNotComma;
     const std::vector<std::string> words = wordsOf(text);
     if (words.size() != 3 || words[0] != "cc")
         return "write a setup message as a CC and its value, as in 'cc 31 6'";
@@ -239,10 +253,10 @@ std::string_view withoutComment(std::string_view line)
     return line;
 }
 
-/// Reads one line; `seen` has the keys of the lines before.
-std::string readLine(std::string_view line, Preset &preset, std::vector<std::string> &seen)
+/// Reads one line without its comment; `seen` has the keys of the lines before.
+std::string readLine(std::string_view line, bool hadComment, Preset &preset, std::vector<std::string> &seen)
 {
-    line = trim(withoutComment(line));
+    line = trim(line);
     if (line.empty())
         return "";
     const size_t equals = line.find('=');
@@ -251,11 +265,17 @@ std::string readLine(std::string_view line, Preset &preset, std::vector<std::str
     std::string key;
     for (const std::string &word : wordsOf(line.substr(0, equals)))
         key += (key.empty() ? "" : " ") + word;
+    if (key.empty())
+        return "there is nothing before the '='; every line is written as 'key = value'";
     const std::string_view value = trim(line.substr(equals + 1));
+    // Perhaps the # was meant to be in the name: never take the rest of it for the whole.
+    const char *const commentInName = "a name cannot have a # after a space, nor a comment behind it";
 
     if (key == "knob") {
         if (preset.knobs.size() == kMaxKnobs)
             return "this is one knob too many: there is room for " + std::to_string(kMaxKnobs);
+        if (hadComment && value.find('|') == value.npos)
+            return commentInName;
         return readKnob(value, preset.knobs.emplace_back());
     }
     if (key == "setup")
@@ -264,17 +284,18 @@ std::string readLine(std::string_view line, Preset &preset, std::vector<std::str
         return shown(key) + " is there twice";
     seen.push_back(key);
     if (key == "name")
-        return readName(value, "preset", kMaxPresetName, preset.name);
+        return hadComment ? commentInName : readName(value, "preset", kMaxPresetName, preset.name);
     if (key == "pressure")
         return readPressure(value, preset);
     if (key == "program send")
         return readProgramSend(value, preset);
     if (key == "bank")
         return readBank(value, preset);
-    return shown(trim(line.substr(0, equals))) + " is unknown; the keys are name, pressure, program send, bank, setup and knob";
+    return shown(trim(line.substr(0, equals)))
+           + " is unknown; the keys are name, pressure, program send, bank, setup and knob";
 }
 
-/// Which of `steps` equal steps the knob is in, or how far it is from min: for a knob without names every value is a step.
+/// Which of its equal steps the knob is in: one for each name, or without names one for each value from min.
 int positionOf(const Knob &knob, double normalized)
 {
     return knob.values.empty() ? static_cast<int>(std::lround(clampUnit(normalized) * (knob.max - knob.min)))
@@ -301,22 +322,27 @@ std::optional<Preset> parsePreset(std::string_view text, std::string &error)
     std::vector<std::string> seen;
     int dataEntryLine = 0;  // the first knob that sends CC 6
     for (int number = 1; !text.empty(); ++number) {
-        const size_t end = std::min(text.find('\n'), text.size());
-        std::string_view line = text.substr(0, end);
-        text.remove_prefix(std::min(end + 1, text.size()));
-        if (line.ends_with('\r'))
-            line.remove_suffix(1);
-        if (const std::string wrong = readLine(line, preset, seen); !wrong.empty()) {
+        const size_t end = std::min(text.find_first_of("\r\n"), text.size());
+        const std::string_view line = text.substr(0, end), body = withoutComment(line);
+        text.remove_prefix(end);
+        text.remove_prefix(text.starts_with("\r\n") ? 2 : text.empty() ? 0 : 1);
+        const bool hadComment = body.size() < line.size();
+        if (const std::string wrong = readLine(body, hadComment, preset, seen); !wrong.empty()) {
             error = "line " + std::to_string(number) + ": " + wrong;
+            if (hadComment)
+                error += "; everything after ' #' is a comment";
             return {};
         }
         if (dataEntryLine == 0 && !preset.knobs.empty() && preset.knobs.back().cc == kDataEntry)
             dataEntryLine = number;
     }
-    const bool nrpn = std::any_of(preset.knobs.begin(), preset.knobs.end(), [](const Knob &k) { return k.nrpnMsb >= 0; });
-    if (dataEntryLine > 0 && nrpn) {
-        error = "line " + std::to_string(dataEntryLine)
-                + ": CC 6 cannot be used in a preset with nrpn knobs: it would change the NRPN that was sent last";
+    const bool nrpn = std::any_of(preset.knobs.begin(), preset.knobs.end(),
+                                  [](const Knob &knob) { return knob.nrpnMsb >= 0; });
+    const bool selects = std::any_of(preset.setup.begin(), preset.setup.end(),
+                                     [](const auto &message) { return message[0] >= 98 && message[0] <= 101; });
+    if (dataEntryLine > 0 && (nrpn || selects)) {
+        error = "line " + std::to_string(dataEntryLine) + ": CC 6 cannot be used in a preset with "
+                + (nrpn ? "nrpn knobs" : "CC 98 to 101 as setup") + ": it would change what was chosen there";
         return {};
     }
     if (preset.name.empty()) {
@@ -348,7 +374,8 @@ void knobMessages(const Knob &knob, double normalized, Destination destination, 
     const int value = knobValue(knob, normalized);
     const int channel = knob.channel >= 0 ? knob.channel : destination.channel;
     const auto send = [&](int cc, int v) {
-        out.push_back({destination.port, static_cast<uint8_t>(0xB0 | channel), static_cast<uint8_t>(cc), static_cast<uint8_t>(v)});
+        out.push_back({destination.port, static_cast<uint8_t>(0xB0 | channel), static_cast<uint8_t>(cc),
+                       static_cast<uint8_t>(v)});
     };
     if (knob.nrpnMsb >= 0) {  // never CC 38: on Peak, for one, it is a sound parameter
         send(99, knob.nrpnMsb);

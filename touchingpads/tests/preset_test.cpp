@@ -98,7 +98,7 @@ void otherKeys()
 
     // Any order, capitals, tabs, and more or fewer spaces.
     const Preset p = parsed("\n  # a comment\nKNOB=A|CC 7|1 - 20\nBank\t=\tDirect  4\nsetup = cc 0 3\nsetup = cc 99 127\n"
-                            "pressure = CC 11\nProgram Send = YES\n\nname = F# = | ok #1\n");
+                            "pressure = CC 11\nProgram Send = YES\n\nname = F# = | ok\n");
     CHECK(p.name == "F# = | ok");  // a # inside a word is part of the name
     CHECK(p.pressure == Mode::Cc && p.pressureCc == 11 && p.programSend && p.bankKind == kBankDirect4);
     CHECK(p.setup == (std::vector<std::array<uint8_t, 2>>{{0, 3}, {99, 127}}));
@@ -117,7 +117,10 @@ void lineEndsAndMarks()
     const Preset p = parsed(windows);
     CHECK(p.name == "Peak" && p.knobs.size() == 3 && p.text == windows);
     CHECK(p.knobs.size() == 3 && p.knobs[2].values == (std::vector<std::string>{"off", "on"}));
-    CHECK(parsed("# f\xC3\xBCr mich\nname = X # sch\xC3\xB6n\n").name == "X");  // comments may be in any language
+    CHECK(parsed("# f\xC3\xBCr mich\nname = X\nbank = none # sch\xC3\xB6n\n").name == "X");  // comments may be in any language
+    // Line ends of old Macs, and all kinds mixed.
+    CHECK(parsed("# mine\rname = X\rknob = A | cc 70 | 0-127\r").knobs.size() == 1);
+    refused("name = X\r\n\rbank = none\n\rbank = none", "line 5: ", "twice");
     refused(std::string("\xFF\xFEn\0a\0", 6), "", "UTF-8");  // saved as "Unicode"
 }
 
@@ -180,6 +183,12 @@ void refusesWithTheLine()
     refused("pressure = poly\n", "", "name =");
     lineRefused("volume = 3", "'volume'");
     lineRefused("just some words", "=");
+    const std::string longest(200, '\xC3');  // every message fits a log line, also with both explanations
+    for (const std::string &line : {longest + " #", longest + " = 1 #", "knob = " + longest + " | cc 1 | 0-1 #",
+                                    "knob = A | cc 1 | 0-1 | " + longest + " #", "knob = A | " + longest + " | 0-1 #"}) {
+        std::string error;
+        CHECK(!parsePreset(std::string(5000, '\n') + line, error) && error.size() <= 170);
+    }
     lineRefused("name = Y", "twice");
     refused("name = X\nbank = none\n\nbank = none\n", "line 4: ", "twice");
     refused("name =\n", "line 1: ", "name");
@@ -219,9 +228,36 @@ void refusesWithTheLine()
     lineRefused("knob = Wave | cc 70 | -5-5", "range");
     lineRefused("knob = Wave | cc 70 | 0-127 | ch 0", "16");
     lineRefused("knob = Wave | cc 70 | 0-127 | ch 17", "16");
-    lineRefused("knob = Wave | cc 70 | 0-127 | on", "two");
-    lineRefused("knob = Wave | cc 70 | 0-127 |", "two");
-    lineRefused("knob = Wave | cc 70 | 0-127 | off,, on", "name");
+    // Neither a channel nor names: the message shows the field and both ways to write it.
+    for (const char *field : {"on", "off on", "ch14", "channel 14", "ch 1 4", ""}) {
+        const std::string line = std::string("knob = Wave | cc 70 | 0-127 | ") + field;
+        for (const std::string &rest : {std::string(), std::string(" | off, on")}) {
+            lineRefused(line + rest, std::string("'") + field + "' ");
+            lineRefused(line + rest, "'ch 14'");
+            lineRefused(line + rest, "commas, as in 'off, on'");
+        }
+    }
+    lineRefused("knob = Wave | cc 70 | 0-127 | ch 3 | on", "'on' ");
+    for (const char *names : {"off,, on", "off, on,", "off,", ", on"})
+        lineRefused(std::string("knob = Wave | cc 70 | 0-1 | ") + names, "comma too many");
+    lineRefused("knob = Wave | cc 29,61 | 0-255", "space");
+    lineRefused("knob = Wave | cc 29, 61 | 0-255", "space");
+    lineRefused("knob = Wave | nrpn 1,20 | 0-127", "space");
+    lineRefused("setup = cc 31,6", "space");
+    lineRefused("= 3", "before the '='");
+
+    // A # after a space starts a comment, also where a name was meant to go on.
+    const std::string comment = "everything after ' #' is a comment";
+    lineRefused("knob = Osc #1 | cc 70 | 0-127", "name");
+    lineRefused("knob = Osc #1 | cc 70 | 0-127", comment);
+    lineRefused("knob = Osc | cc 70 # | 0-127", comment);
+    lineRefused("pressure = loud # very", comment);
+    refused("name = Synth #2\n", "line 1: ", "name");
+    refused("name = Synth #2\n", "line 1: ", comment);
+    refused("name = # none yet\n", "line 1: ", comment);
+    CHECK(parsed("name = C#2\nknob = Osc#1 | cc 70 | 0-1 | off, on # a comment\n").knobs.size() == 1);
+    std::string error;
+    CHECK(!parsePreset("name = X\npressure = loud\n", error) && error.find('#') == std::string::npos);
     lineRefused("knob = Wave | cc 70 | 0-1 | a, b, c", "more names");
     lineRefused("knob = Wave | cc 70 | 0-127 | off, on | ch 3", "order");
     lineRefused("knob = Wave | cc 70 | 0-127 | ch 3 | off, on | x", "order");
@@ -246,6 +282,12 @@ void refusesWithTheLine()
     lineRefused("knob = Wave | cc 6 29 | 0-255", "CC 6");
     lineRefused("knob = Wave | cc 29 6 | 0-255", "CC 6");
     lineRefused("pressure = cc 6", "CC 6");
+    for (const int cc : {98, 99, 100, 101}) {  // they choose what CC 6 changes
+        const std::string setup = "setup = cc " + std::to_string(cc) + " 1\n";
+        refused("name = X\n" + setup + six, "line 3: ", "setup");
+        refused("name = X\n" + six + setup, "line 2: ", "setup");
+    }
+    CHECK(parsed("name = X\nsetup = cc 97 1\n" + six).knobs.size() == 1);
     for (const int cc : {1, 5, 7, 31, 33, 37, 39, 95, 102, 119})
         CHECK(knobOf("N | cc " + std::to_string(cc) + " | 0-127").cc == cc);
 
@@ -254,6 +296,12 @@ void refusesWithTheLine()
         many += "knob = K | cc 70 | 0-127\n";
     CHECK(parsed(many).knobs.size() == 24);
     refused(many + "knob = K | cc 70 | 0-127\n", "line 26: ", "24");
+
+    std::string setups = "name = X\n";
+    for (int i = 0; i < 32; ++i)
+        setups += "setup = cc 31 6\n";
+    CHECK(parsed(setups).setup.size() == 32);
+    refused(setups + "setup = cc 31 6\n", "line 34: ", "32");
 
     std::string big = "name = X\n#";
     big.resize(kMaxPresetBytes, 'x');
@@ -327,7 +375,12 @@ void builtInFiles(const std::map<std::string, std::string> &files)
     CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankNone && peak.setup.empty());
     CHECK(!peak.knobs.empty() && sends(peak.knobs[0], 1.0, 9, {{29, 127}, {61, 64}}));
     CHECK(preset("analog-four-mk2.txt").pressure == Mode::Channel);
-    CHECK(preset("syntakt.txt").pressure == Mode::Channel);
+    const Preset syntakt = preset("syntakt.txt");
+    CHECK(syntakt.pressure == Mode::Channel && syntakt.knobs.size() == 24);
+    for (size_t i = 0; i < 8 && syntakt.knobs.size() == 24; ++i) {  // the row A-H, whole and on one page
+        const Knob &knob = syntakt.knobs[8 + i];
+        CHECK(knob.name == std::string("Syn ") + static_cast<char>('A' + i) && knob.cc == 17 + static_cast<int>(i));
+    }
 }
 
 /// Damaged files in any way: no crash, and either a message or a preset within the limits.
