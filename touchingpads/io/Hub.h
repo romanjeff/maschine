@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/Events.h"
+#include "core/Settings.h"
 #include "io/Log.h"
 #include "io/MidiLink.h"
 #include "io/Queue.h"
@@ -19,16 +20,21 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace touchingpads {
 
 class DestinationLearner;
+class Engine;
 
 /// One per process, never destroyed. Its threads and ALSA client exist only while there are instances.
 class Hub {
 public:
     static constexpr int kMaxInstances = 128;
-    static constexpr int kNumParams = 33;
+    static constexpr int kNumParams = touchingpads::kNumParams;
+    /// Whether pressure that Maschine hands to the plug-in is sent on. Off as long as it is not known whether
+    /// Maschine already sends it to the synth itself: twice would be worse than not at all.
+    static constexpr bool kForwardHostPressure = false;
 
     static Hub &get();
 
@@ -45,6 +51,8 @@ public:
 
     // Audio thread; lock-free.
     bool pushNote(const HostNote &note);  // false if the queue is full; the note is then counted as dropped
+    bool pushPressure(const HostPressure &pressure);  // only of use with kForwardHostPressure
+    void setPlaying(int instance, bool playing);      // whether the transport runs; before the notes of the same block
     void setKnob(int instance, int param, double value);
 
 private:
@@ -56,6 +64,7 @@ private:
     struct Slot {
         std::atomic<int> state{kFree};
         std::array<std::atomic<Knob>, kNumParams> knobs{};
+        std::atomic<bool> playing{false};
         std::string text;  // guarded by textMutex_; empty until a destination is known
     };
     struct Watched {  // the Hub thread's own notes about an instance
@@ -74,6 +83,8 @@ private:
     Hub() = default;
     static bool valid(int instance, int param = 0);
     void main();
+    void deliver(std::vector<MidiMsg> &messages, Engine &engine);
+    void finish(Engine &engine);
     void sendKnob(Slot &slot, Watched &watched);
     void report(int instance, const DestinationLearner &learner, Watched &watched);
 
@@ -83,6 +94,7 @@ private:
     std::atomic<bool> running_{false}, noMidi_{false};
     std::array<Slot, kMaxInstances> slots_;
     Queue<HostNote, 1024> notes_;
+    Queue<HostPressure, 1024> pressures_;
     std::atomic<uint32_t> dropped_{0};
     std::mutex textMutex_;  // the Hub thread only tries to take it, so the UI cannot hold it up
 

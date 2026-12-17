@@ -1,7 +1,6 @@
 #include "io/Hub.h"
 
-#include "core/DestinationLearner.h"
-#include "core/PadMatcher.h"
+#include "core/Engine.h"
 #include "io/PadSource.h"
 
 #include <algorithm>
@@ -10,6 +9,8 @@
 #include <exception>
 #include <pthread.h>
 #include <sched.h>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace touchingpads {
@@ -18,14 +19,40 @@ namespace {
 
 constexpr int kWakeMs = 2;
 constexpr int64_t kRetryNs = 1'000'000'000;
+constexpr int64_t kFinishNs = 500'000'000;  // enough for 200 zeros on one port
 constexpr int kPriority = 5;  // modest real-time priority, far below audio
-constexpr int kMaxNotesPerWake = 1024;  // the whole queue
+constexpr int kMaxNotesPerWake = 1024;  // the whole queue, as for pressures
 constexpr int kMaxPadEventsPerWake = 4096;
 constexpr char kLeftWritable[] = "could not make libusb's table read-only again; the pads work all the same";
 
 // TEMPORARY, to try out the learned destination; Task 7 replaces it by the preset's knobs.
-constexpr int kTestKnob = 8;  // knob "CC 1"
+constexpr int kTestKnob = kFirstCc;
 constexpr int kTestCc = 79;   // filter resonance on Peak
+
+/// At equal times in this order: a pad causes a note, and the host's note is the cause of the one that leaves.
+using Event = std::variant<PadEvent, HostNote, HostPressure, OutNote>;
+
+int64_t nsOf(const Event &event)
+{
+    return std::visit([](const auto &e) { return e.ns; }, event);
+}
+
+bool before(const Event &a, const Event &b)
+{
+    return std::pair(nsOf(a), a.index()) < std::pair(nsOf(b), b.index());
+}
+
+void feed(Engine &engine, const Event &event)
+{
+    if (const auto *pad = std::get_if<PadEvent>(&event))
+        engine.onPad(*pad);
+    else if (const auto *note = std::get_if<HostNote>(&event))
+        engine.onHostNote(*note);
+    else if (const auto *pressure = std::get_if<HostPressure>(&event))
+        engine.onHostPressure(pressure->instance, pressure->pitch, pressure->value);
+    else if (const auto *out = std::get_if<OutNote>(&event))
+        engine.onOutNote(*out);
+}
 
 /// Logs which pad each note got, for checks on the device: at most 4 lines a second.
 class PadLog {
@@ -86,8 +113,11 @@ int Hub::add()
         const std::lock_guard textLock(textMutex_);
         slot->text.clear();
     }
-    for (std::atomic<Knob> &k : slot->knobs)
-        k.store(Knob{0.f, 1});
+    for (int i = 0; i < kNumParams; ++i) {  // until the plug-in loads its own
+        const Spec spec = specOf(static_cast<uint32_t>(i));
+        slot->knobs[i].store(Knob{static_cast<float>(normalizedOf(spec.def, spec.steps)), 1});
+    }
+    slot->playing = false;
     if (users_ == 0) {
         running_ = true;
         noMidi_ = false;
@@ -145,6 +175,17 @@ bool Hub::pushNote(const HostNote &note)
     return false;
 }
 
+bool Hub::pushPressure(const HostPressure &pressure)
+{
+    return kForwardHostPressure && valid(pressure.instance) && pressures_.push(pressure);
+}
+
+void Hub::setPlaying(int instance, bool playing)
+{
+    if (valid(instance))
+        slots_[instance].playing = playing;
+}
+
 std::string Hub::outputText(int instance)
 {
     if (!valid(instance) || noMidi_)
@@ -176,15 +217,14 @@ void Hub::main()
         log_.line(kLeftWritable);
     uint64_t padEvents = 0;
 
-    PadMatcher matcher;
+    Engine engine;
     PadLog padLog;
-    std::vector<PadEvent> padsIn;
-
-    DestinationLearner learner;
     std::array<Watched, kMaxInstances> watched{};
     std::array<int, kMaxInstances> states{};
-    std::vector<HostNote> in;
+    std::vector<Event> in;
     std::vector<OutNote> out;
+    std::vector<MidiMsg> messages;
+    uint32_t scansSeen = link_.scans();
     uint32_t droppedSeen = dropped_, padsDroppedSeen = 0;
     for (bool last = false; !last;) {
         last = !running_;
@@ -194,69 +234,78 @@ void Hub::main()
         for (int i = 0; i < kMaxInstances; ++i)
             states[i] = slots_[i].state;
 
+        for (int i = 0; i < kMaxInstances; ++i)
+            if (states[i] == kActive) {
+                engine.add(i);  // does nothing if it is there
+                engine.set(i, settingsFrom([&](Param id) { return slots_[i].knobs[id].load().value; }));
+            }
+
         in.clear();
         out.clear();
+        // Pressure first: the note it belongs to is then in the queue of notes by now.
+        HostPressure pressure;
+        for (int n = 0; n < kMaxNotesPerWake && pressures_.pop(pressure); ++n)
+            if (states[pressure.instance] == kActive)
+                in.push_back(pressure);
         HostNote note;
         for (int n = 0; n < kMaxNotesPerWake && notes_.pop(note); ++n)
             if (states[note.instance] == kActive)
                 in.push_back(note);
         link_.poll(out, nowNs());
-        std::stable_sort(in.begin(), in.end(), [](const HostNote &a, const HostNote &b) { return a.ns < b.ns; });
-        auto o = out.begin();
-        for (const HostNote &h : in) {
-            for (; o != out.end() && o->ns < h.ns; ++o)
-                learner.onOutNote(*o);
-            learner.onHostNote(h);
-        }
-        for (; o != out.end(); ++o)
-            learner.onOutNote(*o);
-
+        in.insert(in.end(), out.begin(), out.end());
         // After the notes were taken: a press is then nearly always here before its note is matched.
         if (last)
             pads.stop();
-        padsIn.clear();
+        int64_t lastPadNs = 0;
         PadEvent padEvent;
-        for (int n = 0; n < kMaxPadEventsPerWake && pads.pop(padEvent); ++n)
-            padsIn.push_back(padEvent);
-        padEvents += padsIn.size();
-        auto p = padsIn.begin();
-        for (const HostNote &h : in) {
-            for (; p != padsIn.end() && p->ns <= h.ns; ++p)
-                matcher.onPad(*p);
-            matcher.onNote(h);
+        for (int n = 0; n < kMaxPadEventsPerWake && pads.pop(padEvent); ++n) {
+            in.push_back(padEvent);
+            lastPadNs = padEvent.ns;
+            ++padEvents;
         }
-        for (; p != padsIn.end(); ++p)
-            matcher.onPad(*p);
+        std::stable_sort(in.begin(), in.end(), before);
+        for (const Event &event : in)
+            feed(engine, event);
+        for (int i = 0; i < kMaxInstances; ++i)  // read after the notes, so it is never older than what they say
+            if (states[i] == kActive)
+                engine.setPlaying(i, slots_[i].playing);
         if (const uint32_t dropped = pads.dropped(); padsOn && dropped != padsDroppedSeen) {
             log_.line("pad queue full, reports dropped: %u", dropped - padsDroppedSeen);
             padsDroppedSeen = dropped;
             // Perhaps a release was among them, and the pad would stay held. The queue was full, so what was
-            // read before the loss is in padsIn; a pad pressed since then is let go too, to be safe.
-            matcher.releaseAll(padsIn.empty() ? nowNs() : padsIn.back().ns);
+            // read before the loss is in the Engine; a pad pressed since then is let go too, to be safe.
+            engine.releaseAll(lastPadNs ? lastPadNs : nowNs());
         }
         // A leaving instance's notes are forgotten below, so they are not waited for.
         const int64_t now = nowNs();
         const bool leaving = std::find(states.begin(), states.end(), kRemoving) != states.end();
-        const std::vector<PadMatcher::Decided> decided = matcher.takeDecided(last || leaving ? INT64_MAX : now);
+        const std::vector<PadMatcher::Decided> decided = engine.takeDecided(last || leaving ? INT64_MAX : now);
         if (padsOn)
             padLog.write(decided, log_, now, last);
 
+        if (const uint32_t scans = link_.scans(); scans != scansSeen) {
+            scansSeen = scans;
+            engine.retryNow();
+        }
         for (int i = 0; i < kMaxInstances; ++i) {
             if (states[i] == kActive) {
-                report(i, learner, watched[i]);
+                report(i, engine.destinations(), watched[i]);
                 sendKnob(slots_[i], watched[i]);
             } else if (states[i] == kRemoving) {
-                learner.remove(i);
-                matcher.remove(i);
+                engine.remove(i, messages);
+                deliver(messages, engine);
                 watched[i] = {};
                 slots_[i].state = kFree;
             }
         }
+        engine.tick(now, messages);
+        deliver(messages, engine);
         if (const uint32_t dropped = dropped_; dropped != droppedSeen) {
             log_.line("note queue full, notes dropped: %u", dropped - droppedSeen);
             droppedSeen = dropped;
         }
     }
+    finish(engine);
     if (padsOn)
         log_.line("pad events: %llu, reports dropped: %u", static_cast<unsigned long long>(padEvents), pads.dropped());
     if (pads.leftWritable() && !writableAtStart)
@@ -265,6 +314,34 @@ void Hub::main()
         log_.line("could not unhook libusb; the hook stays and only passes calls on");
     link_.close();
     log_.line("TouchingPads stopped");
+}
+
+/// Sends and clears the messages. After a failure the rest for that port is not even tried.
+void Hub::deliver(std::vector<MidiMsg> &messages, Engine &engine)
+{
+    std::vector<int> failed;
+    for (const MidiMsg &m : messages)
+        if (std::find(failed.begin(), failed.end(), m.port) != failed.end() || !link_.send(m)) {
+            failed.push_back(m.port);
+            engine.sendFailed(m, nowNs() + kRetryNs);
+        }
+    messages.clear();
+}
+
+/// All instances are gone: sends the zeros that still wait for their turn, so that no synth keeps its pressure.
+void Hub::finish(Engine &engine)
+{
+    engine.retryNow();  // one more try for ports that failed
+    std::vector<MidiMsg> messages;
+    const int64_t end = nowNs() + kFinishNs;
+    do {
+        engine.tick(nowNs(), messages);
+        deliver(messages, engine);
+        if (!engine.pending())
+            return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(kWakeMs));
+    } while (nowNs() < end);
+    log_.line("some pressure could not be set back to 0");
 }
 
 /// Publishes a changed destination for the Output knob, and logs it.
@@ -301,8 +378,7 @@ void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
 void Hub::sendKnob(Slot &slot, Watched &w)
 {
     const Knob knob = slot.knobs[kTestKnob];
-    const float unit = knob.value >= 0.f ? std::min(knob.value, 1.f) : 0.f;  // NaN becomes 0
-    const int value = std::min(127, static_cast<int>(unit * 128.f));         // the step the knob shows
+    const int value = stepOf(knob.value, specOf(kTestKnob).steps);
     if (value != w.lastCcValue)
         w.unsent = w.destination.known();
     if (knob.loaded)

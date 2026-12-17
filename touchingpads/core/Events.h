@@ -29,6 +29,13 @@ struct HostNote {
     bool playing;
 };
 
+/// Pressure for a note that Maschine itself hands to this plug-in instance, as from a pattern. value is 0-127.
+struct HostPressure {
+    int64_t ns;
+    int instance;
+    uint8_t pitch, value;
+};
+
 /// A note seen leaving Maschine for a MIDI port. channel is 0-15.
 struct OutNote {
     int64_t ns;

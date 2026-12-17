@@ -20,9 +20,12 @@ add_subdirectory(${LAB_DIR}/tools/vst3render vst3render)
 file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp io/*.cpp plugin/*.cpp tests/*.cpp)
 set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 
+# Everything between the pads and the MIDI messages.
+set(engine_sources core/Curve.cpp core/DestinationLearner.cpp core/Engine.cpp core/PadMatcher.cpp core/PadRules.cpp
+    core/PressMatcher.cpp core/PressureEngine.cpp core/PressureOut.cpp core/VelocityMap.cpp)
+
 lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp
-    core/DestinationLearner.cpp core/PadMatcher.cpp core/PadReport.cpp core/PadRules.cpp
-    core/PressMatcher.cpp core/VelocityMap.cpp
+    ${engine_sources} core/PadReport.cpp
     io/Hub.cpp io/Log.cpp io/MidiLink.cpp io/PadSource.cpp io/PinLibrary.cpp)
 target_link_libraries(TouchingPads PRIVATE asound pthread ${CMAKE_DL_LIBS})
 target_include_directories(TouchingPads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -44,13 +47,15 @@ tp_add_test(destination core/DestinationLearner.cpp)
 # Replays every recording in tests/data: put further ones there.
 tp_add_test(matcher core/PadMatcher.cpp core/PadRules.cpp core/PressMatcher.cpp core/VelocityMap.cpp)
 target_compile_definitions(matcher_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+tp_add_test(curve core/Curve.cpp)
+tp_add_test(engine ${engine_sources})
 tp_add_test(queue)
 tp_add_test(porttable)
 tp_add_test(log io/Log.cpp io/PinLibrary.cpp)
 tp_add_test(padreport core/PadReport.cpp)
 # The Hub with a pretend MIDI connection: the build PC has no ALSA sequencer.
-tp_add_test(hub tests/FakeMidiLink.cpp core/DestinationLearner.cpp core/PadMatcher.cpp core/PadReport.cpp core/PadRules.cpp
-    core/PressMatcher.cpp core/VelocityMap.cpp io/Hub.cpp io/Log.cpp io/PadSource.cpp io/PinLibrary.cpp)
+tp_add_test(hub tests/FakeMidiLink.cpp ${engine_sources} core/PadReport.cpp
+    io/Hub.cpp io/Log.cpp io/PadSource.cpp io/PinLibrary.cpp)
 
 # Pretend libusbs, which the tests load themselves; -rdynamic lets them find the test's own ioctl.
 foreach(fake fakeusb fakeusb_without_ioctl)

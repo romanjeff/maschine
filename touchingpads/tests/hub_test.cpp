@@ -367,6 +367,116 @@ void matchesNotesToPads(const LogFolder &logs)
     CHECK(logs.count(got(a, "56 v80>none")) == 1);
 }
 
+/// From a pad to the MIDI port, with the settings of the knobs.
+void sendsPressure()
+{
+    Hub &hub = Hub::get();
+    const auto set = [&](int instance, Param id, int step) { hub.loadKnob(instance, id, normalizedOf(step, specOf(id).steps)); };
+    const auto pad = [](int number, int type, int value) {
+        CHECK(fake::reap({0x02, static_cast<uint8_t>(number), static_cast<uint8_t>(type << 4 | value >> 8),
+                          static_cast<uint8_t>(value)}));
+    };
+    const auto noteOff = [&](int instance, int pitch) {
+        const std::lock_guard lock(fake::mutex);
+        fake::incoming.push_back({nowNs(), 0, 5, false, static_cast<uint8_t>(pitch), 0});
+        hub.pushNote({nowNs(), instance, false, static_cast<uint8_t>(pitch), 0, false});
+    };
+    const auto press = [&](int instance, int number, int pitch) {
+        pad(number, 1, 651);
+        hub.pushNote({nowNs(), instance, true, static_cast<uint8_t>(pitch), 78, false});
+        {
+            const std::lock_guard lock(fake::mutex);
+            fake::incoming.push_back({nowNs(), 0, 5, true, static_cast<uint8_t>(pitch), 78});
+        }
+        sleepMs(30);
+    };
+    const auto is = [](const MidiMsg &m, int status, int d1, int d2) {
+        return m.port == 0 && m.status == status && m.d1 == d1 && m.d2 == d2;
+    };
+    const int a = hub.add();
+    set(a, kPressureStart, 0);
+    set(a, kSmoothing, 0);
+    sleepMs(50);  // until the Hub reads the pads
+    takeSent();
+    press(a, 5, 60);
+    press(a, 6, 64);
+    CHECK(sentCount() == 0);
+    pad(5, 4, 2048);
+    CHECK(eventually([] { return sentCount() > 0; }));
+    sleepMs(20);
+    std::vector<MidiMsg> sent = takeSent();
+    CHECK(sent.size() == 1 && is(sent[0], 0xA5, 60, 64));
+
+    // A loaded project changes the settings: Hard 3 as channel pressure. Only what that asks for is sent.
+    set(a, kPressureCurve, 6);
+    set(a, kPressureMode, static_cast<int>(Mode::Channel));
+    CHECK(eventually([] { return sentCount() >= 2; }));
+    sleepMs(20);
+    sent = takeSent();
+    CHECK(sent.size() >= 2 && is(sent.back(), 0xD5, 22, 0) && is(sent[sent.size() - 2], 0xA5, 60, 0));
+    set(a, kPressureCurve, 3);
+    sleepMs(20);
+    takeSent();
+
+    // Not once per wake while the port is gone; then the newest value.
+    fake::sendWorks = false;
+    fake::sendAttempts = 0;
+    for (int value = 1000; value < 3000; value += 100) {
+        pad(5, 4, value);
+        sleepMs(3);
+    }
+    CHECK(fake::sendAttempts == 1);
+    fake::sendWorks = true;
+    fake::rescan = true;
+    CHECK(eventually([] { return sentCount() > 0; }));
+    sleepMs(20);
+    sent = takeSent();
+    CHECK(sent.size() == 1 && is(sent[0], 0xD5, 90, 0));
+
+    // A note that no pad explains follows the hardest pad, until the transport starts. No note says that it does.
+    set(a, kPressureMode, static_cast<int>(Mode::Poly));
+    press(a, 7, 67);
+    hub.pushNote({nowNs(), a, true, 30, 111, false});
+    {
+        const std::lock_guard lock(fake::mutex);
+        fake::incoming.push_back({nowNs(), 0, 5, true, 30, 111});
+    }
+    CHECK(eventually([] { return sentCount() >= 3; }));
+    sent = takeSent();
+    CHECK(sent.size() == 3 && is(sent[2], 0xA5, 30, 90));
+    hub.setPlaying(a, true);
+    CHECK(eventually([] { return sentCount() > 0; }));
+    sent = takeSent();
+    CHECK(sent.size() == 1 && is(sent[0], 0xA5, 30, 0));
+
+    // Pressure that Maschine hands over is not sent on, as decided for now.
+    CHECK(hub.pushPressure({nowNs(), a, 64, 100}) == Hub::kForwardHostPressure);
+    noteOff(a, 60);
+    CHECK(eventually([] { return sentCount() > 0; }));
+    sleepMs(20);
+    sent = takeSent();
+    CHECK(sent.size() == 1 && is(sent[0], 0xA5, 60, 0));
+
+    // The last instance goes while pads are held: remove returns when every note is back at 0, though that is
+    // more than may be sent at once.
+    for (const int number : {5, 6, 7})
+        pad(number, 3, 0);
+    sleepMs(20);
+    for (int i = 0; i < 12; ++i) {
+        press(a, i, 70 + i);
+        pad(i, 4, 4095);
+    }
+    sleepMs(100);
+    CHECK(takeSent().size() == 12);
+    hub.remove(a);
+    sent = takeSent();
+    CHECK(sent.size() == 12);
+    for (const MidiMsg &m : sent)
+        CHECK(m.status == 0xA5 && m.d1 >= 70 && m.d1 < 82 && m.d2 == 0);
+    for (int i = 0; i < 12; ++i)
+        pad(i, 3, 0);
+}
+
 } // namespace
 
 int main()
@@ -381,6 +491,7 @@ int main()
     withoutMidi();
     padTrouble(logs);
     matchesNotesToPads(logs);
+    sendsPressure();
     printf("hub_test: %d failed\n", checkFailures);
     return checkExit();
 }

@@ -39,6 +39,7 @@ public:
     int padFor(int instance, int pitch) const;
     /// The instance has received the notes of a press since a pad was first held.
     bool owns(int instance) const { return now().owns(instance); }
+    bool held(int pad) const { return now().pads[pad].held; }
     /// Latest pressure, 0-4095. How hard the pad was hit is not a pressure and not in here.
     uint16_t value(int pad) const { return now().pads[pad].value; }
     /// kNoPad if none.

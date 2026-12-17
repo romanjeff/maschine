@@ -1,5 +1,6 @@
 // TouchingPads: a silent VST3 instrument. It makes no sound: it sends pad pressure and CCs to hardware synths.
 // This file holds the plug-in shell and its 33 knobs; the work happens in core/ and io/.
+#include "core/Settings.h"
 #include "io/Hub.h"
 
 #include "vst/State.h"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <type_traits>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -31,47 +33,14 @@ constexpr uint32_t kStateVersion = 1;
 // Preset knob sets it from setParamNormalized? Task 7 keeps this if so.
 constexpr bool kPresetMovesKnobs = true;
 
-// Parameter IDs never change once a build has been used in a project. Knobs appear in this order,
-// eight to a page: page 1 is Preset to Program send, pages 2-4 the CC knobs, page 5 Output.
-enum Param : ParamID {
-    kPreset, kPressureMode, kPressureCurve, kPressureStart, kSmoothing, kBank, kProgram, kProgramSend,
-    kFirstCc, kLastCc = kFirstCc + 23,
-    kOutput,
-    kNumParams
-};
-static_assert(kNumParams == Hub::kNumParams);
+static_assert(std::is_same_v<std::underlying_type_t<Param>, ParamID>);
 
-enum PressureMode { kPoly, kChannel, kCc };
-
-struct Spec { const char *title; int steps; int def; };  // steps: 0 for a continuous knob; def: a step number
-
-Spec specOf(ParamID id)
-{
-    switch (id) {
-    case kPreset: return {"Preset", 1, 0};          // placeholder list of two, replaced in Task 7
-    case kPressureMode: return {"Pressure mode", 2, kPoly};
-    case kPressureCurve: return {"Pressure curve", 6, 3};   // Linear
-    case kPressureStart: return {"Pressure start", 50, 5};  // percent
-    case kSmoothing: return {"Smoothing", 100, 25};         // Off, then ms
-    case kBank: return {"Bank", 15, 0};
-    case kProgram: return {"Program", 127, 0};
-    case kProgramSend: return {"Program send", 1, 0};
-    case kOutput: return {"Output", 0, 0};
-    default: return {"-", 127, 0};                  // CC knobs, unused until a preset names them
-    }
-}
-
-struct PresetEntry { const char *name; PressureMode mode; };
-constexpr std::array<PresetEntry, 2> kPlaceholderPresets{{{"Poly synth", kPoly}, {"Mono synth", kChannel}}};
+struct PresetEntry { const char *name; Mode mode; };
+constexpr std::array<PresetEntry, 2> kPlaceholderPresets{{{"Poly synth", Mode::Poly}, {"Mono synth", Mode::Channel}}};
 constexpr std::array<const char *, 3> kModeNames{{"Poly", "Channel", "CC"}};
 constexpr std::array<const char *, 7> kCurveNames{{"Soft 3", "Soft 2", "Soft 1", "Linear", "Hard 1", "Hard 2", "Hard 3"}};
 
-/// Limits a value to 0..1; NaN becomes 0.
-double clampUnit(double v) { return v >= 0.0 ? std::min(v, 1.0) : 0.0; }
 int to7bit(float v) { return static_cast<int>(std::lround(clampUnit(v) * 127.0)); }
-/// A normalized value as a step number, the way VST3 maps discrete parameters.
-int stepOf(double normalized, int steps) { return std::min(steps, static_cast<int>(clampUnit(normalized) * (steps + 1))); }
-double normalizedOf(int step, int steps) { return steps > 0 ? static_cast<double>(step) / steps : 0.0; }
 
 class Plugin : public SingleComponentEffect
 {
@@ -254,13 +223,16 @@ private:
 
     void readNotes(const ProcessData &data)
     {
-        const int32 n = data.inputEvents ? data.inputEvents->getEventCount() : 0;
-        if (n == 0 || instance_ < 0)
+        const int instance = instance_;
+        if (instance < 0)
             return;
+        const bool playing = data.processContext && (data.processContext->state & ProcessContext::kPlaying);
+        Hub::get().setPlaying(instance, playing);
+        const int32 n = data.inputEvents ? data.inputEvents->getEventCount() : 0;
         HostNote note{};
         note.ns = nowNs();  // one time for the whole block
-        note.instance = instance_;
-        note.playing = data.processContext && (data.processContext->state & ProcessContext::kPlaying);
+        note.instance = instance;
+        note.playing = playing;
         for (int32 i = 0; i < n; ++i) {
             Event e{};
             if (data.inputEvents->getEvent(i, e) != kResultOk)
@@ -274,8 +246,13 @@ private:
                 pitch = e.noteOff.pitch;
                 note.velocity = static_cast<uint8_t>(to7bit(e.noteOff.velocity));
                 note.on = false;
-            } else
+            } else {
+                if (Hub::kForwardHostPressure && e.type == Event::kPolyPressureEvent && e.polyPressure.pitch >= 0
+                    && e.polyPressure.pitch <= 127)
+                    Hub::get().pushPressure({note.ns, instance, static_cast<uint8_t>(e.polyPressure.pitch),
+                                             static_cast<uint8_t>(to7bit(e.polyPressure.pressure))});
                 continue;
+            }
             if (pitch < 0 || pitch > 127)
                 continue;
             note.pitch = static_cast<uint8_t>(pitch);
@@ -294,8 +271,8 @@ private:
     /// Sets the Pressure mode knob the way a user turning it would.
     void setModeFromPreset(int preset)
     {
-        const PressureMode mode = kPlaceholderPresets[std::min<int>(preset, kPlaceholderPresets.size() - 1)].mode;
-        const double value = normalizedOf(mode, specOf(kPressureMode).steps);
+        const Mode mode = kPlaceholderPresets[std::min<int>(preset, kPlaceholderPresets.size() - 1)].mode;
+        const double value = normalizedOf(static_cast<int>(mode), specOf(kPressureMode).steps);
         SingleComponentEffect::setParamNormalized(kPressureMode, value);
         if (componentHandler) {
             beginEdit(kPressureMode);

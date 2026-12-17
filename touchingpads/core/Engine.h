@@ -1,0 +1,60 @@
+// Everything between the pads and the MIDI messages: which pad plays which note, where the notes go, and what
+// pressure they get. Knows no clock, no ports and no plug-in.
+#pragma once
+
+#include "core/DestinationLearner.h"
+#include "core/Events.h"
+#include "core/PadMatcher.h"
+#include "core/PressureEngine.h"
+#include "core/PressureOut.h"
+#include "core/Settings.h"
+
+#include <cstdint>
+#include <map>
+#include <vector>
+
+namespace touchingpads {
+
+/// Hub thread only. Pads, host notes and out notes may come up to 20 ms late against each other, but each kind in
+/// order. What is for an instance that was not added is ignored.
+class Engine {
+public:
+    void add(int instance);
+    void set(int instance, const Settings &settings);
+    /// Whether the transport runs. Host notes say so too, but it can start without a note.
+    void setPlaying(int instance, bool playing);
+
+    void onPad(const PadEvent &event) { matcher_.onPad(event); }
+    void onHostNote(const HostNote &note);
+    void onOutNote(const OutNote &note);
+    void onHostPressure(int instance, int pitch, int value);  // 0-127; belongs to the notes of this pitch
+    /// Pad events were lost: see PadMatcher.
+    void releaseAll(int64_t ns) { matcher_.releaseAll(ns); }
+
+    // Both add messages to out. Whoever sends them must report what failed before calling either again.
+    void tick(int64_t now, std::vector<MidiMsg> &out);  // every 2 ms
+    /// Also sends what can go out at once of the zeros for the instance's notes; tick sends the rest.
+    void remove(int instance, std::vector<MidiMsg> &out);
+
+    /// The value counts as unsent. Nothing more is sent to this port until retryNs, or retryNow().
+    void sendFailed(const MidiMsg &message, int64_t retryNs) { out_.sendFailed(message, retryNs); }
+    void retryNow() { out_.retryNow(); }
+    /// Messages still wait, for a port that works.
+    bool pending() const { return out_.pending(); }
+
+    const DestinationLearner &destinations() const { return learner_; }
+    std::vector<PadMatcher::Decided> takeDecided(int64_t ns) { return matcher_.takeDecided(ns); }
+
+private:
+    static constexpr size_t kMaxStarted = 256;
+
+    PadMatcher matcher_;
+    DestinationLearner learner_;
+    std::map<int, PressureEngine> instances_;
+    std::vector<Started> started_;  // oldest first
+    PressureOut out_;
+    uint64_t lastNote_ = 0;
+    int64_t now_ = 0;
+};
+
+} // namespace touchingpads
