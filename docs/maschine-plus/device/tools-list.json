@@ -1,0 +1,3632 @@
+[
+ {
+  "description": "Adds MIDI controller events (pitch bend, CC, channel pressure, poly pressure) to a sound of the focused group in the focused pattern, as one undo step. Creates a pattern if the group has none and lengthens the pattern to fit the events. Returns the sound's events afterwards (indices shift: events are ordered by position).",
+  "inputSchema": {
+   "properties": {
+    "events": {
+     "description": "The events to add",
+     "items": {
+      "properties": {
+       "controller": {
+        "description": "CC number 0-127, for cc",
+        "type": "integer"
+       },
+       "pitch": {
+        "description": "MIDI note 0-127, for poly_pressure",
+        "type": "integer"
+       },
+       "position_ticks": {
+        "description": "Position in ticks from the start of the pattern",
+        "type": "integer"
+       },
+       "type": {
+        "description": "The MIDI event type",
+        "enum": [
+         "pitch_bend",
+         "cc",
+         "channel_pressure",
+         "poly_pressure"
+        ],
+        "type": "string"
+       },
+       "value": {
+        "description": "0-127; pitch_bend 0-16383 with 8192 the centre",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "position_ticks",
+       "type",
+       "value"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "events"
+   ],
+   "type": "object"
+  },
+  "name": "add_midi_events",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Adds modulation steps for a parameter to the focused pattern, as Maschine's modulation recording does: each step sets a value from -1 to 1, added to the parameter's normalised value, for one Pattern Editor step; Maschine adds a step back to 0 after each step that has no following step. Creates the parameter's modulator, and a pattern if the group has none. Focuses the sound or group, its chain and the slot. One undo step. Returns the parameter's modulation afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default) or of a group",
+     "enum": [
+      "sound",
+      "group"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "Parameter name, instead of parameter_index (case-insensitive; page_index narrows the search)",
+     "type": "string"
+    },
+    "page_index": {
+     "description": "Parameter page, 0-based (see get_parameters)",
+     "type": "integer"
+    },
+    "parameter_index": {
+     "description": "Parameter on the page, 0-7; needs page_index",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "steps": {
+     "description": "The steps to add",
+     "items": {
+      "properties": {
+       "position_ticks": {
+        "description": "Start of the step in ticks from the start of the pattern",
+        "type": "integer"
+       },
+       "value": {
+        "description": "Modulation, -1 to 1",
+        "type": "number"
+       }
+      },
+      "required": [
+       "position_ticks",
+       "value"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "steps"
+   ],
+   "type": "object"
+  },
+  "name": "add_modulation",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Adds notes to a sound of the focused group in the focused pattern, as one undo step. Creates a pattern if the group has none and lengthens the pattern to fit the notes. With replace, the sound's notes in the pattern are removed first (an empty notes list then clears them). Returns the sound's notes afterwards; get_notes has the tick resolution.",
+  "inputSchema": {
+   "properties": {
+    "notes": {
+     "description": "The notes to add",
+     "items": {
+      "properties": {
+       "length_ticks": {
+        "description": "Length in ticks; the Pattern Editor's step size if left out",
+        "type": "integer"
+       },
+       "pitch": {
+        "description": "MIDI note number, 0-127 (60 = C3)",
+        "type": "integer"
+       },
+       "position_ticks": {
+        "description": "Start of the note in ticks from the start of the pattern",
+        "type": "integer"
+       },
+       "velocity": {
+        "description": "1-127, 100 if left out",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "position_ticks",
+       "pitch"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "replace": {
+     "description": "Remove the sound's notes in the pattern first",
+     "type": "boolean"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "notes"
+   ],
+   "type": "object"
+  },
+  "name": "add_notes",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Adds a plug-in (see list_available_plugins) to the chain of a sound, a group or the master, at the end or at position. As in Maschine, an instrument added to a sound whose chain isn't empty replaces the module in the first slot. Focuses that chain. Returns the chain, the slot of the plug-in and the errors the plug-in reported while loading.",
+  "inputSchema": {
+   "properties": {
+    "format": {
+     "description": "The format, when the plug-in is installed in several",
+     "enum": [
+      "VST3",
+      "AU",
+      "VST"
+     ],
+     "type": "string"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "kind": {
+     "description": "Instrument or effect, when a name is both",
+     "enum": [
+      "instrument",
+      "effect"
+     ],
+     "type": "string"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "A plug-in name from list_available_plugins",
+     "type": "string"
+    },
+    "position": {
+     "description": "Slot index to insert at, 0-based; the end of the chain if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "vendor": {
+     "description": "The vendor, when several plug-ins share the name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "add_plugin",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Applies the slices of a Sampler zone's sample (the focused zone of the sound at group_index / sound_index by default; see get_sampler) like the Slice page's Apply: \"sound\" puts all slices into one sound (a zone per slice) and, depending on pattern_mode, creates a pattern playing them; \"slice\" puts the slice at slice_index into a sound; \"group\" puts one slice per sound into a group and, depending on pattern_mode, creates a pattern. target_group_index may be the group count to create a new group. Replaces what the target sounds held and focuses the target. pattern_mode and mono are kept as Maschine's settings. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group of the source sound, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "mono": {
+     "description": "Slice to mono",
+     "type": "boolean"
+    },
+    "pattern_mode": {
+     "description": "Pattern for the slices (target sound and group): none, a new one, or replace the focused one",
+     "enum": [
+      "none",
+      "create",
+      "replace"
+     ],
+     "type": "string"
+    },
+    "slice_index": {
+     "description": "The slice, 0-based (target slice)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Source sound in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "target": {
+     "description": "Where the slices go",
+     "enum": [
+      "sound",
+      "slice",
+      "group"
+     ],
+     "type": "string"
+    },
+    "target_group_index": {
+     "description": "Target group, 0-based",
+     "type": "integer"
+    },
+    "target_sound_index": {
+     "description": "Target sound, 0-based (target sound and slice)",
+     "type": "integer"
+    },
+    "zone_index": {
+     "description": "Source zone, 0-based; the focused zone if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "target",
+    "target_group_index"
+   ],
+   "type": "object"
+  },
+  "name": "apply_slicing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Removes the modulator of a parameter and its modulation in all patterns of the sound or group. One undo step. Shows the Modulators tab. Returns the parameter's modulation afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default) or of a group",
+     "enum": [
+      "sound",
+      "group"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "Parameter name, instead of parameter_index (case-insensitive; page_index narrows the search)",
+     "type": "string"
+    },
+    "page_index": {
+     "description": "Parameter page, 0-based (see get_parameters)",
+     "type": "integer"
+    },
+    "parameter_index": {
+     "description": "Parameter on the page, 0-7; needs page_index",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "clear_modulation",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Copies groups to Maschine's group clipboard, replacing its content. Paste them with paste_groups.",
+  "inputSchema": {
+   "properties": {
+    "group_indices": {
+     "description": "The groups, 0-based; the focused group if left out",
+     "items": {
+      "description": "Group index, 0-based",
+      "type": "integer"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "name": "copy_groups",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Creates an empty song clip in a group at a timeline position (snapped to the bar, one bar long or up to the next clip), focuses the group and the clip and turns the song layer on. One undo step. Returns the group's clips and the new clip_index.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "position_ticks": {
+     "description": "Timeline position in ticks",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "position_ticks"
+   ],
+   "type": "object"
+  },
+  "name": "create_clip",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Appends a new group to the project and focuses it. One undo step.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "create_group",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Creates an internal module (see list_internal_modules) in the chain of a sound, a group or the master, with the user's default preset of the module if there is one. With slot_index it replaces the module in that slot; otherwise it is inserted at position or appended, except that an instrument in a sound whose chain isn't empty replaces the module in the first slot, as in Maschine. Instruments only go into sounds. Focuses that chain. One undo step, two with a position that moves the new module. Returns the chain and the slot of the module.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "Module name, e.g. \"Sampler\", \"Audio\", \"Reverb\"",
+     "type": "string"
+    },
+    "position": {
+     "description": "Slot index to insert at, 0-based; the end of the chain if left out",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot whose module to replace, 0-based",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "create_module",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Creates an empty pattern in a group, puts it in the focused scene (Idea Space) or the focused section's scene, creating a scene if there is none, and focuses the group and the pattern. One undo step. Returns the group's patterns and the new pattern_index.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "pattern_id": {
+     "description": "Pattern id from an earlier result, instead of group_index and pattern_index; it stays with the pattern when indices change",
+     "type": "string"
+    },
+    "pattern_index": {
+     "description": "The empty cell to create the pattern in, 0-based; the next free cell after the focused pattern if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "create_pattern",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Appends an empty scene to the Idea Space and switches to the Idea Space. One undo step. The new scene gets the focus through the audio engine, just after the call returns. Returns the scenes and the new scene_index.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "create_scene",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Creates a timeline section, empty or playing a scene, by default after the last section. Focuses it and switches to the Timeline unless keep_focus. One undo step. Returns the sections and the new section_index.",
+  "inputSchema": {
+   "properties": {
+    "after_section_index": {
+     "description": "Insert the section right after this section, moving the following sections back by one slot",
+     "type": "integer"
+    },
+    "keep_focus": {
+     "description": "With scene_index or new_scene: don't focus the new section and stay in the current view",
+     "type": "boolean"
+    },
+    "new_scene": {
+     "description": "Create a new, empty scene for the section",
+     "type": "boolean"
+    },
+    "scene_id": {
+     "description": "Scene id from an earlier result, instead of scene_index; it stays with the scene when indices change",
+     "type": "string"
+    },
+    "scene_index": {
+     "description": "Idea Space scene the section plays; an empty section if left out",
+     "type": "integer"
+    },
+    "section_id": {
+     "description": "Section id from an earlier result, instead of section_index; it stays with the section when indices change",
+     "type": "string"
+    },
+    "section_index": {
+     "description": "Empty slot to create the section in",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "create_section",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Moves groups to Maschine's group clipboard, replacing its content, and removes them from the project (cutting every group leaves one empty group). One undo step. Paste them with paste_groups. Returns the groups afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_indices": {
+     "description": "The groups, 0-based; the focused group if left out",
+     "items": {
+      "description": "Group index, 0-based",
+      "type": "integer"
+     },
+     "type": "array"
+    }
+   },
+   "type": "object"
+  },
+  "name": "cut_groups",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Deletes events (notes and MIDI events) of a sound of the focused group in the focused pattern by index (get_events), as one undo step. Returns the sound's events afterwards (re-indexed).",
+  "inputSchema": {
+   "properties": {
+    "indices": {
+     "description": "Event indices from get_events",
+     "items": {
+      "description": "Event index",
+      "type": "integer"
+     },
+     "type": "array"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "indices"
+   ],
+   "type": "object"
+  },
+  "name": "delete_events",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Deletes a group; the groups after it move up one index. The only group of a project is reset (emptied) instead. One undo step. Returns the groups afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change (give group_index or group_id)",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based (give group_index or group_id)",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "delete_group",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Deletes the parameter snapshot under index, as one undo step. Returns the perform settings.",
+  "inputSchema": {
+   "properties": {
+    "index": {
+     "description": "Snapshot index (get_perform_settings)",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "type": "object"
+  },
+  "name": "delete_parameter_snapshot",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses, duplicates, doubles or deletes a song clip (the focused clip of the focused group by default). duplicate and double focus the group and the clip first and turn the song layer on. One undo step (focus none). Returns the group's clips and the clip_index the action resulted in.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "description": "focus: focus the group and the clip and turn the song layer on; duplicate: put a copy right after the clip, over what is there; double: double the clip's length and repeat its events in the new half; delete: remove the clip",
+     "enum": [
+      "focus",
+      "duplicate",
+      "double",
+      "delete"
+     ],
+     "type": "string"
+    },
+    "clip_index": {
+     "description": "Song clip index in the group, 0-based in timeline order; the group's focused clip if left out",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  },
+  "name": "edit_clip",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses, duplicates, deletes, clears or moves a pattern (the focused pattern of the focused group by default). One undo step. Returns the group's patterns and the pattern_index the action resulted in.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "description": "focus: focus the group and the pattern and put the pattern in the focused scene (Idea Space) or the focused section's scene, creating a scene if there is none; duplicate: insert a copy in the next cell; delete: remove the pattern from the group and all scenes; clear: remove all its events; move: move it to to_pattern_index, replacing the pattern there",
+     "enum": [
+      "focus",
+      "duplicate",
+      "delete",
+      "clear",
+      "move"
+     ],
+     "type": "string"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "pattern_id": {
+     "description": "Pattern id from an earlier result, instead of group_index and pattern_index; it stays with the pattern when indices change",
+     "type": "string"
+    },
+    "pattern_index": {
+     "description": "Pattern index (cell) in the group, 0-based, 16 per bank; the group's focused pattern if left out",
+     "type": "integer"
+    },
+    "to_pattern_index": {
+     "description": "The cell to move the pattern to (action move)",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  },
+  "name": "edit_pattern",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses, duplicates, deletes, clears or makes unique an Idea Space scene (the focused one by default). One undo step (focus none). Returns the scenes and the scene_index the action resulted in.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "description": "focus: switch to the Idea Space and play/show the scene (applied by the audio engine just after the call returns, at the perform grid while playing); duplicate: insert a copy after the scene and focus it; delete: remove the scene and the timeline sections that use it; clear: remove all patterns from the scene (the patterns stay in their groups); make_unique: replace the scene's patterns that other scenes use by copies",
+     "enum": [
+      "focus",
+      "duplicate",
+      "delete",
+      "clear",
+      "make_unique"
+     ],
+     "type": "string"
+    },
+    "scene_id": {
+     "description": "Scene id from an earlier result, instead of scene_index; it stays with the scene when indices change",
+     "type": "string"
+    },
+    "scene_index": {
+     "description": "Scene index in the Idea Space, 0-based; the focused scene if left out",
+     "type": "integer"
+    },
+    "with_patterns": {
+     "description": "duplicate: also copy the patterns instead of sharing them with the new scene; the \"duplicate scenes with patterns\" setting (set_arranger) if left out",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  },
+  "name": "edit_scene",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses, duplicates, removes, moves or makes unique a timeline section (the focused one by default). One undo step. Returns the sections and the section_index the action resulted in.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "description": "focus: focus the section, switching to the Timeline and the pattern layer; duplicate: insert a copy after it (sharing the scene or copying it, see link_scenes_on_duplicate in set_arranger); remove: delete the section (its scene stays in the Idea Space); move: move it to slot to_section_index, shifting the sections in between; make_unique: give the section its own copy of the scene and of the patterns other scenes use",
+     "enum": [
+      "focus",
+      "duplicate",
+      "remove",
+      "move",
+      "make_unique"
+     ],
+     "type": "string"
+    },
+    "section_id": {
+     "description": "Section id from an earlier result, instead of section_index; it stays with the section when indices change",
+     "type": "string"
+    },
+    "section_index": {
+     "description": "Section index (its slot in the Scene Manager, 0-based, 16 per bank; empty slots take no time on the timeline); the focused section if left out",
+     "type": "integer"
+    },
+    "to_section_index": {
+     "description": "The slot the section ends up in (action move)",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "type": "object"
+  },
+  "name": "edit_section",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Renders the focused pattern of a group, or of one of its sounds, to audio files in a folder, with the format of the audio export settings. Focuses the group (and the sound). Returns the files written.",
+  "inputSchema": {
+   "properties": {
+    "directory": {
+     "description": "Absolute path of the target folder",
+     "type": "string"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "Export the group or one of its sounds; sound if sound_index is given, else group",
+     "enum": [
+      "group",
+      "sound"
+     ],
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "directory"
+   ],
+   "type": "object"
+  },
+  "name": "export_audio",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "MASCHINE+, Custom Resources on (Settings > ADVANCED): that feature's EXPORT. Writes the built-in scripts and skin files to Native Instruments/Maschine Resources/Built-in/<version> on the SD card, replacing an earlier export, as the starting point of an overlay in .../Custom/<version> (see reload_hardware_scripts). The export runs in the background; the tool waits up to wait_seconds for it. Returns the folder, the version, whether it still runs, whether it succeeded, the files written and the error. Fails on a locked device, while Custom Resources is off, without an SD card, or while an export runs.",
+  "inputSchema": {
+   "properties": {
+    "wait_seconds": {
+     "description": "How long to wait for the export to finish, 0 to 300; 60 if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "export_hardware_resources",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Writes the focused pattern of a group, or the notes of one of its sounds in it, to a MIDI file. Focuses the group (and the sound).",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "Export the group or one of its sounds; sound if sound_index is given, else group",
+     "enum": [
+      "group",
+      "sound"
+     ],
+     "type": "string"
+    },
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path of the MIDI file (.mid)",
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "export_midi",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses a group, which the sound tools then operate on.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change (give group_index or group_id)",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based (give group_index or group_id)",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "focus_group",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Focuses a sound, and its group if that is not the focused one.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change (give sound_index or sound_id)",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based (give sound_index or sound_id)",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "focus_sound",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The product name and version, and how it runs (standalone, headless, beta).",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_app_info",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The arranger state: whether the Idea Space or the Timeline is in view, whether the Idea Space plays, the song layer (song clips instead of patterns on the timeline), the arrange grid (snap on/off, mode, step in ticks) and the scene duplication settings.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_arranger",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The library browser: tab (factory/user), file type and the visible file types, search text, selected product, bank and sub-bank with the banks to choose from, the attributes (type, subtype, mode) per column with the selected ones, the result count and a page of results (name, file, uuid, vendor, product, bank), and the prehear state. busy is true while a search runs; the results are complete once it is false.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "description": "Number of results to list, 1 to 100; 20 if left out",
+     "type": "integer"
+    },
+    "offset": {
+     "description": "First result to list, 0-based; 0 if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_browser",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The preview files of a result of the library browser: preview (the file prehear plays, from the product or else from the Native Browser Preview Library), product, library and generated (the uncompressed preview Maschine's preview generation writes). Each is {path, exists}; preview is null when neither file exists, library when the Preview Library isn't installed or the product has no ID. Fails while a search runs.",
+  "inputSchema": {
+   "properties": {
+    "index": {
+     "description": "Result index, 0-based",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "type": "object"
+  },
+  "name": "get_browser_item_previews",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The plug-in chain of a sound, a group or the master: the plug-in or internal module (Sampler, Reverb, ...) in each slot, in processing order. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_chain",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The library locations: the factory content paths (installed products) and the user content paths, each with alias and path, and whether a library scan runs.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_content_paths",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "All events of a sound of the focused group in the focused pattern (the focused clip in the Timeline with the song layer on; pattern_index or clip_index says which), in time order: index (what set_events and delete_events take), type (note, pitch_bend, cc, channel_pressure, poly_pressure), position_ticks and the type's data. Notes: pitch, velocity, length_ticks, probability (0-100) and muted (probability 0, or skipped by the last probability roll). MIDI events: value (0-127, pitch bend 0-16383 with 8192 the centre), controller for cc, pitch for poly_pressure and the raw key. Also the sound's probability_lock.",
+  "inputSchema": {
+   "properties": {
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_events",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "A group's mixer and routing settings: mute and solo; output (destination, level, pan, cue); the AUX 1 and AUX 2 sends (destination, level, pre/post order). Levels are fader positions 0..1 with the dB value in *_display. meter_level is the current output peak meter (louder channel, linear), as playback produces it. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "include_options": {
+     "description": "Also list the valid values of each destination and source, with their long names",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_group_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "A screenshot of the displays of the focused Maschine controller (on MASCHINE+ its own displays), as a PNG image, all displays side by side. Returns their size in pixels; path also writes the PNG to that file, an existing file only if overwrite is passed. Fails when no controller with displays is connected.",
+  "inputSchema": {
+   "properties": {
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Also write the PNG to this file",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_hardware_screenshot",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Whether the open project refers to files that are missing (samples, plug-in presets), and the groups that do, as the exclamation mark on a group shows.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_location_issues",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The master output: destination (Ext. 1, ...), level (fader position 0..1, dB in level_display) and pan. meter_level is the current output peak meter (louder channel, linear), as playback produces it.",
+  "inputSchema": {
+   "properties": {
+    "include_options": {
+     "description": "Also list the valid values of each destination and source, with their long names",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_master_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The modulation of a parameter (see get_parameters) in the focused pattern of the sound's or group's group: its steps (position in ticks, value -1 to 1 added to the parameter's normalised value; end_value for a ramp) and whether the parameter has a modulator. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "Parameter name, instead of parameter_index (case-insensitive; page_index narrows the search)",
+     "type": "string"
+    },
+    "page_index": {
+     "description": "Parameter page, 0-based (see get_parameters)",
+     "type": "integer"
+    },
+    "parameter_index": {
+     "description": "Parameter on the page, 0-7; needs page_index",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_modulation",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Note input and editing settings: the Pattern Editor's step grid (step_grid, step_grid_enabled, step_ticks: the resulting step in ticks), the group's keyboard_mode (pads play the focused sound chromatically) and root_note (MIDI note of the lowest pad in keyboard mode), the sound's base_key (MIDI note its pad plays) and probability_lock (holds each note's last probability roll instead of rolling on every pass).",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_note_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The notes of a sound of the focused group in the focused pattern: position, pitch (MIDI note), velocity and length, positions and lengths in ticks (ticks_per_beat per quarter note). In the Timeline with the song layer on, the focused pattern is the focused clip; pattern_index or clip_index in the result says which.",
+  "inputSchema": {
+   "properties": {
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_notes",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The dialog open on the hardware (on MASCHINE+ its displays), if any: its kind (message, save, text_input, file_browser, progress, usb_storage_mode, data_tracking, new_drive, power, ...), title, message and buttons. While a dialog is open Maschine waits for it and other tools that would open one fail; answer it with press_dialog_button. get_hardware_screenshot shows what it looks like.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_open_dialog",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The parameter pages of the plug-in or internal module in a slot of the chain of a sound, a group or the master, as on the controller: per page its name and parameters (index 0-7, name, type, value normalised 0-1, display text; choices of an enum, display range and default of an internal parameter). Also the plug-in id and whether its window is open. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "page_index": {
+     "description": "Only this page, 0-based",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_parameters",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The project's parameter snapshots and perform settings: snapshots (index = bank * 16 + pad), the focused (last recalled) snapshot, snapshot banks, snapshot_lock, morphing on/off, morph_time, morph_mode and morph_grid, the perform grid (when a triggered scene or section starts; scene means at the end of the playing scene, or section on the timeline) and retrigger.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_perform_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Audio performance: the audio engine's CPU load in percent (what the CPU meter shows), the number of audio overloads (buffers not filled in time) since the last audio graph change, the number of audio processing threads, and whether the performance data recorder runs. The recorder samples CPU utilization and memory, and the audio load only in beta builds (records_audio_load).",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_performance",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The installations, updates and uninstallations since the MCP server started, those the Library page of the hardware started included, oldest first: upid, title, operation (install, update, uninstall), phase (requested, enqueued, downloading with progress 0 to 1, downloaded, installing, activating, waiting, uninstalling, done, failed with error), finished; and whether an installation or uninstallation runs. available is false outside Maschine+.",
+  "inputSchema": {
+   "properties": {
+    "active_only": {
+     "description": "Only the unfinished tasks; false if left out",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_product_tasks",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The open project: name, file, whether it has unsaved changes, group count and tempo.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_project",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The samples of a sound. sampler (null without one): the focused zone's sample path, the Sampler's global parameters (value in the parameter's unit or enum index, and display text), and every zone with sample path, root key, key and velocity range, play and loop range in frames, gain, pan, tune, attack, decay and waveform view; the slices of the focused zone's sample. audio_module (null without one): sample path, sample length in beats, tempo and engine mode. slicing_settings: how apply_slicing creates patterns. Change the Sampler's parameters with set_parameter. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_sampler",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The pads' scale and chord engine (project-wide): enabled, scale bank and scale (chromatic tells whether the scale is Chromatic), root_note, key_mode, chord_mode, chord_list (which chord type list applies: chromatic, non_chromatic, chord_set, user_chord) and chord_type, by name; options lists the names set_scale_engine accepts now (the scale names depend on the bank, the chord types on the chord mode and scale).",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_scale_engine",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "A sound's mixer and routing settings: mute and solo; audio output (destination, level, pan, audio mute, cue); the AUX 1 and AUX 2 sends (destination, level, pre/post order); audio input (source, gain); MIDI input (source, channel, thru); MIDI output (destination, channel, transpose). Levels are fader positions 0..1 with the dB value in *_display. meter_level is the current output peak meter (louder channel, linear), as playback produces it. Doesn't change the focus.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "include_options": {
+     "description": "Also list the valid values of each destination and source, with their long names",
+     "type": "boolean"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_sound_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Audio settings (driver, device, sample rate and the supported ones, buffer size and whether it can be set, overload count), MIDI inputs and outputs, Ableton Link, airplane mode, output mirroring of the connected controller (null without one) and the tempo range. Audio device details are only available in the standalone application.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_system_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Transport state: playing, recording, tempo, playhead position in ticks, and the loop.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "get_transport",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Loads a group file (.mxgrp) into the group at group_index, replacing it, or appends it. Its patterns are loaded as the Maschine preference to load groups with patterns says. One undo step. Returns the group, whether the sounds' routing was loaded, and the errors of plug-ins that loaded; a missing plug-in or sample is reported as an error.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index to load into, 0-based, up to the group count (appends); the focused group if left out",
+     "type": "integer"
+    },
+    "path": {
+     "description": "Absolute path of the group file (.mxgrp)",
+     "type": "string"
+    },
+    "with_routing": {
+     "description": "Load the sounds' audio and MIDI routing from the file, or keep the routing of the group it replaces. Changes Maschine's \"import group with routing\" setting, which later imports use too; the current setting if left out.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "import_group",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Maschine+ only. Starts installing a product the account owns (download, installation, activation through NTK, as the Library page of the hardware does), or updating it if it is installed and NI has an update, and returns at once with the task (see get_product_tasks). Once activated, the product is registered and the browser lists it without a restart; a plug-in update needs a restart (restart_required). started is false if the product already installs.",
+  "inputSchema": {
+   "properties": {
+    "title": {
+     "description": "Title of the product to install: the whole title (case ignored) or a part that only one title contains; give upid or title",
+     "type": "string"
+    },
+    "upid": {
+     "description": "UPID of the product to install, as list_products gives it",
+     "type": "string"
+    },
+    "wait_seconds": {
+     "description": "How long to wait for the product lists from NI, 0 to 60 seconds; 10 if left out. Maschine does not react while it waits",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "install_product",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The plug-ins installed on this machine, by kind: name, vendor and format (VST3, AU, VST). The same plug-in can be listed once per format.",
+  "inputSchema": {
+   "properties": {
+    "kind": {
+     "description": "Instruments or effects",
+     "enum": [
+      "instrument",
+      "effect"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind"
+   ],
+   "type": "object"
+  },
+  "name": "list_available_plugins",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The products the browser offers for the current tab and file type, with vendor and the group they are listed under.",
+  "inputSchema": {
+   "properties": {
+    "filter": {
+     "description": "Only products whose name or vendor contains this text, ignoring case",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "list_browser_products",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The song clips of a group in timeline order: index, position and length in ticks (ticks_per_beat per quarter note), event count and focus. Song clips play while the song layer is on (set_arranger).",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "list_clips",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "MASCHINE+, Custom VSTs on (Settings > ADVANCED): the plug-ins the last scan found in Native Instruments/VST on the SD card, as that feature's LIST shows them. plugins: kind (instrument or effect), vendor, name, version and format (VST2, VST3), by vendor and name; failed: the files the scan could not read, with the scanner's error. A plug-in copied after the last scan is listed after rescan_custom_vsts. Fails on a locked device or while Custom VSTs is off.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_custom_vsts",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The groups of the project with index, name, color, mute state, focus and sound count.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_groups",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The names of Maschine's internal modules for create_module: instruments (Sampler, Audio, drum synths, Bass Synth, Poly Synth) and effects (Reverb, Compressor, ...).",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_internal_modules",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The patterns of a group: index (cell, 16 per bank), name, color, start and length in ticks (ticks_per_beat per quarter note), event count, whether the pattern is used by more than one scene (shared) and which pattern is focused.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "list_patterns",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The Native Instruments products: those installed (title, upid, installed_version, content_path) and, on Maschine+, those the logged-in account can install or update, from NI through NTK (available_version, size in bytes, category, deployable, updatable, uninstallable, and the running task if one installs or uninstalls it). store tells whether the lists from NI are there: state is ready, fetching (call again), not_logged_in, no_internet or error with a message, or unavailable outside Maschine+, where only the installed products are listed. Fetches the lists anew on each call and waits up to wait_seconds for them.",
+  "inputSchema": {
+   "properties": {
+    "installed_only": {
+     "description": "Only the installed products; false if left out",
+     "type": "boolean"
+    },
+    "title": {
+     "description": "Only the products whose title contains this text (case ignored)",
+     "type": "string"
+    },
+    "wait_seconds": {
+     "description": "How long to wait for the product lists from NI, 0 to 60 seconds; 10 if left out. Maschine does not react while it waits",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "list_products",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The scenes of the Idea Space: index, name, color, focus, the timeline sections that use the scene (shared: more than one) and the pattern of each group in it. Also whether the Idea Space or the Timeline is in view.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_scenes",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The sections of the timeline in order: index (Scene Manager slot), position and length in ticks (ticks_per_beat per quarter note), whether the length follows the scene (auto_length), the Idea Space scene it plays (null: empty section) with that scene's name, color, whether other sections share it and the pattern of each group in it.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_sections",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "The sounds of a group (the focused group by default) with index, name, color, mute state, focus and the modules (plug-ins and internal modules) in their chains.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "list_sounds",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Loads a result of the library browser (the selected one if index is left out) as Maschine does: a group replaces the focused group, a sound or sample goes into the focused sound, an instrument or effect preset into the focused chain. group_index and sound_index are focused first. A project replaces the open project; it fails while the open project has unsaved changes, unless discard_changes is passed. Returns the focused group and sound afterwards and the errors plug-ins reported. Fails while a search runs.",
+  "inputSchema": {
+   "properties": {
+    "discard_changes": {
+     "description": "Discard the unsaved changes of the open project; without it the call fails while there are some",
+     "type": "boolean"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group to load into, 0-based; focused first. The focused group if left out",
+     "type": "integer"
+    },
+    "index": {
+     "description": "Result index, 0-based; the selected result if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound to load into, 0-based; focused first. The group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "load_browser_item",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Loads a group, sound, sample, MIDI file or plug-in preset from a file path, as dropping it on Maschine does: a group replaces the focused group, a sound or sample goes into the focused sound, MIDI into the focused sound's pattern, a preset into the focused chain. group_index and sound_index are focused first. Use load_project for projects. Returns the focused group and sound afterwards and the errors plug-ins reported.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group to load into, 0-based; focused first. The focused group if left out",
+     "type": "integer"
+    },
+    "path": {
+     "description": "Absolute path of the file",
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound to load into, 0-based; focused first. The group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "load_file",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Loads a file into a sound as dropping it on the sound does: a sample (into a Sampler), a sound, instrument or effect preset, or a MIDI file (its notes into the focused pattern). Focuses the group and the sound. One undo step. Returns the sound, its samples and the errors of plug-ins that loaded.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "path": {
+     "description": "Absolute path of the file",
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "load_into_sound",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Loads a project (.mxprj) from a file path. Fails while the open project has unsaved changes, unless discard_changes is passed. A missing plug-in or sample is reported as an error. Errors of plug-ins that loaded are listed in plugin_errors.",
+  "inputSchema": {
+   "properties": {
+    "discard_changes": {
+     "description": "Discard the unsaved changes of the open project; without it the call fails while there are some",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path of the project file",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "load_project",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Moves the plug-in or module in a slot of the chain of a sound, a group or the master to another position. Focuses that chain. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "from_index": {
+     "description": "The slot to move, 0-based",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "to_index": {
+     "description": "Its new position, 0-based",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "from_index",
+    "to_index"
+   ],
+   "type": "object"
+  },
+  "name": "move_plugin",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Replaces the open project with a new, empty one. Fails while the open project has unsaved changes, unless discard_changes is passed.",
+  "inputSchema": {
+   "properties": {
+    "discard_changes": {
+     "description": "Discard the unsaved changes of the open project; without it the call fails while there are some",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "new_project",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Pastes the groups of Maschine's group clipboard (see copy_groups, cut_groups) onto the group at group_index and the ones after it, replacing them; groups past the end are appended. Focuses and selects the pasted groups. One undo step. Returns the groups afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index to paste onto, 0-based, up to the group count (appends); the focused group if left out",
+     "type": "integer"
+    },
+    "with_patterns": {
+     "description": "Paste the groups' patterns and song clips too (default true)",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "paste_groups",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Answers the dialog open on the hardware with one of the buttons get_open_dialog lists, by label (case-insensitive) or result, as pressing it on the device would; Cancel closes a text input or file browser dialog without a result. Pass the id from get_open_dialog to make sure the same dialog is still open. The button takes effect right after this tool returns, without the checks the page's script would make first (such as asking to save before Restart or Shut Down); call get_open_dialog to see what follows.",
+  "inputSchema": {
+   "properties": {
+    "id": {
+     "description": "The dialog's id from get_open_dialog",
+     "type": "integer"
+    },
+    "label": {
+     "description": "The button's label, e.g. \"Cancel\"",
+     "type": "string"
+    },
+    "result": {
+     "description": "The button's result from get_open_dialog",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "press_dialog_button",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Recalls (triggers) the parameter snapshot under index, as its pad does. The audio engine applies it, morphing to it if morphing is on, so the parameters change after the call returns (not while the audio engine is stopped). Returns the perform settings.",
+  "inputSchema": {
+   "properties": {
+    "index": {
+     "description": "Snapshot index (get_perform_settings)",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "type": "object"
+  },
+  "name": "recall_parameter_snapshot",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Reloads the Lua scripts of the hardware controllers (resources/Scripts), as after editing them. The controllers' pages start over. On an unlocked MASCHINE+ with Custom Resources on (Settings > ADVANCED) it is that feature's RELOAD: the scripts and skin files in Native Instruments/Maschine Resources/Custom/<version> on the SD card replace the built-in ones of the same name (laid out as EXPORT writes them to .../Built-in/<version>). Returns the version that names the folders and where the resources come from; read that line again a moment later, the reload runs after the call returns. Fails while a dialog is open on the hardware: answer it first (get_open_dialog, press_dialog_button).",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "reload_hardware_scripts",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Removes the plug-in or module in a slot of the chain of a sound, a group or the master. Focuses that chain. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "The slot to remove, 0-based (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "remove_plugin",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "MASCHINE+, Custom VSTs on (Settings > ADVANCED): that feature's RESCAN. Scans the plug-ins in Native Instruments/VST on the SD card (new and changed ones; each is loaded once, which can take a while) and reloads the plug-in list, so they can be added with add_plugin and their presets loaded without a restart. A plug-in instance in the open project keeps running the old binary until the project loads again. Returns what list_custom_vsts returns. Fails on a locked device, while Custom VSTs is off or while a dialog is open on the hardware.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "rescan_custom_vsts",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Rescans the library in the background: all factory and user content paths, the one content path given (see get_content_paths), or with products the factory content paths that changed, which picks up the products registered since the last scan (an installation through Native Access or NTK). The browser shows the changes once scanning (get_content_paths) is false. Fails while a scan runs.",
+  "inputSchema": {
+   "properties": {
+    "path": {
+     "description": "A content path to rescan; all content paths if left out",
+     "type": "string"
+    },
+    "products": {
+     "description": "Scan for newly registered or removed products instead; not with path; false if left out",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "rescan_library",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Restarts playback from the beginning of the loop.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "restart_transport",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Saves a group to a group file (.mxgrp) and adds it to the library. An existing file is overwritten only if overwrite is passed. Not an undo step.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path to save to, ending in .mxgrp",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "save_group",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Saves the open project to a file path, including the extension (.mxprj). Another existing file is overwritten only if overwrite is passed.",
+  "inputSchema": {
+   "properties": {
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path to save to",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "save_project",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Saves the open project to a file path (.mxprj) and copies the samples it uses into a folder next to it, so the project is self-contained. delete_unused also deletes the files in that folder the project doesn't use. Another existing project file is overwritten only if overwrite is passed.",
+  "inputSchema": {
+   "properties": {
+    "delete_unused": {
+     "description": "Delete unused files in the samples folder; false if left out",
+     "type": "boolean"
+    },
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path of the project file, including .mxprj",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "save_project_with_samples",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Saves a sound to a sound file (.mxsnd) and adds it to the library. An existing file is overwritten only if overwrite is passed. Not an undo step.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    },
+    "path": {
+     "description": "Absolute path to save to, ending in .mxsnd",
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "save_sound",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Selects a result of the library browser, as a click in the result list does: plays its preview when prehear is enabled and the file type has previews. Fails while a search runs.",
+  "inputSchema": {
+   "properties": {
+    "index": {
+     "description": "Result index, 0-based",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "type": "object"
+  },
+  "name": "select_browser_item",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Switches between Idea Space and Timeline, turns the song layer (song clips) on or off, sets the arrange grid and the scene duplication settings (preferences). The view switch goes through the audio engine and shows just after the call returns (view_pending); the other changes are immediate. The two duplication settings are each their own undo step; the view, the song layer and the arrange grid are view settings, not undo steps. Returns the arranger state.",
+  "inputSchema": {
+   "properties": {
+    "arrange_grid": {
+     "description": "Step of the arrange grid",
+     "enum": [
+      "bar",
+      "half",
+      "quarter",
+      "eighth",
+      "sixteenth"
+     ],
+     "type": "string"
+    },
+    "arrange_grid_snap": {
+     "description": "Snap timeline edits to the arrange grid",
+     "type": "boolean"
+    },
+    "duplicate_scenes_with_patterns": {
+     "description": "Duplicating a scene (or an unlinked section) also copies its patterns",
+     "type": "boolean"
+    },
+    "link_scenes_on_duplicate": {
+     "description": "Duplicating a section references the same scene instead of a copy",
+     "type": "boolean"
+    },
+    "song_layer": {
+     "description": "Song clips (true) or patterns of the sections (false) on the timeline; it applies in the Timeline view (in the Idea Space get_arranger reports false)",
+     "type": "boolean"
+    },
+    "view": {
+     "description": "The view to switch to; idea_space needs a scene",
+     "enum": [
+      "idea_space",
+      "timeline"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_arranger",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets the sample length (in beats) and/or the engine mode of the Audio module of a sound. One undo step per property. Doesn't change the focus. Returns the sound's samples.",
+  "inputSchema": {
+   "properties": {
+    "engine_mode": {
+     "description": "How the sample follows the tempo and pitch",
+     "enum": [
+      "re-pitch",
+      "stretch",
+      "formant"
+     ],
+     "type": "string"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "sample_length_beats": {
+     "description": "Length of the sample in beats (quarter notes), more than 0",
+     "type": "number"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_audio_module",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes what the library browser shows, in this order: tab, file_type, search_text, product, bank, subbank. Names are matched ignoring case. A product or bank name is checked against the state the earlier changes leave, so a call can set file_type and product together. attributes go in a call of their own, one column per call: their names come from the last search. Starts a search and returns the browser state; busy is true until the results are complete. Fails while a search runs.",
+  "inputSchema": {
+   "properties": {
+    "attributes": {
+     "description": "Replaces the selection of each column given: {\"type\": [...], \"subtype\": [...], \"mode\": [...]}, names from get_browser's attributes; an empty list clears the column",
+     "properties": {
+      "mode": {
+       "description": "Selected modes",
+       "items": {
+        "description": "Attribute name",
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "subtype": {
+       "description": "Selected subtypes",
+       "items": {
+        "description": "Attribute name",
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "type": {
+       "description": "Selected types",
+       "items": {
+        "description": "Attribute name",
+        "type": "string"
+       },
+       "type": "array"
+      }
+     },
+     "type": "object"
+    },
+    "bank": {
+     "description": "A bank of the selected product (get_browser's banks); an empty string selects all",
+     "type": "string"
+    },
+    "file_type": {
+     "description": "A file type from get_browser's file_types, e.g. Project, Group, Sound, Instrument, Effect, One-shot, Loop",
+     "type": "string"
+    },
+    "product": {
+     "description": "A product (see list_browser_products); an empty string selects all",
+     "type": "string"
+    },
+    "search_text": {
+     "description": "Text search; an empty string clears it",
+     "type": "string"
+    },
+    "subbank": {
+     "description": "A sub-bank of the selected bank (get_browser's subbanks); an empty string selects all",
+     "type": "string"
+    },
+    "tab": {
+     "description": "Factory library or user content",
+     "enum": [
+      "factory",
+      "user"
+     ],
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_browser",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Moves or resizes a song clip (the focused clip of the focused group by default): position moves the whole clip, start moves its left edge, length its right edge. Clips it overlaps afterwards are truncated or removed. Each change is one undo step, applied in the order position, start, length. Returns the clip.",
+  "inputSchema": {
+   "properties": {
+    "clip_index": {
+     "description": "Song clip index in the group, 0-based in timeline order; the group's focused clip if left out",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "length_ticks": {
+     "description": "New length in ticks; the start stays",
+     "type": "integer"
+    },
+    "position_ticks": {
+     "description": "New timeline position of the clip in ticks",
+     "type": "integer"
+    },
+    "snap": {
+     "description": "Snap to the arrange grid instead of using the exact ticks",
+     "type": "boolean"
+    },
+    "start_ticks": {
+     "description": "New timeline position of the clip's start in ticks; the end stays",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_clip",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "MASCHINE+, unlocked: switches Custom Resources (Settings > ADVANCED) on or off, as its switch on that page does, and keeps the setting across restarts. On: the scripts and skin files in Native Instruments/Maschine Resources/Custom/<version> on the SD card load at the next reload_hardware_scripts or start, and export_hardware_resources works. Off: Maschine goes back to the built-in scripts and skin at once. Returns whether it is on, the version that names the folders, and where the resources come from now. Fails on a locked device or while a dialog is open on the hardware.",
+  "inputSchema": {
+   "properties": {
+    "enabled": {
+     "description": "true to switch Custom Resources on",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "name": "set_custom_resources",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "MASCHINE+, unlocked: switches Custom VSTs (Settings > ADVANCED) on or off, as its switch on that page does, and keeps the setting across restarts. On: the plug-ins of the last scan of Native Instruments/VST on the SD card are in the plug-in list at once (rescan_custom_vsts scans for new ones). Off: they leave the list at once; an instance in the open project keeps running until the project loads again. Returns whether the feature is active and, while it is, what list_custom_vsts returns. Fails on a locked device.",
+  "inputSchema": {
+   "properties": {
+    "enabled": {
+     "description": "true to switch Custom VSTs on",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "enabled"
+   ],
+   "type": "object"
+  },
+  "name": "set_custom_vsts",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Engages or disengages event recording (the Rec button). Engaging creates a pattern to record into if needed; notes are recorded while the transport plays. Returns the recording state: engaged, recording (engaged and playing), playing, count_in, replace.",
+  "inputSchema": {
+   "properties": {
+    "count_in": {
+     "description": "When engaging: count in before recording; false if left out",
+     "type": "boolean"
+    },
+    "engaged": {
+     "description": "Engage (true) or disengage (false) recording",
+     "type": "boolean"
+    },
+    "replace": {
+     "description": "When engaging: replace the recorded sounds' events instead of overdubbing; false if left out",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "engaged"
+   ],
+   "type": "object"
+  },
+  "name": "set_event_recording",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes the probability or mute of note events of a sound of the focused group in the focused pattern, by index (get_events), as one undo step. Only note events have a probability. Returns the sound's events afterwards.",
+  "inputSchema": {
+   "properties": {
+    "events": {
+     "description": "The changes",
+     "items": {
+      "properties": {
+       "index": {
+        "description": "Event index from get_events",
+        "type": "integer"
+       },
+       "muted": {
+        "description": "true sets the probability to 0, false to 100 (as unmuting in the Pattern Editor does)",
+        "type": "boolean"
+       },
+       "probability": {
+        "description": "0-100: 100 always plays, 0 mutes, values in between are rolled on every pass",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "index"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the focused group, 0-based; the focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "events"
+   ],
+   "type": "object"
+  },
+  "name": "set_events",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets a group's color (palette index). One undo step. list_groups shows the colors.",
+  "inputSchema": {
+   "properties": {
+    "color": {
+     "description": "Color index of the palette, 0-15",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "color"
+   ],
+   "type": "object"
+  },
+  "name": "set_group_color",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Renames a group. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change (give group_index or group_id)",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based (give group_index or group_id)",
+     "type": "integer"
+    },
+    "name": {
+     "description": "The new name",
+     "type": "string"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object"
+  },
+  "name": "set_group_name",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes a group's mixer and routing settings; only the given properties change (see get_group_routing for the values). All values are checked against the current options before anything changes. Each changed property is its own undo step. Doesn't change the focus. Returns the group's settings afterwards.",
+  "inputSchema": {
+   "properties": {
+    "aux1": {
+     "description": "The AUX 1 send; only the settings given change",
+     "properties": {
+      "destination": {
+       "description": "Send destination, one of the values listed with include_options",
+       "type": "string"
+      },
+      "level": {
+       "description": "Send level, 0..1 (fader position)",
+       "type": "number"
+      },
+      "order": {
+       "description": "Send taken after (post) or before (pre) the level fader",
+       "enum": [
+        "post",
+        "pre"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "aux2": {
+     "description": "The AUX 2 send; only the settings given change",
+     "properties": {
+      "destination": {
+       "description": "Send destination, one of the values listed with include_options",
+       "type": "string"
+      },
+      "level": {
+       "description": "Send level, 0..1 (fader position)",
+       "type": "number"
+      },
+      "order": {
+       "description": "Send taken after (post) or before (pre) the level fader",
+       "enum": [
+        "post",
+        "pre"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "muted": {
+     "description": "Mute the group",
+     "type": "boolean"
+    },
+    "output": {
+     "description": "The group's audio output; only the settings given change",
+     "properties": {
+      "cue": {
+       "description": "Send to the cue bus",
+       "type": "boolean"
+      },
+      "destination": {
+       "description": "Output destination, one of the values listed with include_options (Master, Ext. 1, A1, A1:S3, ...)",
+       "type": "string"
+      },
+      "level": {
+       "description": "Level, 0..1 (fader position, see level_display for dB)",
+       "type": "number"
+      },
+      "pan": {
+       "description": "Pan, -1 (left) .. 1 (right)",
+       "type": "number"
+      }
+     },
+     "type": "object"
+    },
+    "solo": {
+     "description": "Solo: true mutes all others, false while soloed unmutes all (Maschine's exclusive mute)",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_group_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets the loop range on the timeline. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "begin_ticks": {
+     "description": "Loop begin in ticks",
+     "type": "integer"
+    },
+    "length_ticks": {
+     "description": "Loop length in ticks",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "begin_ticks",
+    "length_ticks"
+   ],
+   "type": "object"
+  },
+  "name": "set_loop",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes the master output; only the given properties change. All values are checked before anything changes. Each changed property is its own undo step. Returns the master output afterwards.",
+  "inputSchema": {
+   "properties": {
+    "destination": {
+     "description": "Output destination, one of the values listed with include_options",
+     "type": "string"
+    },
+    "level": {
+     "description": "Level, 0..1 (fader position, see level_display for dB)",
+     "type": "number"
+    },
+    "pan": {
+     "description": "Pan, -1 (left) .. 1 (right)",
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_master_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes note input and editing settings (see get_note_settings); only the given ones. root_note, base_key and probability_lock are each their own undo step; step_grid, step_grid_enabled and keyboard_mode are view settings, not undo steps. step_grid is project-wide, keyboard_mode and root_note are the group's, base_key and probability_lock the sound's. Setting keyboard_mode focuses the group. Returns the settings afterwards.",
+  "inputSchema": {
+   "properties": {
+    "base_key": {
+     "description": "Sound base key, MIDI note 0-127 (60 = C3)",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "keyboard_mode": {
+     "description": "Pads play the focused sound chromatically",
+     "type": "boolean"
+    },
+    "probability_lock": {
+     "description": "Hold the sound's notes' last probability rolls",
+     "type": "boolean"
+    },
+    "root_note": {
+     "description": "Group root note, MIDI note 0-127 (60 = C3)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "step_grid": {
+     "description": "Pattern Editor step size; T = triplets",
+     "enum": [
+      "1 Bar",
+      "1/2",
+      "1/4",
+      "1/8",
+      "1/16",
+      "1/32",
+      "1/64",
+      "1/128",
+      "1 Bar T",
+      "1/2T",
+      "1/4T",
+      "1/8T",
+      "1/16T",
+      "1/32T",
+      "1/64T"
+     ],
+     "type": "string"
+    },
+    "step_grid_enabled": {
+     "description": "Snap to the step grid in the Pattern Editor",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_note_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets a parameter of the plug-in or internal module in a slot, chosen by page_index and parameter_index or by name, to a normalised value (0-1) or to a display value: an enum choice, text as typed into Maschine's value field, or for a plug-in parameter one of its choices or a number in its unit (\"2 kHz\", \"-6 dB\"), set as close as the plug-in goes. The result shows the display actually reached. One undo step. Doesn't change the focus. Returns the parameter afterwards.",
+  "inputSchema": {
+   "properties": {
+    "display": {
+     "description": "Display value instead of value, e.g. \"Lowpass\" or \"2 kHz\"",
+     "type": "string"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "name": {
+     "description": "Parameter name, instead of parameter_index (case-insensitive; page_index narrows the search)",
+     "type": "string"
+    },
+    "page_index": {
+     "description": "Parameter page, 0-based (see get_parameters)",
+     "type": "integer"
+    },
+    "parameter_index": {
+     "description": "Parameter on the page, 0-7; needs page_index",
+     "type": "integer"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "value": {
+     "description": "Normalised value, 0-1",
+     "type": "number"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_parameter",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets several parameters of the plug-in or internal module in a slot in one call. Each entry of parameters chooses one as set_parameter does (page_index and parameter_index, or name) and gives value or display. Nothing is set if an entry is wrong. Each parameter is its own undo step, as when turning several knobs. Doesn't change the focus. Returns the parameters afterwards.",
+  "inputSchema": {
+   "properties": {
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "level": {
+     "description": "The chain of a sound (the default), of a group or of the master",
+     "enum": [
+      "sound",
+      "group",
+      "master"
+     ],
+     "type": "string"
+    },
+    "parameters": {
+     "description": "The parameters to set, in order",
+     "items": {
+      "properties": {
+       "display": {
+        "description": "Display value instead of value",
+        "type": "string"
+       },
+       "name": {
+        "description": "Parameter name, instead of parameter_index (case-insensitive; page_index narrows the search)",
+        "type": "string"
+       },
+       "page_index": {
+        "description": "Parameter page, 0-based (see get_parameters)",
+        "type": "integer"
+       },
+       "parameter_index": {
+        "description": "Parameter on the page, 0-7; needs page_index",
+        "type": "integer"
+       },
+       "value": {
+        "description": "Normalised value, 0-1",
+        "type": "number"
+       }
+      },
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "slot_id": {
+     "description": "Slot id from an earlier result, instead of level, group_index, sound_index and slot_index; it stays with the slot when indices change (give slot_index or slot_id)",
+     "type": "string"
+    },
+    "slot_index": {
+     "description": "Slot index in the chain, 0-based (see get_chain) (give slot_index or slot_id)",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "parameters"
+   ],
+   "type": "object"
+  },
+  "name": "set_parameters",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Renames, recolors or resizes a pattern (the focused pattern of the focused group by default). Each changed property is one undo step. Returns the pattern; the length actually set may differ from length_ticks through quantization.",
+  "inputSchema": {
+   "properties": {
+    "color": {
+     "description": "Color index of the palette, 0-15",
+     "type": "integer"
+    },
+    "explicit": {
+     "description": "Set the length as the Pattern Editor's length control does, keeping the length's offset to the grid. Otherwise the length is set directly, which also stops the pattern from growing automatically while recording.",
+     "type": "boolean"
+    },
+    "fine": {
+     "description": "Quantize length_ticks to the Pattern Editor's step grid instead of the coarser pattern length grid",
+     "type": "boolean"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "length_ticks": {
+     "description": "New length in ticks, quantized to the pattern length grid (fine: the step grid)",
+     "type": "integer"
+    },
+    "name": {
+     "description": "New name; an empty string restores the default name",
+     "type": "string"
+    },
+    "pattern_id": {
+     "description": "Pattern id from an earlier result, instead of group_index and pattern_index; it stays with the pattern when indices change",
+     "type": "string"
+    },
+    "pattern_index": {
+     "description": "Pattern index (cell) in the group, 0-based, 16 per bank; the group's focused pattern if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_pattern",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes snapshot morphing and the perform grid; only the given settings. Each morphing setting is its own undo step; perform_grid and retrigger are not undoable. Returns the perform settings.",
+  "inputSchema": {
+   "properties": {
+    "morph_grid": {
+     "description": "Grid line a target morph ends on",
+     "enum": [
+      "1/8",
+      "1/4",
+      "1/2",
+      "1 bar"
+     ],
+     "type": "string"
+    },
+    "morph_mode": {
+     "description": "travel: the morph takes morph_time; target: the morph ends on the next morph_grid line",
+     "enum": [
+      "travel",
+      "target"
+     ],
+     "type": "string"
+    },
+    "morph_time": {
+     "description": "How long a morph takes",
+     "enum": [
+      "1/2 bar",
+      "1 bar",
+      "2 bars",
+      "4 bars",
+      "8 bars",
+      "16 bars"
+     ],
+     "type": "string"
+    },
+    "morphing": {
+     "description": "Morph to a recalled snapshot instead of jumping to it",
+     "type": "boolean"
+    },
+    "perform_grid": {
+     "description": "When a triggered scene or section starts; scene = at the end of the playing scene (section on the timeline)",
+     "enum": [
+      "off",
+      "bar",
+      "half",
+      "quarter",
+      "eighth",
+      "sixteenth",
+      "scene"
+     ],
+     "type": "string"
+    },
+    "retrigger": {
+     "description": "A triggered scene or section starts from its beginning instead of at the playing position",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_perform_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets the number of audio processing threads (Maschine starts with one per core; 1 makes measurements of audio code comparable) and starts or stops the performance data recorder; store_performance_data writes what it recorded. Returns get_performance.",
+  "inputSchema": {
+   "properties": {
+    "processing_threads": {
+     "description": "Audio processing threads, 1 or more",
+     "type": "integer"
+    },
+    "recording": {
+     "description": "Start (true) or stop (false) recording performance data; starting discards what was recorded before",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_performance",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Moves the playhead on the timeline. Not possible while the Idea Space plays.",
+  "inputSchema": {
+   "properties": {
+    "ticks": {
+     "description": "Position in ticks",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "ticks"
+   ],
+   "type": "object"
+  },
+  "name": "set_playhead_position",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Prehear (previews of browser results): turns it on or off, sets its level, or stops the preview playing. Returns the prehear state.",
+  "inputSchema": {
+   "properties": {
+    "enabled": {
+     "description": "Play previews when a result is selected",
+     "type": "boolean"
+    },
+    "level": {
+     "description": "Preview level, 0 to 1",
+     "type": "number"
+    },
+    "stop": {
+     "description": "true stops the preview playing",
+     "type": "boolean"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_prehear",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes the pads' scale and chord engine; only the given properties, by name (case-insensitive, see get_scale_engine options), each as its own undo step. Applied in the order enabled, bank, scale, root_note, key_mode, chord_mode, chord_type, so scale names are those of the new bank and chord_type names those of the chord list that applies after the other changes; an unknown scale or chord_type name fails after the properties before it were changed. Returns the engine's state.",
+  "inputSchema": {
+   "properties": {
+    "bank": {
+     "description": "Scale bank: Main, Modes, Jazz, World, 5-Tone, Modern, Major, Minor",
+     "type": "string"
+    },
+    "chord_mode": {
+     "description": "Off, Harmonizer, Chord Set or User Chord",
+     "type": "string"
+    },
+    "chord_type": {
+     "description": "Chord type of the list that applies, e.g. Major, 1-3-5, Major 1",
+     "type": "string"
+    },
+    "enabled": {
+     "description": "Scale engine on or off",
+     "type": "boolean"
+    },
+    "key_mode": {
+     "description": "Guide, Mapped, Easy or Learn",
+     "type": "string"
+    },
+    "root_note": {
+     "description": "Root note name, e.g. C, F#, Bb",
+     "type": "string"
+    },
+    "scale": {
+     "description": "Scale of the bank, e.g. Chromatic, Major, Minor, Dorian",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_scale_engine",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Renames or recolors an Idea Space scene (the focused one by default), or sets which pattern of a group plays in it. The pattern changes are one undo step and focus the group and pattern of the last assigned entry; name and color are one undo step each. Returns the scene.",
+  "inputSchema": {
+   "properties": {
+    "color": {
+     "description": "Color index of the palette, 0-15",
+     "type": "integer"
+    },
+    "name": {
+     "description": "New name; an empty string restores the default name",
+     "type": "string"
+    },
+    "patterns": {
+     "description": "Pattern of a group per entry",
+     "items": {
+      "properties": {
+       "group_index": {
+        "description": "Group index, 0-based",
+        "type": "integer"
+       },
+       "pattern_index": {
+        "description": "Pattern index of the group to put in the scene; null or left out removes the group's pattern from the scene",
+        "type": "integer"
+       }
+      },
+      "required": [
+       "group_index"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "scene_id": {
+     "description": "Scene id from an earlier result, instead of scene_index; it stays with the scene when indices change",
+     "type": "string"
+    },
+    "scene_index": {
+     "description": "Scene index in the Idea Space, 0-based; the focused scene if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_scene",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes a timeline section (the focused one by default): the scene it plays, its length, and the name and color of its scene (shared with the Idea Space and other sections using that scene). Each changed property is one undo step. Returns the section; the length actually set may differ from length_ticks through quantization.",
+  "inputSchema": {
+   "properties": {
+    "auto_length": {
+     "description": "true: the length follows the longest pattern of the scene again",
+     "type": "boolean"
+    },
+    "color": {
+     "description": "Color index of the section's scene, 0-15",
+     "type": "integer"
+    },
+    "fine": {
+     "description": "Quantize length_ticks to the Pattern Editor's step grid",
+     "type": "boolean"
+    },
+    "length_ticks": {
+     "description": "Fixed length in ticks, quantized to the pattern length grid (fine: the step grid)",
+     "type": "integer"
+    },
+    "name": {
+     "description": "New name of the section's scene; an empty string restores the default",
+     "type": "string"
+    },
+    "scene_id": {
+     "description": "Scene id from an earlier result, instead of scene_index; it stays with the scene when indices change",
+     "type": "string"
+    },
+    "scene_index": {
+     "description": "Idea Space scene the section plays; -1 or null empties the section",
+     "type": "integer"
+    },
+    "section_id": {
+     "description": "Section id from an earlier result, instead of section_index; it stays with the section when indices change",
+     "type": "string"
+    },
+    "section_index": {
+     "description": "Section index (its slot in the Scene Manager, 0-based, 16 per bank; empty slots take no time on the timeline); the focused section if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_section",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Renames a sound and/or sets its color (palette index); each is its own undo step. Returns the sound as list_sounds does.",
+  "inputSchema": {
+   "properties": {
+    "color": {
+     "description": "Color index of the palette, 0-15",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "name": {
+     "description": "The new name; empty for the default name",
+     "type": "string"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_sound_properties",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes a sound's mixer and routing settings; only the given properties change (see get_sound_routing for the values). All values are checked against the current options before anything changes. Each changed property is its own undo step. Doesn't change the focus. Returns the sound's settings afterwards.",
+  "inputSchema": {
+   "properties": {
+    "audio_input": {
+     "description": "The audio input; only the settings given change",
+     "properties": {
+      "gain": {
+       "description": "Input gain, 0..1",
+       "type": "number"
+      },
+      "source": {
+       "description": "Audio input source, one of the values listed with include_options",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "audio_output": {
+     "description": "The audio output; only the settings given change",
+     "properties": {
+      "audio_mute": {
+       "description": "Mute the audio output only (MIDI still plays)",
+       "type": "boolean"
+      },
+      "cue": {
+       "description": "Send to the cue bus",
+       "type": "boolean"
+      },
+      "destination": {
+       "description": "Output destination, one of the values listed with include_options (Group, Master, Ext. 1, A1:S3, ...)",
+       "type": "string"
+      },
+      "level": {
+       "description": "Level, 0..1 (fader position, see level_display for dB)",
+       "type": "number"
+      },
+      "pan": {
+       "description": "Pan, -1 (left) .. 1 (right)",
+       "type": "number"
+      }
+     },
+     "type": "object"
+    },
+    "aux1": {
+     "description": "The AUX 1 send; only the settings given change",
+     "properties": {
+      "destination": {
+       "description": "Send destination, one of the values listed with include_options",
+       "type": "string"
+      },
+      "level": {
+       "description": "Send level, 0..1 (fader position)",
+       "type": "number"
+      },
+      "order": {
+       "description": "Send taken after (post) or before (pre) the level fader",
+       "enum": [
+        "post",
+        "pre"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "aux2": {
+     "description": "The AUX 2 send; only the settings given change",
+     "properties": {
+      "destination": {
+       "description": "Send destination, one of the values listed with include_options",
+       "type": "string"
+      },
+      "level": {
+       "description": "Send level, 0..1 (fader position)",
+       "type": "number"
+      },
+      "order": {
+       "description": "Send taken after (post) or before (pre) the level fader",
+       "enum": [
+        "post",
+        "pre"
+       ],
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "midi_input": {
+     "description": "The MIDI input; only the settings given change",
+     "properties": {
+      "channel": {
+       "description": "MIDI input channel, 1-16, 0 for all channels",
+       "type": "integer"
+      },
+      "source": {
+       "description": "MIDI input source (None, All or Host, a device, ...), one of the values listed with include_options",
+       "type": "string"
+      },
+      "thru": {
+       "description": "MIDI thru",
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    },
+    "midi_output": {
+     "description": "The MIDI output; only the settings given change",
+     "properties": {
+      "channel": {
+       "description": "MIDI output channel, 1-16",
+       "type": "integer"
+      },
+      "destination": {
+       "description": "MIDI output destination, one of the values listed with include_options",
+       "type": "string"
+      },
+      "transpose": {
+       "description": "Transpose in semitones, -48..48",
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "muted": {
+     "description": "Mute the sound",
+     "type": "boolean"
+    },
+    "solo": {
+     "description": "Solo: true mutes all others, false while soloed unmutes all (Maschine's exclusive mute)",
+     "type": "boolean"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_sound_routing",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Changes system settings: sample rate and buffer size of the audio device (standalone only, stored as the device setup), Ableton Link, airplane mode, output mirroring of the connected controller. Returns the settings afterwards.",
+  "inputSchema": {
+   "properties": {
+    "airplane_mode": {
+     "description": "Airplane mode on or off",
+     "type": "boolean"
+    },
+    "buffer_size": {
+     "description": "Buffer size in samples",
+     "type": "integer"
+    },
+    "link_enabled": {
+     "description": "Ableton Link on or off",
+     "type": "boolean"
+    },
+    "output_mirroring": {
+     "description": "Mirror the main output to the controller's headphones",
+     "type": "boolean"
+    },
+    "sample_rate": {
+     "description": "Sample rate in Hz, one of get_system_settings' sample_rates",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "set_system_settings",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Sets the project tempo. One undo step.",
+  "inputSchema": {
+   "properties": {
+    "bpm": {
+     "description": "Tempo in beats per minute",
+     "type": "number"
+    }
+   },
+   "required": [
+    "bpm"
+   ],
+   "type": "object"
+  },
+  "name": "set_tempo",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Splits a slice of a Sampler zone's sample (the focused zone of the sound by default) in two: at frame, or in the middle (while the zone's sample preview plays: at the play position). Switches the slicing mode to manual. One undo step. Doesn't change the focus. Returns the sound's samples.",
+  "inputSchema": {
+   "properties": {
+    "frame": {
+     "description": "Sample frame to split at, inside the slice",
+     "type": "integer"
+    },
+    "group_id": {
+     "description": "Group id from an earlier result, instead of group_index; it stays with the group when indices change",
+     "type": "string"
+    },
+    "group_index": {
+     "description": "Group index, 0-based; the focused group if left out",
+     "type": "integer"
+    },
+    "slice_index": {
+     "description": "Slice, 0-based; the focused slice if left out",
+     "type": "integer"
+    },
+    "sound_id": {
+     "description": "Sound id from an earlier result, instead of group_index and sound_index; it stays with the sound when indices change",
+     "type": "string"
+    },
+    "sound_index": {
+     "description": "Sound index in the group, 0-based; the group's focused sound if left out",
+     "type": "integer"
+    },
+    "zone_index": {
+     "description": "Zone, 0-based; the focused zone if left out",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "split_slice",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Starts playback from the current position.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "start_transport",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Stops playback.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "stop_transport",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Stores the current values of all parameters of the project as a parameter snapshot under index (bank * 16 + pad, 0-63), as one undo step; adds banks as needed. An occupied index needs replace. Returns the perform settings.",
+  "inputSchema": {
+   "properties": {
+    "index": {
+     "description": "Snapshot index, 0-63 (bank * 16 + pad)",
+     "type": "integer"
+    },
+    "replace": {
+     "description": "Overwrite a snapshot stored under index",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "index"
+   ],
+   "type": "object"
+  },
+  "name": "store_parameter_snapshot",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Stops the performance data recorder and writes what it recorded as CSV files into a directory: audio_load.csv, cpu_util.csv, gui_fps.csv, gui_paint.csv and ram_mb.csv, each a time stamp and a value per row. Existing files of these names are replaced only if overwrite is passed; otherwise nothing is written and the recorder keeps running. Returns the files.",
+  "inputSchema": {
+   "properties": {
+    "directory": {
+     "description": "An existing directory",
+     "type": "string"
+    },
+    "overwrite": {
+     "description": "Overwrite the file if it exists; without it the call fails then",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "directory"
+   ],
+   "type": "object"
+  },
+  "name": "store_performance_data",
+  "outputSchema": {
+   "type": "object"
+  }
+ },
+ {
+  "description": "Maschine+ only. Starts uninstalling an installed product through NTK, as the Library page of the hardware does, and returns at once with the task (see get_product_tasks). It waits while a product installs. The browser drops the product once it is uninstalled. started is false if the product already waits to be uninstalled.",
+  "inputSchema": {
+   "properties": {
+    "title": {
+     "description": "Title of the product to uninstall: the whole title (case ignored) or a part that only one title contains; give upid or title",
+     "type": "string"
+    },
+    "upid": {
+     "description": "UPID of the product to uninstall, as list_products gives it",
+     "type": "string"
+    },
+    "wait_seconds": {
+     "description": "How long to wait for the product lists from NI, 0 to 60 seconds; 10 if left out. Maschine does not react while it waits",
+     "type": "integer"
+    }
+   },
+   "type": "object"
+  },
+  "name": "uninstall_product",
+  "outputSchema": {
+   "type": "object"
+  }
+ }
+]

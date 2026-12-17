@@ -1,0 +1,1220 @@
+{
+ "found": [
+  {
+   "key": "maschine",
+   "summary": "Maschine+ opens exactly one audio device at a time. It maps that device's channels onto 4 stereo (8 mono) virtual inputs and 16 stereo virtual outputs.\n\nDesign V fits this model well, because one virtual device carrying both cards would look like any external interface. Built-in 2 inputs plus the bento's 6 is exactly 8, so the first goal just fits. Nothing is left over for a later Elektron multitrack project, where design P may be needed for inputs beyond 8. P in turn depends on whether custom VSTs can have multiple outputs, which is undocumented.\n\nNothing I found proves that Maschine lists a non-USB ALSA card. The evidence points towards generic enumeration: raw names of the form \"hw:<card id>,<device>\", and a Lua script that adds no filter. The decision is made in the closed binary, so it needs a test on the device. That is the go/no-go test for V, and it is cheap if the release image has a matching snd-aloop module.\n\nMain V risks:\n- The software still sees one master clock.\n- Selecting a device resets the buffer to 128.\n- All audio, including the built-in outputs, goes through the daemon and gains latency.\n- snd-aloop runs from a jiffies timer by default.\n- I found no automatic fallback in the settings scripts if the device disappears.\n\nNot checked or obtained: the Maschine binary itself is not in the local material, and NI's FAQ page returned HTTP 429.",
+   "findings": [
+    {
+     "claim": "Maschine uses one audio device at a time. The built-in I/O and a USB interface cannot be combined through its settings.",
+     "basis": "documented",
+     "evidence": "The Lua layer has one current device: NSA:getCurrentDevice()/setDevice(name), C:/Users/rjrom/maschine/device-export/3.7.3/Scripts/Shared/Helpers/NSAHelper.lua:43-81. The Maschine+ audio page has a single DEVICE field: .../Scripts/Maschine/MaschineMH1071/Components/SettingsTabs/SettingsTabMH1071Audio.lua:76-84. User reports agree: 'It's one or the other' (https://community.native-instruments.com/discussion/comment/38586), 'You can't mix and match' (https://community.native-instruments.com/discussion/comment/201754), and the same answer for outputs (https://community.native-instruments.com/discussion/comment/234421). These are users, not NI staff. I found no report of anyone combining them on the device; the suggested workaround was an external mixer.",
+     "impact": "Confirms the need for P or V. No hidden setting was found that solves it."
+    },
+    {
+     "claim": "The Lua scripts show every device the binary reports and do not filter by USB. Names have the raw ALSA form 'hw:Plus,0', and only that one is renamed, to 'Internal'.",
+     "basis": "documented",
+     "evidence": "NSAHelper.lua:51-61 loops over NSA:getDeviceCount()/getDeviceName() with no filter. SettingsTabMH1071Audio.lua:11-12 and 191-212 replace 'hw:Plus,0' with 'Internal'. NSA is a C++ object obtained by App:getNSA() (NSAHelper.lua:6), so any filtering would happen in the binary, which is not in the local material.",
+     "impact": "The UI layer does not block a virtual card. A Loopback card would probably appear under a raw name such as 'hw:Loopback,0'."
+    },
+    {
+     "claim": "Maschine probably enumerates ALSA hardware cards generically, so an snd-aloop card is a plausible entry. A PCM defined only in asound.conf (multi/ioplug) is less likely to be listed.",
+     "basis": "inferred",
+     "evidence": "The 'hw:<card id>,<device>' pattern matches card and device enumeration rather than the named PCMs of an ALSA configuration. NI's support page says any class-compliant device should in theory be detected (https://support.native-instruments.com/support/solutions/articles/69000879590-which-audio-midi-devices-are-compatible-with-maschine-via-usb-), and many non-NI interfaces work, so there is no NI-only whitelist. No source shows a non-USB card being listed, and a check for the USB driver or bus cannot be ruled out.",
+     "impact": "For V, prefer a real kernel card (snd-aloop) over a multi/ioplug PCM. Test this before writing the daemon."
+    },
+    {
+     "claim": "Only 8 input channels of the selected device can reach Maschine at once: 4 stereo or 8 mono. Any physical channel can be assigned to those 8 slots.",
+     "basis": "documented",
+     "evidence": "Manual: 'either 4 stereo inputs or 8 mono inputs', C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:807, and Ext. 1-4 at :676. The 3.7.3 script has one input page, IN 1L to IN 4R: SettingsTabMH1071Audio.lua:95-105. A user with a Behringer X32 could choose any of its 32 channels for the 8 inputs (https://community.native-instruments.com/discussion/comment/4080). Another had only 8 inputs from an 18-input MR18 (https://community.native-instruments.com/discussion/287/send-all-maschine-plus-audio-channels-to-computer-via-usb/p3).",
+     "impact": "Built-in 2 + bento 6 = 8, so V fits with no spare inputs. Several multitrack Elektrons over V would exceed the limit. Either the daemon pre-mixes or switches sources, or P brings the extra channels in through a plug-in."
+    },
+    {
+     "claim": "Maschine exposes 16 stereo outputs (Ext. 1-16), assignable to any physical outputs. Sounds, Groups, Master and Cue can each target one of them.",
+     "basis": "documented",
+     "evidence": "SettingsTabMH1071Audio.lua:64 and 108-119 (pages 3-6, 4 stereo pairs each). Manual_audio-routing text lines 701-702 (Sounds and Groups), 786 (Master) and 797 (Cue).",
+     "impact": "Outputs are not a bottleneck. V needs 4 built-in + 2 bento = 6 channels, e.g. Ext. 1 = line out, Ext. 2 = phones, Ext. 3 = bento. Sounds could then be sent natively to either device."
+    },
+    {
+     "claim": "The built-in card has line out on channels 1-2, headphones on 3-4, and 2 inputs. Plugging in the mic disables the line inputs. '+Phones' in Settings > Hardware mirrors line out to the headphones, and the Cue bus normally goes to Ext. 2.",
+     "basis": "documented",
+     "evidence": "Manual overview: C:/Users/rjrom/maschine/docs/sources/manual_maschine--overview.txt:641-653. +Phones: manual_working-with-maschine-.txt:1284 and manual_connecting-maschine-.txt:491. Cue on Ext. 2 is user advice: https://community.native-instruments.com/discussion/comment/234421.",
+     "impact": "The daemon should keep hw:Plus channels 1-4 in the same order at the start of the virtual card, so existing Master/Cue routing can stay sensible. Whether +Phones works when another device is selected is unknown."
+    },
+    {
+     "claim": "On 3.7.3 the sample rate and buffer size can be changed on the device. Buffer choices are 128, 256, 512 and 1024, and picking another device resets the buffer to 128.",
+     "basis": "documented",
+     "evidence": "NSAHelper.lua:9 (sizes), 77-79 (setBufferSize(128) on device change when isNativeOS()), 87-109 (rates come from the binary), 123-136 (buffer). SettingsTabMH1071Audio.lua:79-93 shows the fields. Older forum posts saying the buffer cannot be changed predate this, and the local manual text lists only DEVICE (manual_working-with-maschine-.txt:1007-1018).",
+     "impact": "The daemon must handle 128-frame periods, and 256 is available if it xruns. Expect the buffer to fall back to 128 each time the virtual card is selected."
+    },
+    {
+     "claim": "If the selected device is absent or not running, the audio page shows 'Device Status: Missing'. I found no automatic fallback to the built-in card in the settings scripts.",
+     "basis": "documented",
+     "evidence": "NSAHelper.lua:311-315. In the exported scripts isDeviceRunning() is used only there, and setDevice() only runs from the encoder (NSAHelper.lua:65-81). Users report having to re-select the interface after a dropout (iConnectivity AUDIO4c, https://community.native-instruments.com/discussion/comment/88941). Behaviour inside the binary on unplug is unknown.",
+     "impact": "This favours V's stable virtual card: the daemon can insert silence when the USB device is unplugged, so Maschine need not notice. The reverse risk is that if snd-aloop is not loaded before Maschine starts, Maschine may come up with no audio."
+    },
+    {
+     "claim": "External interfaces are unreliable on Maschine+ when the device's clock or rate does not follow the host.",
+     "basis": "documented",
+     "evidence": "User reports: AUDIO4c lost the connection within minutes with its clock on internal, and was stable at 16-bit/44.1 kHz with its clock set to the USB port (https://community.native-instruments.com/discussion/comment/88941). A Black Lion interface that took the master clock changed the playback speed (https://community.native-instruments.com/discussion/comment/4080). Dreadbox Typhon was reported unusable because it only supports 48 kHz (https://community.native-instruments.com/discussion/comment/126514). Several posts predate version 1.5.",
+     "impact": "P or V with its own resampler could also accept 48 kHz-only devices while Maschine stays at 44.1 kHz. This matters for Elektron gear, whose rates should be checked per model."
+    },
+    {
+     "claim": "Elektron class-compliant audio has been used with Maschine+, but as stereo for the Syntakt.",
+     "basis": "documented",
+     "evidence": "A user reports Syntakt stereo in and out works, with no multichannel (https://community.native-instruments.com/discussion/comment/126514). Another lists Analog Rytm MK2 and Digitone Keys as working (https://community.native-instruments.com/discussion/comment/4080). NI's support list includes the Digitone and Digitakt under MIDI devices. I found nothing about Maschine+ with a 1010music bento, Analog Four MKII, Digitone II or Tonverk.",
+     "impact": "Multitrack from these synths needs Overbridge-protocol code in the daemon or plug-in. Selecting the synth in Maschine will not provide it."
+    },
+    {
+     "claim": "snd-aloop can present one duplex device with 1-32 channels, 8-192 kHz, including S32. Once one side has prepared its stream, the other side of that cable is limited to the same format, rate and channel count.",
+     "basis": "documented",
+     "evidence": "Linux v5.15 sound/drivers/aloop.c (https://raw.githubusercontent.com/torvalds/linux/v5.15/sound/drivers/aloop.c): params_change at 434-452, per-cable rules in loopback_open 1182-1268, two PCM devices created at 1731-1734. The module is in NI's developer image at /root/maschine-img/rootfs/lib/modules/5.15.189-rt87-yocto-preempt-rt/kernel/sound/drivers/snd-aloop.ko. I did not check whether NI patched it.",
+     "impact": "If the daemon opens and prepares its side first, it can pin the cable to S32_LE, 44.1 kHz and 8 in / 6 out. Otherwise Maschine may see 32 channels and choose the format itself. Maschine would use Loopback device 0 and the daemon device 1. Both devices may appear in Maschine's list."
+    },
+    {
+     "claim": "snd-aloop uses the kernel jiffies timer by default. Its timer_source option can use another sound card's timer, but then both sides need the same period size and it must suit that timer's resolution.",
+     "basis": "documented",
+     "evidence": "The module's own parameter text and period-size message (strings of the snd-aloop.ko above). The cable uses the jiffies timer unless timer_source is set, aloop.c:1207-1212, and the shared-period rule is at 1248-1259. The kernel runs at HZ=1000 (C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:39).",
+     "impact": "With the default timer, wake-ups have about 1 ms granularity against a 2.9 ms period, and the loopback is a third clock to correct (inferred). Using hw:Plus as timer_source could leave only the USB card to resample, but this is untested."
+    },
+    {
+     "claim": "V puts all of Maschine's audio, including the built-in outputs, through an extra buffer stage. P leaves the built-in path unchanged.",
+     "basis": "inferred",
+     "evidence": "This follows from the design: Maschine writes to the virtual card and the daemon then writes to hw:Plus. NI already measured about 12 ms from pad to output at 2 x 128 frames and 48 kHz (platform.md:270). One user measured 15.5 ms over an external USB interface on version 1.5.1 (https://community.native-instruments.com/discussion/26727/maschine-plus-latency-with-audio-over-usb/). Maschine's latency display comes from its own device (NSAHelper.lua:319-329), so it would not include the daemon.",
+     "impact": "Pad feel gets worse in V by at least about one period (2.9 ms), probably more. That is the main argument for P as the everyday setup and for V where native input routing and sampling matter most."
+    },
+    {
+     "claim": "In V, USB inputs would behave like ordinary external inputs: selectable as a Sound's audio source and for sampling.",
+     "basis": "inferred",
+     "evidence": "The manual says the input routing 'will determine which inputs can be used when sampling external sources' (manual_working-with-maschine-.txt, Audio Settings, about line 1030). A Sound's Source offers Ext. 1-4 (manual_audio-routing text:676). The recorder has external stereo and mono sources (.../Scripts/Maschine/Jam/LevelMeterSource.lua:72-84). Whether custom VSTs receive multi-output or non-stereo buses is listed as unknown in C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180.",
+     "impact": "This is V's main advantage. In P, each stereo pair may need its own plug-in instance sharing one device connection if multi-output is unsupported, and sampling would go through internal resampling."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "Does Maschine 3.7.3 list an snd-aloop card, or only USB cards? This decides whether V is possible.",
+     "howToTest": "With the device on and the owner's agreement: check for the module with 'find /lib/modules/$(uname -r) -name \"snd-aloop*\"', load it with 'modprobe snd-aloop', confirm it in /proc/asound/cards, then look at SETTINGS > AUDIO > DEVICE for 'hw:Loopback,0'. If it is absent, restart Maschine and look again. Undo by selecting Internal and running 'modprobe -r snd-aloop'."
+    },
+    {
+     "question": "Does the release image contain snd-aloop, and does its kernel accept the developer image's module?",
+     "howToTest": "Run 'uname -r' and the find command above on the release image. Compare with the developer module's vermagic, '5.15.189-rt87-yocto-preempt-rt SMP preempt_rt mod_unload modversions'. modversions means symbol CRCs must match too, so a matching version string is not enough."
+    },
+    {
+     "question": "Which format, channel count and access mode does Maschine request on a device offering 1-32 channels?",
+     "howToTest": "Select the loopback card, then read /proc/asound/Loopback/pcm0p/sub0/hw_params and pcm0c/sub0/hw_params. Repeat with a small test program holding device 1 open and prepared at S32_LE, 44.1 kHz, 8/6 channels."
+    },
+    {
+     "question": "Does Maschine also list PCMs defined in /etc/asound.conf (multi, ioplug)?",
+     "howToTest": "Define a harmless named PCM with a hint entry in the ni-maschine user's ALSA configuration, restart Maschine and check the DEVICE list. Low priority if snd-aloop is listed."
+    },
+    {
+     "question": "What happens in the binary when the selected device is unplugged, and when it is missing at start-up?",
+     "howToTest": "With the bento selected and playback stopped, unplug it. Note the status text, whether audio returns on re-plugging and whether the DEVICE field changes. Repeat with it unplugged across a Maschine restart, reading 'journalctl -u maschine.service'."
+    },
+    {
+     "question": "Are the input and output routing pages stored per device, or reset when the device changes?",
+     "howToTest": "Set unusual routings on Internal, switch to the USB device and back, then compare the pages and the stored settings file."
+    },
+    {
+     "question": "How much latency and CPU does V add in practice?",
+     "howToTest": "After the listing test passes, run a minimal pass-through (Loopback to hw:Plus, no USB card) at 128/256 frames. Record line out looped to line in with and without it, and count xruns over 10 minutes under a heavy project."
+    },
+    {
+     "question": "Do custom VST3 plug-ins get multiple output buses in Maschine+? This determines how P gets past 8 inputs.",
+     "howToTest": "Build a small test plug-in with several stereo outputs sending different tones, load it, and see whether other Sounds in the Group offer its extra outputs as audio sources."
+    },
+    {
+     "question": "Does '+Phones' mirroring still work when a device other than hw:Plus is selected?",
+     "howToTest": "Select the USB or loopback device and toggle +Phones while watching the output channels that carry signal."
+    }
+   ]
+  },
+  {
+   "key": "kernel",
+   "summary": "Nothing on the kernel side blocks P or V. Everything below was read from the developer image, kernel sources and documents; nothing was run on the device.\n\n1. snd-aloop is built for exactly this kernel and its limits fit: 1-32 channels, S32_LE, 8-192 kHz. Its default clock is the weak point: position moves in 1 ms steps, and on PREEMPT_RT the timer is served by ksoftirqd, which is not real-time by default. timer_source=hw:Plus gives exact 128-frame periods with no drift against the built-in card, but the wake-up goes through a normal-priority kernel worker. With only 256 frames of buffer this is the main risk for V and must be measured under load. A small custom kernel module is a fallback.\n\n2. P avoids aloop, module loading, root and the rootfs unit, so it has the least kernel-side risk. It does not give Maschine native channels. V's gain is also capped: the manual lists only four external stereo inputs (8 channels), however many the virtual card has.\n\n3. snd-usb-audio 5.15.189 has no Elektron or 1010music entries. Users report Elektron class-compliant playback is broken without implicit feedback and fixed with implicit_fb=1. That option is per card slot and read-only after load, so it needs a modprobe.d line or a module reload. Capture is reported to work without it.\n\n4. The built-in audio is itself a USB device. The rtirq script and the skill's thread table indicate one USB interrupt thread (FIFO 85) serves it and any added USB card. Bridge threads should run below 85.\n\n5. /ni and /home survive updates, but systemd units and modprobe.d files on the rootfs do not. /home/rootfs-overlay is not a general overlay: overlayfs is not in the kernel and NI bind-mounts only a few fixed paths. V therefore needs a small reinstall step after each system update.\n\n6. G is feasible in the kernel (UAC2 gadget modules, configfs support, Intel role switch), but NI's tool offers only mass storage, MIDI and ethernet. Using UAC2 means writing the configfs setup yourself.\n\nSuggested order: prototype P with capture only; in parallel, run a short aloop jitter test to decide whether V is worth building. Keep G separate.",
+   "findings": [
+    {
+     "claim": "snd-aloop is present as a module matching this kernel and can be loaded with modprobe on the developer image. Module signing and lockdown are off, so a copied or self-built module can load if vermagic and symbol versions match.",
+     "basis": "documented",
+     "evidence": "rootfs lib/modules/5.15.189-rt87-yocto-preempt-rt/kernel/sound/drivers/snd-aloop.ko, modinfo vermagic '5.15.189-rt87-yocto-preempt-rt SMP preempt_rt mod_unload modversions'; rootfs boot/config-5.15.189-rt87-yocto-preempt-rt:4678 SND_ALOOP=m, :756 MODVERSIONS=y, :759 MODULE_SIG not set, :6860 LOCKDOWN_LSM not set. Kernel headers for out-of-tree modules: rootfs usr/share/doc/ni-developer-image/software.md:13.",
+     "impact": "V needs no kernel rebuild. Whether the release image also ships snd-aloop.ko was not checked; NI's skill gives the same kernel version for release images (hardware-and-kernel.md:21), so copying the .ko to /ni is the fallback. A system update that changes the kernel would invalidate a copied module."
+    },
+    {
+     "claim": "aloop 5.15.189 limits: 1-32 channels; 8-192 kHz; S16, S24, S24_3, S32 and FLOAT; period 64 bytes to 1 MiB; buffer up to 2 MiB; 1-1024 periods; up to 8 substreams per device. Once one end is configured, the other end is held to the same format, rate and channel count, and also the same period in sound-timer mode.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/drivers/aloop.c lines 37, 875-899 (hardware struct), 433-452 (params_change), 1218-1260 (rules).",
+     "impact": "Maschine's S32_LE / 44.1 kHz / 128 x 2 setting fits, with room for 4+2 outputs and 2+6 inputs. The daemon must open its end with identical parameters; it cannot use the loopback itself to convert rate or channels."
+    },
+    {
+     "claim": "In aloop's default (jiffies) mode the stream position advances in 1 ms steps, and a 128-frame period (2.902 ms) is rounded up to whole ticks, so wake-ups alternate between about 3 ms and 2 ms. On this RT kernel the timer softirq is handed to ksoftirqd.",
+     "basis": "inferred",
+     "evidence": "aloop.c:203-226 (DIV_ROUND_UP to jiffies, mod_timer) and 656-676 (timer callback); config:441 HZ=1000; kernel/softirq.c v5.15.189:303-313 (RT invoke_softirq wakes ksoftirqd). The rt87 patch set has no timersd thread and System.map has no timersd symbol. rtirq's RTIRQ_HIGH_LIST=\"timer\" is commented out (rootfs etc/sysconfig/rtirq/rtirq.conf:53). The wake-up pattern is my calculation.",
+     "impact": "With a 256-frame buffer, ksoftirqd (SCHED_OTHER by default) can be delayed by Maschine's FIFO 84/85 threads. Default mode is a poor choice; if used, ksoftirqd would need a real-time priority."
+    },
+    {
+     "claim": "The option described as 'pcm_slave timer' is called timer_source here. It accepts [pref:]card[.,]device[.,]subdevice, can also be changed through a proc file, and drives the loopback from another card's PCM period interrupt. The PCM subdevice number is (substream*2) + direction, so Plus,0,0 is playback and Plus,0,1 is capture.",
+     "basis": "documented",
+     "evidence": "aloop.c:56-57, 1034-1089 (parser), 1667-1707 (proc entry); sound/core/pcm_timer.c v5.15.189 snd_pcm_timer_init (tid.subdevice); config:4652 SND_PCM_TIMER=y; modinfo of snd-aloop.ko lists timer_source.",
+     "impact": "timer_source=Plus,0,0 locks the virtual card to the built-in card's clock, so only the USB card needs drift correction."
+    },
+    {
+     "claim": "In timer_source mode the period duration must equal the source card's exactly; otherwise both streams are stopped with an xrun. The loopback only advances while the source PCM is running.",
+     "basis": "documented",
+     "evidence": "aloop.c:678-708 and 743-764 (resolution check, snd_pcm_stop_xrun); sound/core/pcm_timer.c: slave timer gated by timer_running.",
+     "impact": "The daemon must run hw:Plus at the same rate and period Maschine picks on the loopback, and must start hw:Plus first. Changing rate or buffer in Maschine's settings needs a coordinated restart. If the daemon dies, Maschine's audio stalls."
+    },
+    {
+     "claim": "Even in timer_source mode the loopback's period wake-up is not delivered from the FIFO 85 USB interrupt thread. aloop deliberately avoids the fast callback path, so it is queued to the kernel's system_highpri_wq worker.",
+     "basis": "documented",
+     "evidence": "aloop.c:1126-1138 (comment on SNDRV_TIMER_IFLG_FAST deadlock; flags set to AUTO only); sound/core/timer.c v5.15.189:897-901 and 935-936 (queue_work(system_highpri_wq)).",
+     "impact": "Inferred: that worker is SCHED_OTHER with raised nice, so real-time threads can delay it. This is the main technical risk for V. Alternatives are a small custom virtual-card module whose daemon calls period_elapsed directly, or design P."
+    },
+    {
+     "claim": "V adds latency in both directions: roughly one extra ALSA buffer plus about one period for the daemon, on the order of 6-9 ms at 128 x 2 and 44.1 kHz, before any resampler delay.",
+     "basis": "inferred",
+     "evidence": "My calculation from aloop's copy-per-period behaviour (aloop.c:743-785) and the 2.9 ms / 5.8 ms period and buffer in NI's audio.md:17. Not measured. NI measured about 12 ms pad-to-output without any loopback at 48 kHz (audio.md:73-75).",
+     "impact": "In V, Maschine's own pads to the built-in outputs get slower. In P only the USB channels pay the extra delay."
+    },
+    {
+     "claim": "NI sets lowlatency=0 for the whole snd-usb-audio module, so it applies to the built-in card and any USB card. The parameter is read-only after load. With it off, playback endpoints start at prepare time and URBs stay queued in addition to the ALSA buffer; capture is unaffected.",
+     "basis": "documented",
+     "evidence": "rootfs etc/modprobe.d/snd_usb_audio.conf; sound/usb/card.c v5.15.189:97 (mode 0444), 643; sound/usb/pcm.c:613-632, 674-677; NI skill references/audio.md:77-78 ('on every image', adds a few ms).",
+     "impact": "Inferred from endpoint.c:1205-1237: the queue is about one ALSA buffer (around 5.8 ms at 256 frames). Why NI turned it off is unknown, so do not change it without a soak test."
+    },
+    {
+     "claim": "snd-usb-audio 5.15.189 contains no quirk for Elektron (vendor 1935) or 1010music, and current mainline quirk tables have no 0x1935 entry either. Standard class-compliant devices still bind through the generic audio-class alias.",
+     "basis": "documented",
+     "evidence": "grep for 1935/elektron/1010music in v5.15.189 sound/usb (quirks.c, quirks-table.h, implicit.c, card.c, endpoint.c, pcm.c, format.c, clock.c, mixer*.c, stream.c, midi.c) and in torvalds/linux master quirks.c, quirks-table.h and implicit.c: no vendor hits. modinfo alias usb:v*p*...ic01isc01.",
+     "impact": "Any Elektron-specific handling must come from module options or a patched module."
+    },
+    {
+     "claim": "Users report that Elektron devices in class-compliant mode play back slow and distorted on Linux, while recording works, and that snd_usb_audio implicit_fb=1 fixes it. The same fix as a quirk was reported working on Digitakt, Digitakt II, Digitone, Digitone Keys, Digitone II, Syntakt, Analog Heat MKII and Tonverk. Analog Four MKII is not in those reports.",
+     "basis": "documented",
+     "evidence": "https://www.elektronauts.com/t/solved-class-compliant-mode/198727 posts 1, 2, 9, 17 (patch on 6.15.9), 18 (6.12.31) and https://www.elektronauts.com/t/solved-class-compliant-mode/198727/21. IDs quoted there: Digitone II 1935:1034, Syntakt 1935:104a, Tonverk 1935:102a. Forum reports read through a page summariser, none on 5.15.",
+     "impact": "Capture-only use may need no change. Sending audio to an Elektron box will probably need the option. Class-compliant mode is not Overbridge multitrack."
+    },
+    {
+     "claim": "implicit_fb and quirk_flags exist in 5.15.189 but are arrays indexed by the driver's card slot, not by USB ID, and cannot be changed at runtime (mode 0444).",
+     "basis": "documented",
+     "evidence": "sound/usb/card.c v5.15.189:74-75, 103-106, 638-642, 656-659; modinfo of snd-usb-audio.ko.",
+     "impact": "Something like 'options snd_usb_audio implicit_fb=0,1,1,1' would spare the built-in card if it always takes slot 0, which is an assumption to check. Setting it needs a rootfs modprobe.d file, or unloading the module while Maschine is stopped."
+    },
+    {
+     "claim": "For standard UAC2 devices the driver picks implicit feedback by itself only when the playback interface has one endpoint and the next interface offers a matching feedback source; otherwise it uses the explicit feedback endpoint.",
+     "basis": "documented",
+     "evidence": "sound/usb/implicit.c v5.15.189, audioformat_implicit_fb_quirk ('Generic UAC2 implicit feedback'). NI describes the built-in card as asynchronous with explicit feedback (audio.md:12).",
+     "impact": "Built-in and USB cards run on independent clocks, so P and V both need drift correction. alsa-lib's multi plug-in does none, so it is not enough alone (inferred)."
+    },
+    {
+     "claim": "Real-time layout: rtirq uses the list 'snd usb i8042' from 90 in steps of 5, which puts the xhci interrupt thread at FIFO 85. NI reports Maschine's ALSA thread at 85, its workers at 84, MIDI at 75 and other interrupts at 50, and recommends 70-84 for your own audio threads.",
+     "basis": "documented",
+     "evidence": "rootfs etc/sysconfig/rtirq/rtirq.conf:31-48; rootfs usr/bin/rtirq rtirq_exec; NI skill references/hardware-and-kernel.md:45-64.",
+     "impact": "The built-in audio, the panel and any USB card hang off USB, probably the same xhci interrupt (inferred; check /proc/interrupts). A bridge thread should stay below 85: about 80-84 for the hw:Plus side in V, lower for the USB side in P."
+    },
+    {
+     "claim": "All four cores are in use by default: Maschine runs its engine on four threads, isolcpus is off on release images, RT throttling is at 95 %, and the governor is set to performance.",
+     "basis": "documented",
+     "evidence": "NI skill references/hardware-and-kernel.md:16-17, 55-59, 66-71; rootfs usr/bin/amd64_performance; config:139 CPU_ISOLATION not set.",
+     "impact": "There is no spare core for a daemon. Its cost, mostly the resampler, comes out of Maschine's headroom."
+    },
+    {
+     "claim": "Programs and data in /ni and /home survive system updates. Files in /etc, /usr and /lib, including systemd units, modules and modprobe.d, are replaced. The journal and /var/lib are in RAM.",
+     "basis": "documented",
+     "evidence": "rootfs usr/share/doc/ni-system/storage-and-boot.md:11-31; docs/sources/the-maschine-plus-system.txt:900-986 and :1686; docs/maschine-plus/platform.md:161-182, 338-340.",
+     "impact": "For V: put the daemon, config and an install script in /ni. The script remounts / rw, installs a unit and any modprobe.d or modules-load.d line, then remounts ro. Re-run it after each update. Test first with a unit in /run/systemd/system, which a reboot removes."
+    },
+    {
+     "claim": "/home/rootfs-overlay is not a general overlay. CONFIG_OVERLAY_FS is not set; NI bind-mounts only specific items from it (SSH host keys, adjtime, NetworkManager connections) and keeps SSH state there.",
+     "basis": "documented",
+     "evidence": "config:6646 '# CONFIG_OVERLAY_FS is not set'; storage-and-boot.md:20-29; rootfs usr/bin/ni-system-tools.py:53.",
+     "impact": "Dropping a unit or modprobe file into /home/rootfs-overlay/etc will have no effect (inferred from the fixed list). I found no documented hook that autostarts a root service from /home or /ni."
+    },
+    {
+     "claim": "The SD card is a poor home for the daemon: exFAT or FAT without Unix permissions, mounted sync, and removable.",
+     "basis": "documented",
+     "evidence": "docs/maschine-plus/platform.md:184; storage-and-boot.md ('mounted with sync, group disk and mode 0770').",
+     "impact": "Use /ni for binaries. A VST3 bridge (P) can live on the SD card like other custom plug-ins."
+    },
+    {
+     "claim": "P needs no root or kernel change for device access: /dev/snd is group audio, ni-maschine is in that group, and maschine.service has LimitRTPRIO=97 and a 3.5 GiB memlock limit. Maschine's listed ambient capabilities do not include CAP_SYS_MODULE, so a plug-in cannot load modules or set module options.",
+     "basis": "documented",
+     "evidence": "rootfs usr/share/doc/ni-system/configuration.md:13; rootfs usr/share/doc/ni-developer-image/interfacing.md:14; group membership as stated in the task brief, not re-checked by me.",
+     "impact": "P works for capture from class-compliant devices with no system change and survives updates. If implicit_fb is needed for playback, a root-installed modprobe.d line is still required."
+    },
+    {
+     "claim": "Maschine+ documents only four external stereo inputs (Ext. 1-4), filled through an 8-entry input routing page, and 16 external stereo outputs for the Master and Cue destinations.",
+     "basis": "documented",
+     "evidence": "docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676, 786, 797; docs/sources/manual_working-with-maschine-.txt:1005-1030. The manual names only Komplete Audio 1, 2 and 6 MK2 as supported external devices.",
+     "impact": "V with 2 built-in + 6 bento inputs uses exactly all 8 input channels. Several Elektron multitracks cannot all reach Maschine natively at once through V; a multi-output bridge plug-in (P) may suit that better."
+    },
+    {
+     "claim": "The gadget side for G is present: usb_f_uac2, u_audio, g_audio, libcomposite, dwc3 with dwc3-pci, and the Intel xhci role switch. CONFIG_USB_CONFIGFS is unset, but configfs gadget code is compiled into libcomposite and NI's own tool uses it.",
+     "basis": "documented",
+     "evidence": "rootfs modules under kernel/drivers/usb/gadget and kernel/drivers/usb/dwc3; config:5252, 5400, 5412, 5414, 5420, 5466; drivers/usb/gadget/Makefile v5.15.189 (libcomposite-y includes configfs.o); modules.alias 'usbfunc:uac2 usb_f_uac2'; dwc3-pci alias 8086:5AAA.",
+     "impact": "Creating functions/uac2.usb0 by hand should work (inferred, not tested). That 8086:5AAA is this board's controller is from general knowledge, not confirmed on the device."
+    },
+    {
+     "claim": "NI's OTG tool does not expose audio. It accepts only mass-storage (0x1), MIDI (0x2) and ethernet (0x4), rejects other bits, and tears down gadget g1 when the mode changes.",
+     "basis": "documented",
+     "evidence": "rootfs usr/bin/ni-system-tools.py:39-43, 115-120; rootfs usr/lib/ni-system-tools/ni_system_tools_platform.py:18-52 and its _set_up and _disable functions; docs/sources/the-maschine-plus-system.txt:1124-1126, 1250-1279.",
+     "impact": "G needs its own root script that does the role switch and configfs setup and does not run alongside NI's tool. The port is either host or device, so G uses up the OTG port."
+    },
+    {
+     "claim": "The 5.15.189 UAC2 gadget defaults to 2 channels, 16-bit, 48 kHz playback and 64 kHz capture, with channel masks, one rate per direction, 1-4 byte samples, req_number and fb_max settable. It also offers a 'Capture Pitch 1000000' control, and its ALSA side has a 64 KiB buffer and at least 4 periods.",
+     "basis": "documented",
+     "evidence": "drivers/usb/gadget/function/u_uac2.h v5.15.189:17-38; f_uac2.c:907-925, 1851-1871; u_audio.c:26-28, 90-95, 766-767, 949.",
+     "impact": "The gadget card cannot be opened with Maschine's 2-period buffer, so G also needs a bridge. The pitch control lets the bridge steer the host's send rate instead of resampling in that direction."
+    },
+    {
+     "claim": "Full Overbridge-style multitrack does not go through snd-usb-audio. The open-source Overwitch project supports Overbridge 2 devices as JACK clients, builds against libusb and has a configurable resampler.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/dagargo/overwitch/master/README.md (supported devices, libusb build dependency, Quality and Blocks settings), read through a page summariser. A search result states Digitone II support was added; Tonverk support was not confirmed.",
+     "impact": "The device has no JACK (audio.md:28), so Overwitch would be a protocol reference rather than a drop-in. USB device nodes default to 0664 root (rootfs lib/udev/rules.d/50-udev-default.rules:52), so a non-root process needs a udev rule, which is again a rootfs change."
+    },
+    {
+     "claim": "The bento gained USB audio in firmware 1.5: it receives 1 stereo channel and sends 3 stereo channels.",
+     "basis": "documented",
+     "evidence": "https://synthanatomy.com/2026/07/1010music-bento-flagship-multi-track-granular-sampler-and-groovebox.html. The page gives no sample rate and no statement on class compliance.",
+     "impact": "This matches the 6-in/2-out hw:bento in the brief. If it runs only at 48 kHz, P or V needs real 48-to-44.1 kHz conversion and not just drift trim."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "Does the release image contain snd-aloop.ko, and is its kernel the same build as the developer image's?",
+     "howToTest": "On the release image: uname -a; ls /lib/modules/$(uname -r)/kernel/sound/drivers/; modinfo snd-aloop. If it is missing, copy the .ko to /ni and insmod it (after modprobe snd-pcm and snd-timer), then read dmesg."
+    },
+    {
+     "question": "Does Maschine list the loopback card in its DEVICE setting and open it with more than 4 outputs / 2 inputs?",
+     "howToTest": "Save the project, then: modprobe snd-aloop id=Bridge pcm_substreams=1. Look in Settings > Audio, select it, and read /proc/asound/Bridge/pcm*/sub0/hw_params. Unload the module or reboot to undo."
+    },
+    {
+     "question": "Is the loopback stable at 128 x 2 under a heavy Maschine project, in jiffies mode and with timer_source=Plus,0,0?",
+     "howToTest": "Write a small C test that runs hw:Plus and the loopback at FIFO 80, logs the maximum wake-up jitter and xruns for 10 minutes while Maschine plays a dense project, and compare both modes. Repeat with ksoftirqd raised to a real-time priority for the jiffies case."
+    },
+    {
+     "question": "Do the panel and an external USB card really share one xhci interrupt and controller, and is there enough isochronous bandwidth for both?",
+     "howToTest": "With the bento attached: cat /proc/interrupts, lsusb -t (or /sys/bus/usb/devices), ps -eLo pid,cls,rtprio,comm filtered on irq/. Stream both cards together and watch dmesg for bandwidth errors."
+    },
+    {
+     "question": "Which rates, formats and sync type do the bento and each Elektron device offer in class-compliant mode?",
+     "howToTest": "Plug in each one and read /proc/asound/cardN/stream0 and /proc/asound/cardN/usbid. Stream0 lists channels, rates, endpoint type and whether implicit feedback is used."
+    },
+    {
+     "question": "Does Elektron playback on this 5.15 kernel need implicit_fb, and which card slot does the built-in card take?",
+     "howToTest": "First aplay a known tone to the Elektron card and compare its speed. If it is wrong, stop Maschine (the watchdog stand-in starts by itself), reload snd_usb_audio with implicit_fb=0,1,1,1 and lowlatency=0, confirm in stream0 that only the Elektron card changed, and retest."
+    },
+    {
+     "question": "Why did NI set lowlatency=0, and would lowlatency=1 be stable?",
+     "howToTest": "No NI source I read explains it. On the developer image, reload the module with lowlatency=1 and compare round-trip latency and xruns at 128 x 2 over a long run."
+    },
+    {
+     "question": "How much CPU does one drift-correcting resampler for 6-8 channels cost on this Atom, next to Maschine?",
+     "howToTest": "Benchmark libsamplerate (on the developer image) and a simple polyphase resampler at 128-frame blocks with clock_gettime, then repeat while Maschine plays. Check that libsamplerate also exists on the release image, or link it statically."
+    },
+    {
+     "question": "Does a UAC2 gadget bind and stream on the OTG port, and is the port usable for it alongside the USB A host ports?",
+     "howToTest": "On the developer image as root, with NI's otg mode off: modprobe libcomposite, write 'device' to /sys/class/usb_role/intel_xhci_usb_sw-role-switch/role, check /sys/class/udc, create a gadget with functions/uac2.usb0, bind it, and see whether a computer lists it while the built-in audio keeps playing."
+    },
+    {
+     "question": "Does a factory reset keep a custom directory in /ni?",
+     "howToTest": "The documents I read do not say. Assume it is lost and keep a copy of the daemon and install script on the PC."
+    }
+   ]
+  },
+  {
+   "key": "plugin",
+   "summary": "Design P looks feasible on paper, and no hard blocker turned up. Nothing was run on the device. No ALSA PCM has ever been opened from a plug-in here.\n\nMAIN ANSWER. NI's Maschine+ manual documents multiple-output plug-ins. Output pair 1 goes through the Sound's own chain. Every further stereo pair appears as an input Source for OTHER Sounds in the SAME Group. So one instance could carry 6 capture channels as 3 stereo buses. That is unproven for a custom Linux VST3: neither NI example does it, and one user reports a multi-out plug-in (XO) whose extra outputs do not show up in desktop Maschine 3. The same user says Elektron's Syntakt plug-in works that way. Test this first.\n\nRECOMMENDED SHAPE\n1. One .so with two classes: 'USB In' (instrument, N stereo output buses) and 'USB Out' (stereo insert effect that passes audio through and also feeds a selectable USB pair).\n2. One process-wide, reference-counted engine per USB card. It opens the PCM and runs its own thread(s). No instance ever touches ALSA in process().\n3. If extra buses do not appear, fall back to one 'USB In' instance per stereo pair on the same engine. The weak point is keeping pairs sample-aligned, because Maschine can call instances from different worker threads.\n\nPERMISSIONS look good. User ni-maschine is in group audio, PCM nodes are root:audio 0660, and maschine.service has LimitRTPRIO=97 and LimitMEMLOCK=3.5 GiB. The earlier PadProbe spike already got SCHED_FIFO (priority 5) and opened the ALSA sequencer from inside Maschine. NI's table lists no sandboxing for maschine.service, but the actual unit file has not been read.\n\nPRIORITY. Start at SCHED_FIFO 80: below the USB interrupt thread (85), Maschine's ALSA thread (85) and its workers (84), and inside NI's advised 70-84. It can be delayed by Maschine's own load, so use buffering to absorb that, not a higher priority. Do not call mlockall() from a plug-in: it acts on the whole Maschine process. Lock only the engine's own buffers.\n\nALSA SEQUENCE (my design; kernel and API points are cited in the findings)\n1. Do nothing in the constructor or initialize(), because the plug-in scan may get that far. Start or attach to the engine from setActive(true), off the audio thread.\n2. In a non-real-time control thread, find the card by ID, not number. Skip the card Maschine is using.\n3. Open hw:<id> with SND_PCM_NONBLOCK, capture and playback separately. EBUSY means show 'in use' and retry later.\n4. Set hw params: RW or MMAP interleaved, native format (S32_LE or S24_3LE, converted by us), exact channel count, rate 44100 if offered, otherwise the device's rate with resampling. Start with period 128 and 3-4 periods.\n5. Set sw params: avail_min = period, monotonic timestamps, and a start threshold larger than the buffer for an explicit start.\n6. Prepare, prefill playback with silence, then start. Try snd_pcm_link, but do not depend on it.\n7. Loop: poll with a finite timeout, read, convert, push to the ring; pull from the mix ring, resample, write. Estimate drift from filtered ring fill plus snd_pcm_htimestamp, limited to a few hundred ppm.\n8. On EPIPE: prepare, refill, restart, count it. On ENODEV, EBADFD, DISCONNECTED or POLLERR/POLLHUP: go silent with a short fade, close every handle at once, and let the control thread look for the card again.\n9. On the last detach: signal the thread, join it, close. This must finish before the .so can be unloaded.\n\nUNPLUG RISK. Pulling the USB card should be survivable if the engine handles errors. The kernel marks the stream disconnected and wakes the waiter; it does not kill the process. The larger risks are plug-in bugs, since everything runs inside Maschine, and removing the SD card while the plug-in is loaded, which NI documents as a SIGBUS crash.\n\nP COMPARED WITH V. P leaves Maschine on hw:Plus and needs no system change. It costs a crash risk inside Maschine, per-project setup, and extra latency. USB channels do not appear as Ext. inputs. Maschine+ has only four stereo Ext. inputs, so V would also be capped at 8 input channels, while multi-out P is not bound by that cap.\n\nNEXT STEP. Extend the PadProbe pattern into a throwaway 'BusProbe' with 4 stereo output buses, each playing a different tone, before writing any USB audio code.",
+   "findings": [
+    {
+     "claim": "The Maschine+ manual documents multiple-output plug-ins. The first stereo pair feeds the Sound's normal plug-in chain. Additional outputs become audio sources for other Sounds of the same Group, in the Source menu of their Input > Audio page.",
+     "basis": "documented",
+     "evidence": "docs/sources/manual_working-with-plug-ins.txt:1695-1705; docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:656 and :676 ('any additional output(s) of multiple-output Plug-ins loaded in other Sounds of the same Group').",
+     "impact": "One 'USB In' instance can in principle deliver a whole multichannel card. The receiving Sounds must sit in the same Group. Each Sound takes one stereo source (same file :657), so 6 inputs use the host Sound plus 2 others."
+    },
+    {
+     "claim": "Multi-output from a CUSTOM VST3 on Maschine+ is unproven. NI's examples declare only one stereo output, NI's test host activates only bus 0, and our PadProbe rejects anything but one stereo output.",
+     "basis": "documented",
+     "evidence": "vendor/maschine-plus-sdk-examples/plugins/spur/SpurPlugin.cpp:44-57; plugins/zacken/ZackenPlugin.cpp:48-57; tools/vst3render/vst3render.cpp:284-290; spikes/pad-probe/PadProbe.cpp:101,118-123; docs/maschine-plus/plugins.md:180 lists multi-out as unknown.",
+     "impact": "First thing to test. NI's render tool cannot verify the extra buses without changes, so a small custom host test is needed too."
+    },
+    {
+     "claim": "User reports on multi-out in desktop Maschine are mixed. One user says extra outputs of XLN XO do not appear in Maschine 3, while the same method works with the Elektron Syntakt plug-in and Battery. NI's update log also has a 'FIXED Multichannel output not working with some Plug-Ins' entry among the older 2.x releases.",
+     "basis": "documented",
+     "evidence": "https://community.native-instruments.com/discussion/46184/cant-route-vst-outputs-xo-to-separate-channels-in-maschine (post of 2025-06-25, Windows 11); https://community.native-instruments.com/discussion/40/official-update-status-maschine-3-current-version-3-7-0. These are a user report and a desktop changelog, not statements about Maschine+.",
+     "impact": "Support probably depends on how a plug-in declares its buses. The Syntakt remark also suggests the Overbridge-style workflow already fits Maschine's routing model."
+    },
+    {
+     "claim": "VST3 buses are inactive until the host activates them. Main buses must be listed before aux buses, and kDefaultActive only asks the host to activate a bus. A plug-in must therefore tolerate inactive or missing extra buses in process().",
+     "basis": "documented",
+     "evidence": "Steinberg pluginterfaces ivstcomponent.h:104-108 and :186-192, ivstaudioprocessor.h:274-304 (github.com/steinbergmedia/vst3_pluginterfaces, master); https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical+Documentation/Change+History/3.0.0/Multiple+Dynamic+IO.html",
+     "impact": "BusProbe should offer variants: all buses kMain, one kMain plus kAux, with and without kDefaultActive. It should log setBusArrangements, activateBus and data.numOutputs. Accept every all-stereo layout, not just one bus."
+    },
+    {
+     "claim": "The exported Lua scripts contain no special handling of multi-output plug-ins. They treat audio input as an ordinary routing parameter, so the list of sources is built in the closed application.",
+     "basis": "inferred",
+     "evidence": "device-export/3.7.3/Scripts/Shared/Helpers/MaschineHelper.lua:1510-1525 (TAG_AUDIO_INPUT, TAG_SIDECHAIN_INPUT). A search of Scripts for multi-out or aux terms found nothing else relevant.",
+     "impact": "Lua neither blocks nor enables multi-out. The MCP tool get_sound_routing with include_options lists valid sources (docs/maschine-plus/device/tools-list.json:1446-1472), so the bus test can be read out by script instead of from the screen."
+    },
+    {
+     "claim": "For the direction Maschine to USB, a stereo effect is the safe choice. Sounds and Groups can be sent to any Sound or Group whose first plug-in slot holds an effect. Side-chain input exists for some plug-ins, but no documentation shows more than one extra input bus.",
+     "basis": "inferred",
+     "evidence": "docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:701-702 (bussing points) and :743-761 (two aux sends per channel); manual_working-with-plug-ins.txt:707-708 ('secondary, side-chain input'). The design conclusion is mine.",
+     "impact": "Use one 'USB Out' instance per USB output pair and mix all instances in the shared engine. The bento's 2 outputs need one instance. Do not plan on one plug-in with many input buses."
+    },
+    {
+     "claim": "Several instances can share one opened card, because plug-ins are hosted inside the single maschine-headless process. A shared library is mapped once per process, so a static engine object in the .so is common to all instances and classes in that .so.",
+     "basis": "inferred",
+     "evidence": "In-process hosting is documented: docs/maschine-plus/plugins.md:32-34. The shared static state is general dynamic-loader behaviour and assumes Maschine loads one copy of the .so. The plug-in scan is a separate process (plugins.md:197).",
+     "impact": "Use a mutex-protected, reference-counted registry keyed by stable card ID, touched only from setActive/terminate. Put the In and Out classes in the same .so; two separate .so files would not share the engine."
+    },
+    {
+     "claim": "Instance calls must be assumed to run concurrently on different threads, so each reader needs its own lock-free read position. Keeping pairs sample-aligned needs a shared host time base.",
+     "basis": "inferred",
+     "evidence": "Maschine runs one ALSA thread plus AudioWorker 1..3: vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/hardware-and-kernel.md, 'Real-time setup'. PadProbe logged context state 13824, i.e. tempo, time signature, cycle and musical position, but neither system time nor continuous samples (spikes/pad-probe/logs/PadProbe/probe-20261217-020959-2276-0.csv:220). The probe had not requested those two (PadProbe.cpp:88-90).",
+     "impact": "Resample ALL channels once in the engine with one ratio and write one frame-indexed ring; never resample per instance. Request kNeedContinousTimeSamples and kNeedSystemTime to learn whether a common block index exists. One multi-out instance avoids the whole problem, which is the main reason to prefer it."
+    },
+    {
+     "claim": "File permissions allow a plug-in to open a second sound card. ni-maschine is in group audio and PCM nodes are root:audio 0660.",
+     "basis": "documented",
+     "evidence": "docs/sources/the-maschine-plus-system.txt:820-831; NI skill references/audio.md:14-15; developer rootfs etc/group:23 and lib/udev/rules.d/50-udev-default.rules:49. The node mode is stated by NI for the built-in card; the udev group rule covers the whole sound subsystem.",
+     "impact": "No udev rule or root helper should be needed for a class-compliant card. Raw libusb access is different: usb_device nodes are mode 0664 owned by root (50-udev-default.rules:52), so a later Overbridge-style protocol would need a rule."
+    },
+    {
+     "claim": "maschine.service sets LimitRTPRIO=97 and LimitMEMLOCK=3.5 GiB, plus ambient capabilities cap_sys_ptrace, cap_dac_read_search, cap_sys_pacct and cap_sys_time. NI's table lists no PrivateDevices, DeviceAllow or similar for it, while it does list NoNewPrivileges for ni-system-tools.",
+     "basis": "documented",
+     "evidence": "docs/sources/the-maschine-plus-system.txt:675-676 and :689; hardware-and-kernel.md 'Real-time setup'. The unit itself is absent from the developer rootfs, which only has etc/systemd/system/maschine.service.wants.",
+     "impact": "Real-time priority and memory locking are available to plug-in threads. Absence of hardening is only absence from a table, so confirm it with systemctl show on the device."
+    },
+    {
+     "claim": "On this device, a thread created by a custom plug-in inside Maschine already got SCHED_FIFO (priority 5), and it opened the ALSA sequencer as uid 808. Maschine delivered 44100 Hz with a 128-frame maximum block.",
+     "basis": "documented",
+     "evidence": "spikes/pad-probe/logs/PadProbe/probe-20261217-014644-763-0.csv:150-151 and :212-213; spikes/pad-probe/Worker.cpp:366-369.",
+     "impact": "Strong evidence that threads, RT scheduling and ALSA access work. It does not prove priority 80 or opening a PCM node."
+    },
+    {
+     "claim": "SCHED_FIFO 80 is a good starting priority for the USB engine thread.",
+     "basis": "inferred",
+     "evidence": "NI advises FIFO 70-84, below the USB IRQ thread at 85. Maschine's ALSA thread is 85, workers 84, MIDI 75 (hardware-and-kernel.md 'Real-time setup'; audio.md:35-49). Choosing 80 is my judgement.",
+     "impact": "Close call. At 80 the thread can wait behind a busy Maschine, so give the USB side 3-4 periods and measure. Going above 84 would protect USB audio at the expense of Maschine's own deadline. Threads that enumerate or log should not be real-time."
+    },
+    {
+     "claim": "A plug-in should not call mlockall(MCL_CURRENT|MCL_FUTURE), even though NI's sample code for standalone programs does.",
+     "basis": "inferred",
+     "evidence": "NI's advice concerns your own program (audio.md:33-41). mlockall affects the whole process, here Maschine with its samples, against a 3.5 GiB limit on a device with 3.7 GiB usable RAM (docs/maschine-plus/platform.md:33). With MCL_FUTURE, later allocations can fail at the limit (general Linux behaviour).",
+     "impact": "Pre-allocate, pre-touch and mlock() only the engine's rings and thread stack. Whether Maschine already locks its memory is unknown."
+    },
+    {
+     "claim": "A PCM must be opened with SND_PCM_NONBLOCK. In the kernel, a blocking open of a busy substream sleeps until it is free; with O_NONBLOCK it returns EBUSY.",
+     "basis": "documented",
+     "evidence": "Linux v5.15.189 sound/core/pcm_native.c:2846-2868 (github.com/gregkh/linux, tag v5.15.189); https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html. NI: 'Only one program can open the PCM' (audio.md:20).",
+     "impact": "If the owner selects the bento in Maschine's AUDIO settings while the plug-in wants it, a blocking open could freeze Maschine's UI thread. Open in the control thread and show 'in use'. Conversely, while the plug-in holds the card, Maschine should fail to open it as its interface."
+    },
+    {
+     "claim": "On unplug the kernel stops the stream, marks it DISCONNECTED, wakes sleepers and frees the card only after the last handle is closed. It does not signal or kill the process.",
+     "basis": "documented",
+     "evidence": "Linux v5.15.189 sound/usb/card.c:943-1003; sound/core/pcm.c:1096-1130; sound/core/init.c:482-549 and :606-622; pcm_lib.c:1928-1930 returns EBADFD from a wait. This is upstream source; NI's kernel may carry patches.",
+     "impact": "Treat ENODEV, EBADFD and poll errors as 'gone'. Output silence, close all handles promptly, and rescan by card ID. With correct handling, Maschine on hw:Plus should keep playing. A glitch on the shared USB controller at unplug is possible and must be measured."
+    },
+    {
+     "claim": "The worst crash risks come from in-process hosting, not from USB unplug: a plug-in fault takes down the audio engine and unsaved work, and removing the SD card while a card plug-in is loaded crashes Maschine with SIGBUS.",
+     "basis": "documented",
+     "evidence": "docs/maschine-plus/plugins.md:34 and :307; NI skill maschine-plus-vst/SKILL.md 'Known limits'.",
+     "impact": "The engine thread runs code mapped from the SD card, so it is exposed too, including when USB storage mode starts. Join the thread before the library can unload; a leftover thread after unload would crash Maschine."
+    },
+    {
+     "claim": "The USB playback path will be slower than the ALSA buffer size suggests, because snd_usb_audio runs with lowlatency=0 for every USB card.",
+     "basis": "documented",
+     "evidence": "Developer rootfs etc/modprobe.d ('options snd_usb_audio lowlatency=0'); audio.md:77-78 ('adds a few milliseconds'); Linux v5.15.189 sound/usb/pcm.c:614-629 and :674-677. The option is module-wide.",
+     "impact": "Do not promise built-in-interface latency for USB out. Changing the option would also affect the built-in interface, so leave it alone. Capture is not affected by this option, but still carries USB buffer, safety ring and resampler delay."
+    },
+    {
+     "claim": "Maschine+ offers only four stereo external inputs (8 mono), whatever the interface has.",
+     "basis": "documented",
+     "evidence": "docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:807; manual_working-with-maschine-.txt:1030; device-export/3.7.3/Scripts/Maschine/MaschineMH1071/Components/SettingsTabs/SettingsTabMH1071Audio.lua:95-106.",
+     "impact": "Design V would be capped at 8 input channels at once, including the 2 built-in ones. Multi-output P is not bound by this cap, which matters for multitrack Elektron capture. Outputs are not the bottleneck: 16 stereo Ext. outputs."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "Does Maschine+ 3.7.3 expose extra stereo output buses of a custom Linux VST3, and which bus declaration does it need?",
+     "howToTest": "Build a throwaway BusProbe with 4 stereo outputs, each with its own tone, in variants (all kMain, or kMain plus kAux; kDefaultActive on or off). Load it on Sound 1, check Sound 2 > Input > Audio > Source, and read get_sound_routing with include_options over MCP. Log setBusArrangements, activateBus and data.numOutputs."
+    },
+    {
+     "question": "Is there a limit on the number of plug-in output buses, and is the routing restored when a project is reloaded?",
+     "howToTest": "Repeat BusProbe with 8 and 16 stereo buses. Save the project, reload it, and compare the Source settings."
+    },
+    {
+     "question": "Do extra outputs reach the other Sounds in the same block, or one block late?",
+     "howToTest": "Send the same click on bus 1 and bus 2, route bus 2 to Sound 2, export or record both, and measure the sample offset."
+    },
+    {
+     "question": "Does Maschine supply continuousTimeSamples or systemTime when a plug-in asks for them, and does it call process() in every block for idle or muted Sounds?",
+     "howToTest": "Request both in processContextRequirements. Log the state flags, a per-instance frame counter, the thread ID and CLOCK_MONOTONIC for two instances, with transport stopped, playing, and the Sound muted."
+    },
+    {
+     "question": "Does the real maschine.service contain device or namespace restrictions that NI's table omits?",
+     "howToTest": "When the device is on, run systemctl cat maschine and systemctl show maschine -p LimitRTPRIO,LimitMEMLOCK,NoNewPrivileges,PrivateDevices,DevicePolicy,DeviceAllow,ProtectSystem. Also read /proc/<pid>/limits and the VmLck line of /proc/<pid>/status."
+    },
+    {
+     "question": "Can a plug-in thread open and stream a second USB card while Maschine plays on hw:Plus, without dropouts on either side?",
+     "howToTest": "With the bento attached and hw:Plus selected in Maschine, run a capture-only engine at FIFO 80 for 30 minutes under a heavy project. Count xruns in the plug-in and read Maschine's overload count with get_performance."
+    },
+    {
+     "question": "What rates, formats, channel counts and clocking does the bento offer?",
+     "howToTest": "Plug it in and read /proc/asound/bento/stream0 and, while a stream is open, /proc/asound/bento/pcm0c/sub0/hw_params. If 44100 is missing, fixed-ratio conversion is needed on top of drift correction."
+    },
+    {
+     "question": "Does Maschine itself react when a USB card appears or disappears, for example by switching interface, probing or opening the PCM?",
+     "howToTest": "With hw:Plus selected, plug and unplug the bento without any plug-in loaded. Watch journalctl -u maschine, the AUDIO settings page and /proc/asound/card*/pcm*/sub0/status. Then repeat with the plug-in holding the card."
+    },
+    {
+     "question": "Does unplugging under load disturb the built-in interface, given that USB interrupt handling may be shared?",
+     "howToTest": "Play a steady tone on hw:Plus and record it externally. Unplug and replug the USB card 20 times, idle and streaming, and check the recording for clicks and the kernel log for USB errors."
+    },
+    {
+     "question": "What happens to the engine when Maschine changes sample rate or buffer size, or keeps the .so loaded after the last instance is removed?",
+     "howToTest": "Log setupProcessing, setActive and terminate while changing the settings. After removing the last instance, check /proc/<pid>/maps for the .so and /proc/<pid>/task for leftover engine threads."
+    },
+    {
+     "question": "Can Maschine+ record several of these Sounds at the same time as separate tracks? I did not research this.",
+     "howToTest": "Check the sampling and audio-recording chapters of the manual, then try it with BusProbe tones routed to three Sounds. If it cannot, true multitrack capture would have to be written to disk by the plug-in's non-real-time thread."
+    }
+   ]
+  },
+  {
+   "key": "drift",
+   "summary": "Drift correction is a solved problem, and CPU is not the obstacle. Latency and thread scheduling decide between the designs. Nothing here was tested on the device.\n\nMETHOD\n- The proven design is Adriaensen's (zita-ajbridge). Timestamp each period, smooth the timestamps with a delay-locked loop (DLL), and compute the true delay error, including the resampler's fractional position.\n- A slow second-order loop (about 0.05 Hz) then steers one variable-ratio polyphase resampler.\n- Steering on raw buffer fill level is the known mistake.\n- One resampler and one loop per USB device and direction covers all of that device's channels.\n\nLATENCY (1 frame = 0.02268 ms; arithmetic inferred, USB card at 64-frame periods, 48-sample filter delay)\n\n| Path | P (bridge plug-in) | V (snd-aloop + daemon) |\n|---|---|---|\n| USB in to Maschine | 240-272 frames = 5.4-6.2 ms | 368-528 = 8.3-12.0 ms |\n| Maschine to USB out | about 432 = 9.8 ms | about 688 = 15.6 ms |\n| Built-in output, added | 0 | 256 = 5.8 ms |\n| Built-in input, added | 0 | 128-256 = 2.9-5.8 ms |\n| USB in heard on built-in out, total | 14.1-17.1 ms | 22.9-29.4 ms |\n\nV therefore slows the pads (+5.8 ms to the built-in output) even when no USB sound is used. P does not.\n\nCPU (model estimate, one direction, 96-tap filter): 2 channels about 1.7 %, 6 about 3.8 %, 12 about 6.9 % of one E3940 core. USB, wake-up and copying costs are extra and unmeasured.\n\nREUSE\n- For code you may want to ship closed or permissively: PipeWire's MIT-licensed spa/utils/dll.h plus its native resampler, or libsamplerate (BSD-2, already in the developer image).\n- If GPLv3 is acceptable: zita-resampler's VResampler plus the zita-ajbridge control code, the closest match.\n- For later Elektron work, Overwitch (GPLv3) already contains this loop and lists the Analog Four MKII, Syntakt and Digitone II as supported. It mentions a Tonverk protocol version, but Tonverk is not in the supported list I read.\n- alsaloop is fine as a first bench test but not as the product: it corrects only every 15 seconds.\n\nRECOMMENDATION\n- From this angle P is the better first build. It leaves the built-in path untouched.\n- If V is needed for native channels, clock snd-aloop from hw:Plus so only the USB side is resampled. Its ticks then run in an ordinary kernel worker that Maschine's real-time threads can delay, so test that first.\n- A third option deserves a check: a custom ALSA ioplug PCM loaded inside Maschine's process. In theory it gives V's native channels at P's latency. It only works if Maschine can be made to open a PCM that is not a hardware card, which is unknown.",
+   "findings": [
+    {
+     "claim": "Reference control loop (zita-ajbridge): a DLL in the ALSA thread (0.1 Hz) smooths period timestamps. The consumer side computes delay error = queue count + interpolated ALSA position + resampler inpdist() - target. The error passes two low-pass stages at 20x loop bandwidth and an integrator, then sets the ratio. Bandwidth is 1.0 Hz for 4 s, then 0.05 Hz. The first error is removed by skipping whole frames. The ratio is clamped to 0.95-1.05.",
+     "basis": "documented",
+     "evidence": "zita-ajbridge-0.8.4 source/alsathread.cc:38-42,190-210; source/jackclient.cc:213-224,485-542 (https://kokkinizita.linuxaudio.org/linuxaudio/downloads/zita-ajbridge-0.8.4.tar.bz2). Theory: https://kokkinizita.linuxaudio.org/papers/adapt-resamp.pdf, which says monitoring the buffer fill 'won't work', and reports settling in about 15 s, then under 0.5 degrees peak-to-peak at 1 kHz.",
+     "impact": "This is the algorithm to copy or re-implement in P or V. It needs only a monotonic timestamp and frame counts per period, which a plug-in thread or a daemon can both supply. Allow about 15 s for full settling after start or an xrun."
+    },
+    {
+     "claim": "In P the consumer timestamp is taken when Maschine calls process(), which can move around inside the period. The slow loop is designed to tolerate this, but each device must be read once per block by a shared in-process object, not once per plug-in instance.",
+     "basis": "inferred",
+     "evidence": "The paper requires delay to stay stable whether the client runs early or late in the cycle (adapt-resamp.pdf, section 2). Maschine runs its engine on an ALSA thread plus three workers (C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:43). Whether multi-out or non-stereo buses reach a custom VST is unknown (C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180).",
+     "impact": "If only stereo buses work, 6 inputs means 3 plug-in instances sharing one device thread and one resampler."
+    },
+    {
+     "claim": "Without correction, a 100 ppm clock difference slips one frame every 0.23 s and a full 128-frame period every 29 s. At 20 ppm it is 1.1 s and 145 s.",
+     "basis": "inferred",
+     "evidence": "Arithmetic: 1e6/(ppm x 44100) s per frame, x128 per period. 100 ppm and 20 ppm are illustrative values, not measurements of the Maschine+ or the bento.",
+     "impact": "Simply opening both cards will click regularly. ALSA 'multi' is not a fix: I saw no resampling or drift handling in a keyword search of pcm_multi.c (https://raw.githubusercontent.com/alsa-project/alsa-lib/master/src/pcm/pcm_multi.c)."
+    },
+    {
+     "claim": "alsaloop corrects drift once every 15 s, in steps of 1/(4 x rate) or twice that, i.e. 5.7 or 11.3 ppm at 44.1 kHz. It uses libsamplerate, or a driver rate control where one exists. Its default latency is 10 ms.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/alsa-project/alsa-utils/master/alsaloop/pcmjob.c lines 1366 (sync_point = rate * 15), 1666 (pitch_delta), 1981-2010; alsaloop.c:142 (10000 us). These are from current master, not the image's exact version. The developer image's /usr/bin/alsaloop links libsamplerate.so.0.",
+     "impact": "At an assumed 100 ppm offset it needs about 9 steps (135 s) and I estimate a transient slip of roughly 300 frames (7 ms), more than a low-latency buffer holds. I also found no channel-mapping option to merge two cards into one multichannel loopback. Use it for a quick proof of V, not as the final daemon."
+    },
+    {
+     "claim": "JACK alsa_in and netadapter use a windowed-average PI loop on the delay, with the ratio quantised to 1e-4 (100 ppm) steps. netadapter creates one libsamplerate state per channel and its quality level 0 is linear interpolation.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/jackaudio/jack2/v1.9.14/example-clients/alsa_in.c lines 58-62, 396-425, 778. https://raw.githubusercontent.com/jackaudio/jack2/develop/common/JackFilters.h lines 226-268. JackLibSampleRateResampler.cpp in the same directory (SRC_LINEAR case 0). Author's comparison: https://kokkinizita.linuxaudio.org/linuxaudio/zita-ajbridge-doc/quickguide.html plots zita on a 2-degree axis and alsa_in on a 1000-degree axis.",
+     "impact": "Do not reuse this control loop. It is the older, audibly weaker approach, and the code is tied to JACK."
+    },
+    {
+     "claim": "PipeWire uses a compact DLL of the same type with adaptive bandwidth (0.128 Hz maximum, 0.001 Hz minimum for ALSA), feeding an interpolated polyphase resampler with a 48-tap default and SSE/SSSE3 code. PulseAudio module-loopback instead readjusts once per second with a 200 ms default latency.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/PipeWire/pipewire/master/spa/include/spa/utils/dll.h; spa/plugins/alsa/alsa-pcm.c:23,3143-3245; spa/plugins/audioconvert/resample-native.c:39-45. https://raw.githubusercontent.com/pulseaudio/pulseaudio/master/src/modules/module-loopback.c lines 62, 72, 280-345.",
+     "impact": "PipeWire's dll.h is about 60 lines and self-contained, so it is the easiest loop to lift. PulseAudio's approach is unsuitable for live playing."
+    },
+    {
+     "claim": "Licences: zita-ajbridge and zita-resampler are GPLv3 or later. alsaloop is GPLv2 or later in its source header (the image labels it GPL-2.0-only). libsamplerate 0.2.x is BSD 2-clause. PipeWire's dll.h and native resampler are MIT, but its ALSA plug-in is LGPL. PulseAudio's module and soxr are LGPL 2.1 or later. Overwitch is GPLv3 or later.",
+     "basis": "documented",
+     "evidence": "File headers in zita jackclient.cc:1-18 and vresampler.cc:1-18; pcmjob.c header; /root/maschine-img/rootfs/usr/share/common-licenses/alsa-utils-alsaloop/generic_GPL-2.0-only; https://raw.githubusercontent.com/libsndfile/libsamplerate/master/COPYING; https://raw.githubusercontent.com/PipeWire/pipewire/master/LICENSE; https://raw.githubusercontent.com/chirlu/soxr/master/LICENCE; ow_resampler header at https://raw.githubusercontent.com/dagargo/overwitch/master/src/resampler.c.",
+     "impact": "Private use is unrestricted. If P is distributed with zita code inside, the plug-in must be offered under GPLv3, and loading GPL code into a proprietary host is a legal grey area worth avoiding (inference, not legal advice). A separate V daemon can be GPL without that host question. MIT or BSD code avoids it for both."
+    },
+    {
+     "claim": "Filter delay at 44.1 kHz: zita half-length 16/32/48 = 0.36/0.73/1.09 ms. zita's automatic choice at 44.1 kHz is 48. libsamplerate fastest/medium/best = about 19/46/143 samples = 0.44/1.04/3.24 ms.",
+     "basis": "documented",
+     "evidence": "zita-a2j.cc:216-223, rqual = 6.7*44100/(44100-38000) = 48. libsamplerate 0.2.2 src/*_coeffs.h: 2464/128, 22438/491, 340239/2381 coefficients per increment. The ms figures are my division by 44.1.",
+     "impact": "The resampler is only about 1 ms of the total. Most added latency is period buffering, so shrinking the USB-side period helps more than a shorter filter."
+    },
+    {
+     "claim": "Design P, USB in to process(): target = USB period + host period + filter = 64+128+48 = 240 frames = 5.44 ms, or 272 = 6.17 ms allowing half a USB period of wake-up lateness. With 128-frame USB periods it is 304 = 6.89 ms.",
+     "basis": "inferred",
+     "evidence": "Formula from zita-a2j.cc:208-212 and jackclient.cc:161-169 (delay = t_alsa + t_jack + inpsize/2), and the paper's minimum A2J = Tres + 2TJ + (1+c)TA. The kernel makes capture URBs no longer than 1 ms (https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/usb/endpoint.c, 'make capture URBs <= 1 ms').",
+     "impact": "The built-in path gains zero latency in P. Whether a 64-frame USB period is stable beside Maschine is untested."
+    },
+    {
+     "claim": "Design P, plug-in to USB out: filter 48 + host period 128 + two USB periods 128 = 304 frames = 6.89 ms, plus up to one more ALSA buffer (128 frames, 2.9 ms) already queued in USB transfers because lowlatency=0. Total about 432 frames = 9.8 ms.",
+     "basis": "inferred",
+     "evidence": "Paper's minimum J2A = Tres + 2TJ + 2TA, less one host period for the host's own side. In kernel 5.15.189, sound/usb/pcm.c:614-630 and 674-677 start the endpoint at prepare when lowlatency is off, and sound/usb/endpoint.c sizes the URB queue to the whole ALSA buffer. The image sets 'options snd_usb_audio lowlatency=0' in /root/maschine-img/rootfs/etc/modprobe.d/snd_usb_audio.conf.",
+     "impact": "USB output carries a hidden extra buffer. Reloading the module with lowlatency=1 might recover about 3 ms, but it would also affect hw:Plus and departs from NI's setting."
+    },
+    {
+     "claim": "The same model puts the built-in output at 384-512 frames (8.7-11.6 ms) after Maschine writes a block, which is consistent with NI's measurement of about 12 ms from panel report to sound at 48 kHz.",
+     "basis": "inferred",
+     "evidence": "Model: 128-256 frames waiting in the ring plus up to 256 in flight; plus up to 128 frames waiting for the next period, at 48 kHz that is about 9-13 ms. NI's measurement: C:/Users/rjrom/maschine/vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/audio.md:72-78.",
+     "impact": "USB in heard on the built-in outputs: P = (240 to 240) + (384 to 512) = 624-752 frames = 14.1-17.1 ms, before converter delay. This is the number a player would feel when monitoring through Maschine."
+    },
+    {
+     "claim": "Design V with snd-aloop: a block Maschine writes sits behind one queued period, so the loop adds 2 periods = 256 frames = 5.80 ms to the built-in output. The built-in input gains 1-2 periods = 2.9-5.8 ms. Round trip through the built-in jacks grows by 8.7-11.6 ms. USB in becomes 240-272 + 128-256 = 368-528 frames = 8.3-12.0 ms. USB out becomes 256+432 = 688 frames = 15.6 ms.",
+     "basis": "inferred",
+     "evidence": "snd-aloop copies exactly one period from the playback to the capture side at each tick in timer mode (https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/drivers/aloop.c, loopback_snd_timer_period_elapsed). Assumes Maschine keeps 128/256 on the loopback and the daemon answers within the same tick; otherwise add 128 frames (2.9 ms).",
+     "impact": "V penalises pads, sampling and headphone monitoring on the built-in jacks. USB in to built-in out totals 1008-1296 frames = 22.9-29.4 ms. If Maschine accepts 64/128, the loopback part halves."
+    },
+    {
+     "claim": "snd-aloop can be clocked by hw:Plus with the timer_source module parameter (for example Plus,0,0 for playback). The loopback then shares the built-in clock exactly, so V needs resampling only on the USB side. Period size and rate must match hw:Plus exactly, otherwise the loop stops with an error.",
+     "basis": "documented",
+     "evidence": "aloop.c (v5.15.189): timer_source parameter, loopback_parse_timer_id, loopback_snd_timer_check_resolution. sound/core/pcm_timer.c:103-107 gives subdevice = (number << 1) | stream. modinfo of the rootfs snd-aloop.ko lists timer_source, and boot/config-5.15.189 has CONFIG_SND_PCM_TIMER=y. The 'only one resampler' conclusion is my inference.",
+     "impact": "The built-in channels stay bit-exact and half the resampling disappears. Without it, snd-aloop uses a jiffies timer (1 ms steps at HZ=1000) and drifts against both cards."
+    },
+    {
+     "claim": "Risk for V: with timer_source, snd-aloop's ticks are delivered from an ordinary high-priority kernel workqueue, not a real-time thread. Maschine's SCHED_FIFO 84-85 threads would pre-empt it on a busy core.",
+     "basis": "inferred",
+     "evidence": "https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/core/timer.c, snd_timer_interrupt ends with queue_work(system_highpri_wq, ...) for slow callbacks. The aloop.c comment says it deliberately does not set SNDRV_TIMER_IFLG_FAST, to avoid a deadlock. Thread priorities: C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:43.",
+     "impact": "Dropouts could appear only under heavy projects, which is the hardest kind to diagnose. This is the main technical argument against V with stock snd-aloop. P does not depend on this path."
+    },
+    {
+     "claim": "In jiffies mode snd-aloop offers a rate control, 'PCM Rate Shift 100000', range 80000-120000 (10 ppm steps). The daemon could steer the virtual card to follow hw:Plus without resampling the built-in channels.",
+     "basis": "documented",
+     "evidence": "aloop.c v5.15.189 lines 1334-1364 and 1501. alsaloop uses the same control in its playshift/captshift modes (alsaloop.1, EXAMPLES). Use for hw:Plus is my inference.",
+     "impact": "A fallback if timer_source proves unreliable, at the cost of 1 ms timer granularity and more margin."
+    },
+    {
+     "claim": "For design G, the image's gadget driver exposes 'Capture Pitch 1000000', so for audio from the computer to Maschine+ the clock can be corrected through USB feedback instead of resampling. No matching playback pitch control is present in this kernel version.",
+     "basis": "documented",
+     "evidence": "strings on /root/maschine-img/rootfs/lib/modules/5.15.189-rt87-yocto-preempt-rt/kernel/drivers/usb/gadget/function/u_audio.ko shows only 'Capture Pitch 1000000'. https://raw.githubusercontent.com/gregkh/linux/v5.15.189/drivers/usb/gadget/function/u_audio.c:949. alsaloop's pcmjob.c:1070-1073 can drive such a control.",
+     "impact": "G may need resampling in at most one direction. It does not solve the goal of using the built-in and USB device audio together."
+    },
+    {
+     "claim": "Estimated resampler CPU on one E3940 core at 44.1 kHz, per direction. 96 taps: 2 ch 1.7 %, 6 ch 3.8 %, 12 ch 6.9 % (50, 110, 200 us per 128-frame block of 2902 us). 64 taps: 1.2 %, 2.7 %, 4.9 %.",
+     "basis": "inferred",
+     "evidence": "I wrote a small SSE kernel with the same arithmetic as interpolated-polyphase resamplers and ran llvm-mca -mcpu=goldmont. It gave 9 cycles per 4 coefficients and 14 cycles per 8 taps per channel. Per frame: (taps/4)x9 + ch x ((taps/8)x14+20) + 30, then x 44100 / 1.6 GHz. LLVM applies its older Silvermont model here, and cache misses are ignored. The same kernel on this PC's i7-1165G7 took 0.9-1.1 % of a core for 12 ch at 96 taps. Files: C:/Users/rjrom/AppData/Local/Temp/claude/s/915429418129/scratchpad/drift/bench/k.c",
+     "impact": "CPU should not rule out either design, even at 12 channels. One multichannel resampler matters: the coefficient work is shared, so 12 channels cost about 4 times 2 channels, not 6 times. Keep one block's resampling spread out or off Maschine's worker threads if projects are heavy."
+    },
+    {
+     "claim": "I found no published CPU figures for these resamplers on an Atom-class CPU. zita's author claims it is faster than libsamplerate at equal quality. libsamplerate's inner loop is plain C in double precision and interpolates a coefficient for every tap.",
+     "basis": "documented",
+     "evidence": "https://kokkinizita.linuxaudio.org/linuxaudio/zita-resampler/resampler.html; https://raw.githubusercontent.com/libsndfile/libsamplerate/0.2.2/src/src_sinc.c (calc_output_quad). The search for Atom benchmarks returned none.",
+     "impact": "My percentages do not apply to libsamplerate. Expect it to cost more, by an amount only a device test will show."
+    },
+    {
+     "claim": "For the Elektron phase, Overwitch already implements this loop, taken from the zita code, with libsamplerate. Its target delay is 2 x USB transfer + 1.5 x host period, and 10 blocks is its recommended minimum. It lists Analog Four MKII, Syntakt and Digitone II as supported.",
+     "basis": "documented",
+     "evidence": "https://raw.githubusercontent.com/dagargo/overwitch/master/src/dll.c lines 47-208 (target_delay at 194); README.md lines 14, 106 and 513 (protocol version 3, 'Used by Tonverk'). Tonverk does not appear in the supported list at line 14.",
+     "impact": "With 7 frames per block (my recollection of the Overbridge 2 format, not verified here) the target would be (2x70 + 1.5x128)/48 = 6.9 ms. Building the bridge with a replaceable device backend lets the same loop and resampler serve Overbridge later."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "Will Maschine list and open a virtual card (snd-aloop) or a non-hardware ALSA PCM (ioplug) as its audio interface, and at which period and buffer?",
+     "howToTest": "With the device on and the owner's agreement, load snd-aloop, look in Settings > Audio, select it, then read /proc/asound/Loopback/pcm*/sub*/hw_params. For an ioplug, define a test PCM and check whether it appears. Also confirm snd-aloop.ko exists on the release image, since only the developer image was inspected."
+    },
+    {
+     "question": "Does snd-aloop clocked from hw:Plus keep steady ticks while Maschine's real-time threads are busy?",
+     "howToTest": "Load with timer_source=Plus,0,0 at 128-frame periods. Run a heavy project, log capture wake-up times on the loopback for 10 minutes, and count xruns. Compare with the default jiffies timer. Note that hw:Plus must be running, opened by the daemon, for ticks to occur."
+    },
+    {
+     "question": "What is the real clock difference between the Maschine+ and the bento, and how noisy are the period timestamps?",
+     "howToTest": "Capture from both cards at once for 10 minutes, logging frame count against CLOCK_MONOTONIC each period. Fit a line to each; the slope ratio gives ppm and the residuals give jitter. Two arecord-style readers are enough while Maschine is stopped."
+    },
+    {
+     "question": "Which sample rates, formats, speed and sync type does the bento support? I could not confirm its specifications online.",
+     "howToTest": "Plug it in and read /proc/asound/bento/stream0. If it is 48 kHz only, the same resampler also does the 48 to 44.1 kHz conversion, or Maschine could run at 48 kHz."
+    },
+    {
+     "question": "Is a 64-frame USB period (2 or 3 periods) stable on the external card beside Maschine, given the shared USB interrupt priority?",
+     "howToTest": "Run a capture and playback loop on the USB card at SCHED_FIFO 70-80 with 64x2, 64x3 and 128x2 while Maschine plays a heavy project. Count xruns on both cards for at least 10 minutes."
+    },
+    {
+     "question": "What do the resamplers really cost on the E3940?",
+     "howToTest": "Build the test kernel k.c, PipeWire's native resampler and libsamplerate for the device. Time 2, 6 and 12 channels at 128-frame blocks, pinned to one core, first idle and then with Maschine running. Record mean and worst block."
+    },
+    {
+     "question": "What is the true round-trip latency of P and V? The table is arithmetic, not measurement.",
+     "howToTest": "Loop a cable from a built-in output to a USB input and back, send a click, and measure sample offset. Repeat 10 restarts to check that the delay is the same each time. Subtract the built-in-only loop to isolate the added part."
+    },
+    {
+     "question": "Can a custom VST3 receive more than a stereo bus, and is process() called exactly once per block for every instance, including muted or idle ones?",
+     "howToTest": "Build a logging plug-in that records bus layouts, block sizes, thread IDs and CLOCK_MONOTONIC for each call. Test mute, transport stop, sound and group placement, and several instances."
+    },
+    {
+     "question": "Can Maschine's plug-in process open a second USB sound card and start a real-time thread?",
+     "howToTest": "User ni-maschine is in group audio, so opening should work. Confirm from the logging plug-in with snd_pcm_open on the USB card and pthread_setschedparam at FIFO 70-80, and log the error codes. Check the service's LimitRTPRIO on the release image."
+    }
+   ]
+  },
+  {
+   "key": "elektron",
+   "summary": "All five devices have a class-compliant USB audio mode, so the stock snd-usb-audio driver should handle basic audio without Overbridge. I found no proof for this exact kernel, and the device was off.\n\nClass-compliant channels, as seen by the host:\n- Analog Four MKII, Syntakt, Digitone II: the manuals' left/right routing implies 2 in / 2 out. The ALSA dump I found, from the sibling Digitakt, shows 48 kHz only, S32_LE.\n- Tonverk: fixed 48 kHz. The channel count is uncertain; one review says \"4-In/2-Out\".\n- bento: 6 in / 2 out, documented by 1010music since firmware 1.5. Native rate is 48 kHz; its USB rate list is not documented.\n\nIndividual Elektron tracks need Overbridge mode, which is a separate USB CONFIG setting that excludes class-compliant audio. Overwitch, a reverse-engineered project, defines all four Elektron boxes:\n- Analog Four MKII: 8 channels to the host, 6 back.\n- Syntakt: 20 to the host, 8 back.\n- Digitone II: 42 to the host, 8 back.\n- Tonverk: 36 to the host, 2 back.\n\nMain risks:\n1. Linux playback TO Elektron boxes in class-compliant mode is often distorted, while recording FROM them works. The reported fix is snd_usb_audio implicit_fb=1. The module in NI's developer image has that option, and it can be set per card so hw:Plus is left alone.\n2. Elektron audio is 48 kHz and Maschine runs at 44.1 kHz. Resampling is needed for the rate as well as for clock drift.\n3. Overwitch has an open, unresolved crackling report for the Digitone II's 42-channel stream. Its Tonverk support was only merged in November 2026.\n\nOverwitch's core library has no JACK calls. It takes ring buffers, a clock and a priority function from the caller, and the caller sets the sample rate and block size. It could therefore sit in either the plug-in (P) or the daemon (V). Most of it is GPLv3-or-later; only engine.c and engine.h are MIT. Raw USB access needs a udev rule for vendor 1935, because the image's default leaves the device writable by root only.\n\nMy reading: start with class-compliant capture from bento, or from one Elektron box, through ALSA. It needs no new permission and tests the drift correction both designs depend on. Treat Overbridge multitrack as a later stage. For that stage a separate daemon looks safer than a plug-in, because a USB fault would not take Maschine down and the GPL code stays in its own process.",
+   "findings": [
+    {
+     "claim": "Analog Four MKII, Syntakt and Digitone II each have a class-compliant mode, USB CONFIG > USB AUDIO/MIDI. It cannot be active at the same time as OVERBRIDGE.",
+     "basis": "documented",
+     "evidence": "Analog Four MKII manual OS1.56 p.20 and p.69 (https://www.elektron.se/media/2026/10/Analog-Four-MKII-User-Manual_ENG_OS1.56_260930.pdf); Syntakt manual OS1.42 p.27 and p.82 (https://www.elektron.se/media/2026/10/Syntakt-User-Manual_ENG_OS1.42_260930.pdf); Digitone II manual OS1.12 p.20 and p.80 (https://www.elektron.se/media/2026/11/Digitone-2-User-Manual_ENG_OS1.12_261125.pdf). All say selecting one mode disables the other two. Overwitch's hwdb lists different USB product IDs per mode, e.g. Digitone II 1034 Audio/MIDI and 0B34 Overbridge (overwitch/udev/91-usb-elektron.hwdb).",
+     "impact": "The owner chooses per device: simple stereo through ALSA, or multitrack through Overbridge. Software must recognise the two product IDs as different devices."
+    },
+    {
+     "claim": "In class-compliant mode these three boxes carry one stereo pair each way. The source of the outgoing pair is selectable, so two separate mono sources can be sent left and right.",
+     "basis": "inferred",
+     "evidence": "The manuals state no channel count. The routing menus offer MAIN, EXT, or an L/R choice: Analog Four MKII p.67 (VOICE 1-4, L:V1-3/R:V2-4); Syntakt p.79 (tracks 9-12 only for individual tracks); Digitone II p.78 (L:T1-16/R:T1-16). The Overwitch author describes standard USB audio as 2 inputs and 2 outputs against Digitone II's Overbridge stream (https://github.com/dagargo/overwitch/issues/111, comment 2026-09-30). A forum post says the same of the Digitakt II (https://www.elektronauts.com/t/215600, post 2).",
+     "impact": "Class-compliant mode gives stereo, or two mono tracks, per box. It does not replace Overbridge multitrack."
+    },
+    {
+     "claim": "Elektron class-compliant audio is expected to be 48 kHz only. An ALSA dump from the sibling Digitakt shows 2 channels, S32_LE, rate fixed at 48000.",
+     "basis": "inferred",
+     "evidence": "Dump: https://www.elektronauts.com/t/198727 post 2. A Syntakt user reports that the device refused other parameters than 48 kHz / 32-bit (https://www.elektronauts.com/t/183672 post 3). The Analog Four MKII (p.85), Syntakt (p.89) and Digitone II (p.87) manuals list 48 kHz 24-bit converters. I found no ALSA dump from the Analog Four MKII or Digitone II, and no Elektron statement of the USB rate.",
+     "impact": "With Maschine at 44.1 kHz, the bridge must convert 48 to 44.1 kHz and track drift. Opening the device at 44.1 kHz should be expected to fail."
+    },
+    {
+     "claim": "Tonverk has a class-compliant USB AUDIO/MIDI mode and, since OS 1.4.0, a separate Overbridge mode for multitrack audio only. A fix for class-compliant streaming that was unstable with certain hosts is in the OS 1.4.1-to-1.5.0 list.",
+     "basis": "documented",
+     "evidence": "Tonverk manual OS1.5.1 p.24 and p.83 (https://www.elektron.se/media/2026/12/Tonverk-User-Manual_ENG_OS1.5.1_261209.pdf); release notes (https://www.elektron.se/release-notes/tonverk-os-release-notes), sections 1.3.3 to 1.4.0 and 1.4.1 to 1.5.0.",
+     "impact": "Update Tonverk to OS 1.5 or later before testing either mode."
+    },
+    {
+     "claim": "Tonverk's class-compliant mode is reported as a 4-in/2-out interface fixed at 48 kHz. This comes from one review; Elektron's manual gives no channel count.",
+     "basis": "documented",
+     "evidence": "bonedo review: 'ein 4-In/2-Out-Audiointerface' and 'nur fix mit 48kHz im USB-Class-Compliant-Mode' (https://www.bonedo.de/artikel/elektron-tonverk-test-polyphoner-sampler-groovebox/). The review does not say whether 'in' is from the host's side or Tonverk's.",
+     "impact": "Do not design around four channels until the device has been read."
+    },
+    {
+     "claim": "The 1010music bento sends three stereo signals (mirroring analog outputs 1-3) and receives one stereo signal over USB. That matches the 6 inputs / 2 outputs given in the task. USB audio arrived with firmware 1.5.",
+     "basis": "documented",
+     "evidence": "bento manual 1.6.8 p.24 (https://1010music.com/wp-content/uploads/2026/12/bento-1.6.8-manual-2026-12-07.pdf); release notes 1.5.30 p.2 and p.4 (https://1010music.com/wp-content/uploads/2026/07/Bento-Release-notes-v-1.5.30-2026-07-17.docx.pdf). The manual says to use the DEVICE port for a computer, that bento then draws power from the host, and that a power/data splitter is supplied.",
+     "impact": "bento is the best first test: six useful capture channels with no Overbridge. Use its DEVICE port, and the splitter if Maschine+'s USB port cannot power it or there is noise."
+    },
+    {
+     "claim": "bento's native sample rate is 48 kHz, so its USB stream is probably 48 kHz.",
+     "basis": "inferred",
+     "evidence": "The same manual says bento supports sample rates up to 48 kHz and calls 48 kHz its native sample rate. That passage concerns sample files. Neither the manual nor the 1.5.30 notes give a USB audio rate in the lines I searched, and neither uses the words 'class compliant' there. The task says it already enumerates as hw:bento.",
+     "impact": "Plan for 48 to 44.1 kHz conversion here too, and confirm from /proc/asound."
+    },
+    {
+     "claim": "On Linux, playback from the host TO Elektron boxes in class-compliant mode is often slow and distorted, while recording FROM them works. It depends on the machine and USB port. Enabling implicit feedback is the reported fix.",
+     "basis": "documented",
+     "evidence": "https://www.elektronauts.com/t/198727: post 2 (arecord fine, aplay about 2.7 times slow), post 5 (depends on USB bus), post 9 (implicit_fb=1 fixes it), post 17 (per-device kernel patch tested on Digitakt, Digitakt II, Digitone, Digitone Keys, Digitone II, Syntakt, Analog Heat MK2), post 18 (second confirmation). A Tonverk user said implicit_fb=1 alone was not enough and forcing 48 kHz helped, though not in every case (https://www.elektronauts.com/t/242718 posts 1-2). Analog Four MKII is not on the tested list.",
+     "impact": "Capture from Elektron boxes is the low-risk direction. Sending audio back to them may need a driver option, so test the directions separately."
+    },
+    {
+     "claim": "The fix can be applied on NI's kernel without rebuilding it, and to one card only. The driver source for 5.15.189 has no built-in Elektron entry, so it will not be automatic.",
+     "basis": "inferred",
+     "evidence": "snd-usb-audio.ko in the developer rootfs (lib/modules/5.15.189-rt87-yocto-preempt-rt/kernel/sound/usb/) lists implicit_fb as 'array of bool' and quirk_flags as 'array of uint'. In stable v5.15.189, sound/usb/card.c:641 and 656-657 apply them per card index, and usbaudio.h:200 defines the implicit-feedback flag as bit 17. A search for vendor 1935 in v5.15.189 quirks.c and implicit.c, and in current mainline, found nothing. The rootfs already sets 'options snd_usb_audio lowlatency=0' (etc/modprobe.d/snd_usb_audio.conf). The release image was not checked.",
+     "impact": "hw:Plus is itself a USB Audio Class 2 device (docs/maschine-plus/platform.md:253). The option must therefore target only the Elektron card's index, not every card. The parameters are read-only at run time (mode 0444), so changing them needs a module reload or reboot, which interrupts the built-in audio."
+    },
+    {
+     "claim": "Overwitch defines all four Elektron boxes. Channels to host / from host: Analog Four MKII 8/6, Syntakt 20/8, Digitone II 42/8, Tonverk 36/2.",
+     "basis": "documented",
+     "evidence": "Counted from overwitch/res/devices.json. Analog Four MKII: main L/R, 4 synth tracks, input L/R. Syntakt: main, 12 mono tracks, analog FX, delay/reverb, inputs. Digitone II: main, 16 stereo tracks, delay, reverb, chorus, inputs. Tonverk: main, 8 stereo tracks, 4 stereo buses, 3 stereo sends, inputs A/B, click/preview. The README introduction omits Tonverk, but its protocol section lists it as version 3.",
+     "impact": "These are the channel counts a later multitrack project must carry. One Digitone II alone needs 42 channels of resampling if every track is used."
+    },
+    {
+     "claim": "Overwitch's engine and resampler do not call JACK. The JACK code sits in jclient.c, and the library is built separately as liboverwitch.",
+     "basis": "documented",
+     "evidence": "src/Makefile.am: OVERWITCHLIB_FILES is engine, dll, utils, overwitch and resampler, linked against libusb-1.0, json-glib and libsamplerate. JACK headers are included only in jclient.c and jclient.h. src/overwitch.h struct ow_context takes the caller's ring-buffer functions, get_time and set_rt_priority. ow_resampler_start takes the sample rate and buffer size. main-record.c:332-339 runs the engine with no resampler (dll = NULL).",
+     "impact": "It can be embedded in a plug-in or a daemon by writing a small replacement for jclient.c. json-glib is only used to read device definitions and could be replaced by a fixed table."
+    },
+    {
+     "claim": "The resampler is designed to run at a host rate other than 48 kHz, including 44.1 kHz. It measures the ratio between the device clock and the host callback clock continuously.",
+     "basis": "inferred",
+     "evidence": "src/resampler.c: ow_resampler_start passes the host rate into ow_dll_host_reset together with OB_SAMPLE_RATE (48000.0, overwitch.h:29); read_audio uses src_callback_read with that ratio. BOOTING_PERIOD_US is 3 s and TUNING_PERIOD_US is 4 s, so audio starts after at least about 7 s. For version 3 (Tonverk), the host-to-device ratio is a fixed 48000/host rate and is not drift-corrected (ow_resampler_set_ratios_from_dll). I did not run it.",
+     "impact": "The control method suits both designs for any USB source, not only Overbridge. Expect several seconds of lock-in after connecting. Audio sent to Tonverk could slowly overrun or underrun its buffer."
+    },
+    {
+     "claim": "Some of Overwitch's state is global, so running two devices in one process is not clean as written.",
+     "basis": "inferred",
+     "evidence": "src/resampler.c:380 has a function-static h2o_acc accumulator shared by every resampler in the process, and src/engine.c:134 has a file-static v3_clock_fifo. overwitch-service does run several devices in one process; I found no report of a fault from this.",
+     "impact": "For several Elektron boxes at once, move this state into the per-device struct or run one process per device."
+    },
+    {
+     "claim": "USB transfer size sets the Overbridge latency floor. Version 2 devices use blocks of 7 frames and 6 to 24 blocks per transfer (default 24): 0.9 ms to 3.5 ms per transfer at 48 kHz.",
+     "basis": "documented",
+     "evidence": "src/overwitch.h:32 and 50-52; latency minimum equals frames_per_transfer (src/engine.c:1571-1572). The README recommends at least 10 blocks because lower values can make the device unresponsive, and states theoretical minimum latency as device frames plus JACK buffer frames plus an unknown resampler amount. Its sample log shows about 3.0 ms device-to-host with 12 blocks and a 128-frame buffer. The README also says 2 to 32 blocks are allowed, which disagrees with the code's 6 to 24.",
+     "impact": "Roughly 3 to 7 ms on top of Maschine's own buffering is a realistic planning range for these devices; that range is my estimate. It must be measured on the Atom."
+    },
+    {
+     "claim": "Default 24-block transfers from device to host are 6,144 bytes (Analog Four MKII), 14,208 (Syntakt) and 24,288 (Digitone II). The steady rates are about 1.8, 4.1 and 6.9 MB/s. Tonverk is also about 6.9 MB/s.",
+     "basis": "inferred",
+     "evidence": "Calculated from track sizes in devices.json plus the 32-byte block header and 7 frames per block (src/engine.h protocol comment). Tonverk uses 868-byte nominal packets of 6 frames, with three transfers queued (src/engine.c framing comment; engine.h OB3_TRANSFERS 3). Versions 2 and 2.1 submit one interrupt transfer per direction and resubmit it from the callback (engine.c prepare_cycle_in_v2, prepare_cycle_out_v2).",
+     "impact": "One box is well under USB 2.0's 480 Mbit/s. The concern is timing: with only one transfer in flight, a late USB thread can lose audio. That thread needs real-time priority."
+    },
+    {
+     "claim": "Overbridge on Linux is not proven solid for the two largest devices. A Digitone II user has constant crackling on all tracks that is still unresolved, and Tonverk support is new.",
+     "basis": "documented",
+     "evidence": "https://github.com/dagargo/overwitch/issues/111 (open; same box works on Windows; crackle is in overwitch-record files too; a fix tried on 2026-12-09 did not help). https://github.com/dagargo/overwitch/issues/109 calls Tonverk support experimental, with one other user reporting it works at a 256 buffer on OS 1.4.1; merged into master via #119. Against that, a forum user says Digitone II and Syntakt work with Overwitch (https://www.elektronauts.com/t/242718 post 1).",
+     "impact": "Start Overbridge work with Analog Four MKII or Syntakt, which use the older and simpler protocol. Leave Digitone II and Tonverk until later."
+    },
+    {
+     "claim": "Most of Overwitch is GPLv3 or later. Only engine.c and engine.h carry an MIT licence.",
+     "basis": "documented",
+     "evidence": "File headers: resampler.c, resampler.h, dll.c, overwitch.c and overwitch.h are GPLv3-or-later; engine.c and engine.h are MIT. COPYING is GPLv3. engine.c still includes the GPL header overwitch.h and calls functions from overwitch.c.",
+     "impact": "Private use is not restricted. If the work is published, anything linked with the resampler, including a plug-in, must be released under GPL-compatible terms; that licensing reading is mine, not legal advice. A separate daemon keeps this apart from the plug-in. Using only the MIT engine means writing a new resampler, clock loop and device table."
+    },
+    {
+     "claim": "With the developer image's rules, an ordinary user cannot use libusb on an Elektron device. A udev rule for vendor 1935 is needed.",
+     "basis": "inferred",
+     "evidence": "Rootfs lib/udev/rules.d/50-udev-default.rules:52 sets usb_device MODE 0664 with no general group, so only root can write, and libusb needs read/write access. I found no 1935 rule in the rootfs rules. Overwitch ships SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"1935\", MODE=\"0666\" (udev/91-usb-elektron.rules). A Tonverk user got LIBUSB_ERROR_ACCESS until adding a rule (issue 109). The Maschine service's listed capabilities do not include one that bypasses write permission (docs/sources/the-maschine-plus-system.txt:676).",
+     "impact": "A tighter rule than Overwitch's fits here: MODE=\"0660\", GROUP=\"audio\", since ni-maschine is in group audio (rootfs etc/group:23). A root daemon would not need it. ALSA access in class-compliant mode needs no rule, because sound devices already belong to group audio."
+    },
+    {
+     "claim": "Most of Overwitch's libraries are already in the developer image; json-glib is missing.",
+     "basis": "documented",
+     "evidence": "The rootfs has lib/libusb-1.0.so.0.2.0, usr/lib/libsamplerate.so.0.2.2 and usr/lib/libglib-2.0.so.0.7200.3. A search found no json-glib or JACK library. The libusb header reports API 0x01000108, older than the 0x0100010A that engine.c tests for; the older path skips a packet-size check.",
+     "impact": "Little to port: remove or bundle json-glib, and supply a replacement for the JACK client. Confirm the same libraries exist on the release image."
+    },
+    {
+     "claim": "The built-in interface also supports 48 kHz, so running everything at 48 kHz would remove the fixed 44.1/48 conversion but not the need for drift correction.",
+     "basis": "inferred",
+     "evidence": "docs/maschine-plus/platform.md:256 lists 44.1, 48, 88.2 and 96 kHz for hw:Plus. Separate USB devices have separate clocks, so they still drift. Whether Maschine itself can be set to 48 kHz on this unit is not something I checked.",
+     "impact": "Worth asking about: if Maschine can run at 48 kHz, resampling ratios stay very close to 1, which is simpler to check and may allow a cheaper resampler."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "What channel counts, formats and rates do the bento and each Elektron box offer in class-compliant mode on this kernel, especially Tonverk?",
+     "howToTest": "When the Maschine+ is on, set each box to USB AUDIO/MIDI, plug it in, and read /proc/asound/cards and /proc/asound/cardN/stream0. Nothing needs to be opened or played."
+    },
+    {
+     "question": "Does capture from an Elektron box run cleanly on Maschine+ while Maschine keeps hw:Plus?",
+     "howToTest": "With Maschine running, record 60 s from the Elektron card with arecord (S32_LE, 2 channels, 48000) over SSH. Listen to the file and check for overruns and for dropouts in Maschine."
+    },
+    {
+     "question": "Is playback to the Elektron boxes distorted on Maschine+, and does implicit feedback fix it?",
+     "howToTest": "Turn the monitors down, then run speaker-test to the Elektron card at 48000 S32_LE. If it is slow or garbled, set implicit_fb for that card's index only, reboot, and repeat. Check that hw:Plus still behaves normally."
+    },
+    {
+     "question": "Does the release image have the same udev rules, libusb, libsamplerate and snd-usb-audio options as the developer image?",
+     "howToTest": "On the device, list /etc/udev/rules.d and /etc/modprobe.d, look for libusb-1.0 and libsamplerate, and read /sys/module/snd_usb_audio/parameters."
+    },
+    {
+     "question": "How much CPU does resampling 8, 20 or 42 channels cost on the Atom E3940 alongside Maschine?",
+     "howToTest": "Build a small offline benchmark using libsamplerate at several quality settings with 128-frame blocks, and run it on the device with Maschine idle and then under load. Record the worst block time, not only the average."
+    },
+    {
+     "question": "Does Overbridge streaming stay clean on this PREEMPT_RT kernel, and does the Digitone II crackle appear?",
+     "howToTest": "After adding the udev rule, build only the engine and the recorder, and record 5 minutes from the Analog Four MKII or Syntakt at 24 blocks. Check for transfer errors and gaps in the sample counter, then repeat with Digitone II."
+    },
+    {
+     "question": "Can Maschine on this unit run at 48 kHz instead of 44.1 kHz?",
+     "howToTest": "Look for a sample-rate choice in Maschine's audio settings, and read /proc/asound/Plus/pcm0p/sub0/hw_params before and after changing it."
+    },
+    {
+     "question": "Can Maschine+'s USB ports power a bento and carry several devices on one controller?",
+     "howToTest": "Run lsusb -t with everything connected to see which devices share a bus. Use bento's power/data splitter first, then try without it, and check dmesg for over-current or reset messages."
+    }
+   ]
+  },
+  {
+   "key": "alternatives",
+   "summary": "RANKING\n1. P, the plug-in bridge. Maschine stays on hw:Plus and our code owns the USB card and resamples. Build it as one bridge library with two front ends: (P1) in-process ALSA for class-compliant devices such as the bento; (P2) the same code in a root daemon that feeds a thin plug-in over shared memory, needed later for Elektron/Overbridge over libusb.\n2. V, the virtual card. Best native feel, but it puts the built-in pads/outs behind extra buffering and behind a kernel timer path with poor priority. Keep it as a one-evening feasibility test, and as the fallback if Maschine will not take enough plug-in buses.\n3. G, the gadget. It solves a different problem (computer as host). It does not let Maschine use a second device, and Elektron boxes cannot plug into it because they are devices too. Defer it.\nNot recommended: the ALSA 'multi' plugin (no drift correction), adding JACK/PipeWire (not on any image, and still needs V's virtual card), LD_PRELOAD hooks inside Maschine (fragile).\nZero-code baseline: select the bento in Maschine and cable the rest, or use one larger interface.\n\nSCORES (my judgement, not measured; 5 = best)\nCriterion: P1 / P2 / V / G\n- Both I/O sets usable: 4 / 4 / 5 / 1\n- Native feel: 3 / 3 / 5 / 1\n- Latency of built-in I/O: 5 / 5 / 2 / 5\n- Latency of USB I/O: 3 / 3 / 3 / 3\n- Robustness: 3 (a crash takes Maschine down) / 4 / 2 / 3\n- Little work: 3 / 2 / 2 / 3\n- Survives system updates: 5 (plug-in on SD card) / 3 (unit lost, reinstall script in /ni) / 2 (module loading and unit lost) / 2\n\nWHY P WINS: every comparable project I found (JACK with alsa_in or zita-ajbridge, Zynthian hotplug, the norns OP-Z script, Overwitch) keeps one master card and resamples the second one at the edge. P is that pattern with Maschine as the master. V makes Maschine itself the client of an extra layer.\n\nCLOSE CALL: the choice depends on whether Maschine exposes extra outputs of a custom VST3, which is undocumented. If it does, each USB pair appears as an Input Source for other Sounds in the same Group. If not, use one plug-in instance per stereo pair, all sharing one bridge inside the process. Sampling should work through the sampler's internal Group/Master source rather than Ext. 1-4.\n\nVARIANT: swap the roles for class-compliant gear. Select the bento natively in Maschine and let the plug-in own hw:Plus. This suits multichannel sampling sessions, but pads are then monitored through the bridge, and it does not help Overbridge devices.\n\nFIRST TESTS ON THE DEVICE (release image; volume down, project saved)\nT0, common, 5 min: save 'cat /proc/asound/cards', /proc/asound/card*/stream0, 'lsusb -t' and 'modinfo snd-aloop'.\nT1, design P: Maschine playing on hw:Plus; over SSH record the bento with arecord for 10 min using its native format and rate from stream0. Look for xruns and Maschine crackles. Then load a small multi-out test VST3 and check the Source menu.\nT2, design V: 'modprobe snd-aloop', then see whether Loopback appears in SETTINGS > AUDIO. Select it and pipe arecord from the other loopback half into aplay on hw:Plus. This is crude and will drift, but it proves or kills the idea. Reselect the internal device, then rmmod; a reboot also clears it.\nT3, design G: on the developer image, build a uac2 gadget by hand in configfs and see whether a PC lists it. NI's own OTG tool offers no audio function.\nRun T1 first. Do T2 only for information, or if the multi-out test fails.",
+   "findings": [
+    {
+     "claim": "Prior art converges on one clock-master card with the second card adaptively resampled. JACK's FAQ warns that independent clocks drift and cause glitches, and recommends alsa_in, which resamples. zita-a2j/j2a does the same with a smoothly varying ratio and stable delay.",
+     "basis": "documented",
+     "evidence": "https://jackaudio.org/faq/multiple_devices.html ; https://man.archlinux.org/man/zita-a2j.1.en (default period 256 x 2; loop error settles after about 15 s; -S disables resampling only with a shared word clock). Read through a page summariser.",
+     "impact": "Supports design P, where Maschine on hw:Plus is the master. Any design without resampling or a shared clock will eventually click."
+    },
+    {
+     "claim": "The ALSA 'multi' plugin is in the image's alsa-lib 1.2.6.1, but it only links its slave cards and reports the smallest available frame count. It contains no drift correction.",
+     "basis": "documented",
+     "evidence": "Symbol _snd_pcm_multi_open in WSL /root/maschine-img/rootfs/usr/lib/libasound.so.2.0.0; alsa-lib v1.2.6.1 src/pcm/pcm_multi.c:331 (snd_pcm_link) and :466-477 (min avail): https://raw.githubusercontent.com/alsa-project/alsa-lib/v1.2.6.1/src/pcm/pcm_multi.c",
+     "impact": "Rules out an asoundrc aggregate of Plus and bento as a final design. That it would xrun or glitch over time is my inference from the code plus the JACK FAQ."
+    },
+    {
+     "claim": "Embedded precedent 1, Zynthian: it offers hotplug of extra USB audio interfaces. One card clocks JACK and each extra card runs sample-rate conversion. Users report a CPU cost, and one thread found zita-ajbridge troublesome with multiport devices, so alsa_in/out was kept.",
+     "basis": "documented",
+     "evidence": "https://discourse.zynthian.org/t/hotplug-usb-audio/10544 (and its pages 2-6), https://discourse.zynthian.org/t/multiple-sound-cards/10751 . CPU and zita details come from search-result excerpts, not from pages I read in full.",
+     "impact": "Shows the pattern works on small hardware, and that resampling many channels is the cost to measure on the Atom."
+    },
+    {
+     "claim": "Embedded precedent 2, norns: no built-in USB audio interface support, but the connect-opz script runs alsa_in/alsa_out beneath an unmodified norns audio stack.",
+     "basis": "documented",
+     "evidence": "https://github.com/xmacex/connect-opz ; https://monome.org/docs/norns/ (search-result excerpts)",
+     "impact": "A close analogue of P: the main application is unaware and the bridge sits at its edge."
+    },
+    {
+     "claim": "Embedded precedent 3, Akai MPC/Force: you choose the internal device or one class-compliant interface (up to 32 in/out). A 2021 forum post says both cannot be used together. I found no MPC/Force project that aggregates audio cards.",
+     "basis": "documented",
+     "evidence": "https://support.akaipro.com/en/support/solutions/articles/69000859194-mpc-series-class-compliant-audio-interface-support ; https://www.mpc-forums.com/viewtopic.php?p=1839640 (search excerpt only; direct fetch returned 403)",
+     "impact": "No ready-made groovebox solution to copy. Newer MPC firmware may differ; I did not confirm that."
+    },
+    {
+     "claim": "I found no report of anyone running Maschine+ built-in audio and a USB interface at the same time. Forum advice is to use one larger or multi-host interface. Several users report that external interfaces drop out and need reselecting, and one reports only 8 usable inputs.",
+     "basis": "documented",
+     "evidence": "https://community.native-instruments.com/discussion/287/send-all-maschine-plus-audio-channels-to-computer-via-usb and the 'Maschine+ compatible audio interfaces thread' (e.g. https://community.native-instruments.com/discussion/comment/62222). Search excerpts only; the pages returned no body text when fetched.",
+     "impact": "This would be new ground. Reported external-interface instability is another reason to keep Maschine on hw:Plus."
+    },
+    {
+     "claim": "Maschine's own routing has 8 input channels (4 stereo Ext. inputs) and 16 stereo outputs, mapped to whichever single interface is selected.",
+     "basis": "documented",
+     "evidence": "C:/Users/rjrom/maschine/docs/sources/manual_working-with-maschine-.txt:1010,1030,1036; C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676",
+     "impact": "Even a perfect virtual card gives at most 8 live input channels: Plus 2 + bento 6 fits exactly, but Elektron multitrack does not. This weakens V's main advantage for the later project."
+    },
+    {
+     "claim": "The manual says additional outputs of multi-output plug-ins appear as Input Source choices for other Sounds in the same Group. Whether this works for custom VST3s is not documented.",
+     "basis": "documented",
+     "evidence": "C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676; C:/Users/rjrom/maschine/docs/sources/manual_working-with-plug-ins.txt:1705; unknown stated at C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180",
+     "impact": "This is the deciding question for how native P feels. Test it before writing the bridge."
+    },
+    {
+     "claim": "Maschine's recorder has internal sources (Group and Master) besides the external stereo inputs, so audio from a bridge plug-in should be sampleable by selecting its Group.",
+     "basis": "inferred",
+     "evidence": "C:/Users/rjrom/maschine/device-export/3.7.3/Scripts/Maschine/Jam/LevelMeterControlsLooper.lua:42-47,118,130-137 (isInputMaster, isInputGroup, setInternalInputGroup, SOURCE_EXTERNAL_STEREO)",
+     "impact": "P likely supports sampling without Ext. inputs, with the limit that it captures the Group mix. The code is in the Jam folder; I did not confirm the same choice on the Maschine+ sampling page."
+    },
+    {
+     "claim": "snd-aloop is built for this kernel: up to 32 channels, 8-192 kHz, S32_LE, and a 'PCM Rate Shift' control (80000-120000) that a bridge can steer. It can also take its clock from a real card through timer_source.",
+     "basis": "documented",
+     "evidence": "WSL /root/maschine-img/rootfs/lib/modules/5.15.189-rt87-yocto-preempt-rt/kernel/sound/drivers/snd-aloop.ko (modinfo); Linux 5.15.y sound/drivers/aloop.c:56-57,1385-1424: https://raw.githubusercontent.com/gregkh/linux/linux-5.15.y/sound/drivers/aloop.c",
+     "impact": "V is technically possible. Clocked from Plus, only the USB side would need resampling. This is the developer image; presence on the release image is unconfirmed."
+    },
+    {
+     "claim": "snd-aloop's timing path is weak on this PREEMPT_RT system. By default it runs on jiffies (1 ms at HZ=1000). With timer_source, its callback is deliberately not 'fast' and runs from system_highpri_wq. Those kernel workers normally are not real-time threads, so Maschine's FIFO 84-85 threads could delay them.",
+     "basis": "inferred",
+     "evidence": "aloop.c:225,1073 and the comment in loopback_snd_timer_open (from :1149); sound/core/timer.c:898,936 in 5.15.y; CONFIG_HZ=1000 in the image's boot config; thread priorities in C:/Users/rjrom/maschine/vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/hardware-and-kernel.md:45-53. The scheduling consequence is my inference.",
+     "impact": "V risks jitter exactly when the project is heavy, and it affects ALL audio, built-in outputs included. timer_source also requires the loopback period to match the Plus period (aloop.c:706-736), so changing Maschine's buffer size would break the stream."
+    },
+    {
+     "claim": "V adds delay to the built-in path, and P does not. My estimate for V at 128 frames / 44.1 kHz is roughly one to three extra periods (about 3-9 ms) on built-in output. For P it is roughly 3-6 ms extra on USB channels only.",
+     "basis": "inferred",
+     "evidence": "Arithmetic: 128 frames = 2.9 ms. Comparable measured figure: Overwitch logs about 3.0-4.6 ms device-to-host at 128 frames, 48 kHz (https://github.com/dagargo/overwitch README log). Baseline about 12 ms pad to output at 2 x 128, 48 kHz (references/audio.md:73-74).",
+     "impact": "For a pad instrument, slowing every pad hit is the worst place to spend latency. To be measured."
+    },
+    {
+     "claim": "Maschine+ external host ports and the internal panel/audio appear to share one xHCI controller, 00:15.0. The panel is at usb-0000:00:15.0-2, and NI's docs show a USB Ethernet adapter named enp0s21f0u4 (PCI slot 21 = 0x15, port 4).",
+     "basis": "inferred",
+     "evidence": "references/hardware-and-kernel.md:14 (enp0s21f0u4); the panel path is from the task text; single xHCI IRQ thread at FIFO 85: hardware-and-kernel.md:48",
+     "impact": "One controller and one IRQ thread service the panel, displays, built-in audio and any USB card. CPU and interrupt load is the shared risk, and no port choice avoids it. Confirm with lsusb -t."
+    },
+    {
+     "claim": "USB 2.0 bandwidth is not the bottleneck. Raw payload: Plus (4 out + 2 in, 32-bit, 44.1 kHz) about 8.5 Mbit/s; bento (8 channels, 32-bit, 48 kHz assumed) about 12.3 Mbit/s. Four Elektron boxes at 2-42 channels each add very roughly 150-170 Mbit/s, against 480 Mbit/s signalling.",
+     "basis": "inferred",
+     "evidence": "Arithmetic from references/audio.md:7-12 and the per-device track counts in https://raw.githubusercontent.com/dagargo/overwitch/master/res/devices.json (device-to-host: A4 MKII 8, Syntakt 20, Digitone II 42, Tonverk 36). Excludes protocol overhead and periodic-reservation limits.",
+     "impact": "Bento plus built-in is easily affordable. All four Elektrons together need a powered high-speed hub and a load test. The manual limits storage devices to 5 V at 500 mA."
+    },
+    {
+     "claim": "The bento sends three stereo pairs (mirrors of outputs 1-3) and receives one stereo pair over USB.",
+     "basis": "documented",
+     "evidence": "https://1010music.com/wp-content/uploads/2026/07/Bento-Release-notes-v-1.5.32-2026-07-31.pdf, sections 'USB Audio and MIDI' and 'Working with USB Audio'",
+     "impact": "Matches the 6-in/2-out ALSA view. The inputs are output mixes, not per-track stems. I found no stated USB sample rate; if it is fixed at 48 kHz, 44.1 kHz projects also need rate conversion, which the bridge would do anyway."
+    },
+    {
+     "claim": "Overwitch is open source and covers Analog Four MKII, Syntakt, Digitone II and Tonverk (present in its device list and protocol notes). It uses libusb, a delay-locked loop and adaptive resampling, and its clients are written for JACK.",
+     "basis": "documented",
+     "evidence": "https://github.com/dagargo/overwitch README.md:12,14,505-513 and res/devices.json; JACK code is in src/jclient.c, separate from src/engine.c and src/resampler.c",
+     "impact": "The later multitrack project is feasible without reverse-engineering from zero, but needs a non-JACK front end. Check its licence (COPYING) before reusing code. README line 14 omits Tonverk from the supported list while line 513 and devices.json include it, so treat Tonverk as newer and less proven."
+    },
+    {
+     "claim": "A plug-in inside Maschine can probably open a second ALSA card, but probably cannot open Elektron gear over libusb. Sound devices are root:audio 0660 and ni-maschine is in audio; generic USB devices are 0664 root, and NI's rule opens only vendor 17cc.",
+     "basis": "inferred",
+     "evidence": "references/audio.md:14-15; WSL rootfs lib/udev/rules.d/50-udev-default.rules:52; C:/Users/rjrom/maschine/docs/sources/the-maschine-plus-system.txt:799,870; service limits at :676 (LimitRTPRIO=97)",
+     "impact": "P1 needs no system change for class-compliant cards. Overbridge needs a udev rule or a root daemon, hence P2."
+    },
+    {
+     "claim": "System updates wipe /etc, /usr and systemd units; /ni, /home and the SD card are kept. Plug-ins run in-process, so a crash takes Maschine down with unsaved work.",
+     "basis": "documented",
+     "evidence": "C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:161-176,340; C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:34",
+     "impact": "P1 survives updates untouched but has the larger blast radius. P2 and V need a reinstall script in /ni. V also needs module options reapplied."
+    },
+    {
+     "claim": "The release image has aplay and arecord but not alsaloop or speaker-test. Those are only on the developer image, which has no Maschine.",
+     "basis": "documented",
+     "evidence": "references/audio.md:88-97; C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:23",
+     "impact": "The V test beside Maschine must use an arecord | aplay pipe. A proper alsaloop samplerate-mode test is possible only on the developer image."
+    },
+    {
+     "claim": "The USB gadget route has its kernel parts: usb_f_uac2 with async feedback and a 'Capture Pitch 1000000' control for clock matching. NI's OTG tool offers only mass storage, MIDI and ethernet.",
+     "basis": "documented",
+     "evidence": "WSL rootfs modules usb_f_uac2.ko, u_audio.ko, dwc3.ko; 5.15.y drivers/usb/gadget/function/u_audio.c:949 and u_uac2.h:24; C:/Users/rjrom/maschine/docs/sources/the-maschine-plus-system.txt:1124-1126,1250-1279",
+     "impact": "G is a plausible later feature for recording Maschine+ into a computer, but the gadget is just another ALSA card, so it still needs the P or V bridge. ni-system-tools drives the same gadget port and would conflict."
+    }
+   ],
+   "unknowns": [
+    {
+     "question": "Does Maschine accept a custom VST3 with several output buses and show them as Input Sources?",
+     "howToTest": "Build a small SDK test plug-in with 4 stereo outputs, each with a different tone. Load it in one Sound, then open Input > Source on another Sound in the same Group. Decides between one multi-out plug-in and several stereo instances."
+    },
+    {
+     "question": "Can the bento stream while Maschine plays on hw:Plus, with no xruns on either side?",
+     "howToTest": "Read /proc/asound/bento/stream0 for format and rate. With Maschine playing a busy project, run: arecord -D hw:bento -c 6 -f <format> -r <rate> -d 600 /dev/null (as root over SSH). Count overruns, listen for crackles, and watch the CPU meter."
+    },
+    {
+     "question": "Is snd-aloop on the release image, and does Maschine list a Loopback card?",
+     "howToTest": "Run modinfo snd-aloop, then modprobe snd-aloop, and look in SETTINGS > AUDIO > DEVICE. If the module is missing, the developer image's copy has the same documented kernel version and might load (untested). If Maschine does not list the card, V is dead without patching."
+    },
+    {
+     "question": "If Loopback is listed, will Maschine run on it, and how bad is the timing under load?",
+     "howToTest": "Select Loopback in Maschine. Over SSH, read its actual parameters in /proc/asound/Loopback/pcm*p/sub0/hw_params, then run: arecord -D hw:Loopback,1,0 -f S32_LE -c 4 -r 44100 | aplay -D hw:Plus -f S32_LE -c 4 -r 44100. Match channels to what Maschine opened. Compare a light and a heavy project; expect eventual drift clicks with this crude pipe."
+    },
+    {
+     "question": "How far apart are the Plus and bento clocks?",
+     "howToTest": "Run both streams for 10 minutes and compare the frame counters (hw_ptr and tstamp in /proc/asound/<card>/pcm*/sub0/status). The difference in ppm sets the resampler's tracking range and shows how quickly an uncorrected bridge fails."
+    },
+    {
+     "question": "Do the two USB A ports and the panel really share one controller, and is there an internal hub?",
+     "howToTest": "Run lsusb -t with the bento in each port in turn, and cat /proc/interrupts | grep xhci."
+    },
+    {
+     "question": "What does adaptive resampling cost on the Atom for 8, 20 and 42 channels?",
+     "howToTest": "On the developer image, time libsamplerate at the planned quality on 128-frame blocks, or run alsaloop -S samplerate between hw:Plus and the bento and watch top. Keep the bridge off Maschine's busiest core."
+    },
+    {
+     "question": "Is the sampler's internal Group source available on the Maschine+ sampling page?",
+     "howToTest": "Press SAMPLING and look for an internal/Group source in the record settings, then resample a Group that contains any effect plug-in. No code needed."
+    },
+    {
+     "question": "Do the Elektron boxes stream reliably into this machine, and does Overbridge mode keep their USB MIDI working for sequencing?",
+     "howToTest": "Later, on the developer image: build Overwitch's engine without the JACK client, or first check class-compliant stereo mode with arecord. Test one box, then all four on a powered high-speed hub."
+    }
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "verdicts": [
+    {
+     "claim": "1. Maschine+ uses one audio device at a time; built-in I/O and a USB interface cannot be combined in its settings.",
+     "verdict": "confirmed",
+     "reason": "The Lua layer has one current device (device-export/3.7.3/Scripts/Shared/Helpers/NSAHelper.lua:43-81) and the audio page has one DEVICE field (SettingsTabMH1071Audio.lua:76-84). I re-read the forum answers: 'It's one or the other' (comment 38586) and 'You can't mix and match' (comment 201754). Those are users, not NI staff. I found nothing that contradicts them."
+    },
+    {
+     "claim": "2. Only 8 mono (4 stereo) external input channels reach Maschine at once, so V is capped at 8 live inputs however many channels the virtual card has.",
+     "verdict": "confirmed",
+     "reason": "SettingsTabMH1071Audio.lua:95-105 loops over exactly 8 inputs, IN 1L to IN 4R. The manual agrees (manual_audio-routing-remote-control-and-macro-controls.txt:807 and :676). A user with a 32-channel X32 could pick any 8 channels (comment 4080). A stray post in the same thread says '8 stereopairs', but the 3.7.3 script contradicts it. Built-in 2 + bento 6 fits exactly. One Syntakt in Overbridge mode (20 channels) does not."
+    },
+    {
+     "claim": "3. Maschine would list an snd-aloop card in its DEVICE menu.",
+     "verdict": "uncertain",
+     "reason": "The Lua list has no filter (NSAHelper.lua:51-61), and names have the raw ALSA form 'hw:Plus,0' (SettingsTabMH1071Audio.lua:11). But the list is filled by the closed binary, which is not in the local material. The manual describes external devices only as ones 'connected to the USB A ports' (manual_working-with-maschine-.txt:1010). No source shows a non-USB card being listed. This is V's go/no-go question and only a device test can answer it."
+    },
+    {
+     "claim": "4. Multi-output plug-ins work on Maschine+: pair 1 feeds the Sound, and further pairs appear as Sources for other Sounds in the same Group.",
+     "verdict": "confirmed",
+     "reason": "This is confirmed as NI's documentation for plug-ins in general: manual_working-with-plug-ins.txt:1695-1705 and the audio-routing file:676. It is not evidence for plug-ins loaded from the SD card; see claim 5."
+    },
+    {
+     "claim": "5. A CUSTOM Linux VST3 can deliver several stereo output buses to Maschine+, so one P instance can carry a whole USB card.",
+     "verdict": "uncertain",
+     "reason": "Nobody has shown this. docs/maschine-plus/plugins.md:180 and docs/compatibility.md:270 both list it as unknown. PadProbe accepts only one stereo output (spikes/pad-probe/PadProbe.cpp:118-123), and so does NI's Spur example. The forum evidence is desktop only: XO's extra outputs fail in Maschine 3, while Syntakt, Battery, Stylus RMX and others work, and one reply blames XO's own configuration (discussion 46184). That makes a bus-declaration problem in XO plausible. P still works without it, using one instance per stereo pair."
+    },
+    {
+     "claim": "6. With timer_source, snd-aloop's period wake-up does not run in the real-time USB interrupt thread. It is queued to the ordinary kernel worker system_highpri_wq, so Maschine's FIFO 84-85 threads can delay it.",
+     "verdict": "confirmed",
+     "reason": "I read v5.15.189. The aloop.c comment in loopback_snd_timer_open explains why the FAST flag is not set, and only IFLG_AUTO is set. sound/core/timer.c:936 then calls queue_work(system_highpri_wq). kernel/workqueue.c:107 and :6108 show this is a nice -20 pool, not a real-time one. The workqueue is also per-CPU bound (allocated with WQ_HIGHPRI only), so the worker should wait for the core that took the interrupt even if another core is free. That last step is my inference. The size of the delay on the device is unmeasured. V's main risk stands."
+    },
+    {
+     "claim": "7. In snd-aloop's default mode, timing uses 1 ms jiffies and is served by non-real-time ksoftirqd on this kernel.",
+     "verdict": "confirmed",
+     "reason": "aloop.c's loopback_jiffies_timer_start uses DIV_ROUND_UP and mod_timer. The image has CONFIG_HZ=1000 and PREEMPT_RT=y. softirq.c:303-313 wakes ksoftirqd on RT, and System.map has no timersd or ktimers symbol. ksoftirqd could be given a real-time priority by hand, so this is a weakness and not a dead end."
+    },
+    {
+     "claim": "8. timer_source=Plus,0,0 locks the loopback to the built-in clock, so V needs resampling only on the USB side, but the period and rate must match hw:Plus exactly.",
+     "verdict": "confirmed",
+     "reason": "pcm_timer.c sets subdevice = (number << 1) | stream, so Plus,0,0 is playback. The resolution check in aloop.c stops both streams with an xrun on a mismatch. The module lists the parameter and the image has CONFIG_SND_PCM_TIMER=y. 'Only one resampler' follows by inference. Consequence: changing Maschine's buffer or rate breaks the stream until the daemon follows."
+    },
+    {
+     "claim": "9. V adds about 5.8 ms to the built-in outputs and P adds none.",
+     "verdict": "uncertain",
+     "reason": "The direction is sound: in V all Maschine audio crosses the loopback, and in P the built-in path is untouched. In timer mode aloop copies one period per tick, so a 2 x 128 loopback buffer gives about 256 frames, or 5.8 ms. The exact figure is arithmetic that assumes the daemon answers within the same tick, and the colleagues' ranges differ (6-9 ms, 3-9 ms, 5.8 ms). Also correct a misreading: the 12 ms pad-to-output figure in NI's audio.md was measured on NI's hardware demo at 48 kHz, not on Maschine."
+    },
+    {
+     "claim": "10. A plug-in inside Maschine has the rights to open a second ALSA card and run a real-time thread.",
+     "verdict": "confirmed",
+     "reason": "This is confirmed for permissions only. ni-maschine is in group audio (rootfs etc/group), the udev rule gives sound devices to that group (50-udev-default.rules:49), and LimitRTPRIO=97 is documented (the-maschine-plus-system.txt:676). The PadProbe log shows uid 808, real-time priority 'granted' and the ALSA sequencer opened on the device. The priority requested was only 5 (Worker.cpp:368). Opening a PCM, FIFO 80 and dropout-free streaming are all still untested."
+    },
+    {
+     "claim": "11. Unplugging the USB card will not by itself kill Maschine under design P.",
+     "verdict": "uncertain",
+     "reason": "The kernel side checks out: usb_audio_disconnect (sound/usb/card.c v5.15.189, about line 943) disconnects the card and frees it only when the last handle closes, and it sends no signal. Survival then depends on our error handling, because a plug-in fault takes the audio engine and the unsaved project with it (plugins.md:34). NI also documents a SIGBUS crash when the SD card is removed, or USB storage mode starts, while a card plug-in is loaded (plugins.md:307)."
+    },
+    {
+     "claim": "12. Opening both cards directly, or through ALSA's 'multi' plug-in, is enough without resampling.",
+     "verdict": "refuted",
+     "reason": "The cards run on separate clocks. alsa-lib v1.2.6.1 pcm_multi.c only links the slaves (line 331) and returns the smallest available count (466-477). I found no drift or resampling code in it. P and V both need adaptive resampling on the USB side. How fast the two clocks drift apart is unmeasured."
+    },
+    {
+     "claim": "13. USB playback has extra hidden delay because NI sets lowlatency=0 for every USB card, while capture is unaffected.",
+     "verdict": "confirmed",
+     "reason": "The rootfs has 'options snd_usb_audio lowlatency=0'. In sound/usb/pcm.c, lowlatency_playback_available() returns false when the option is off, and prepare then starts the playback endpoints early. NI's audio.md says this applies to every image and adds a few milliseconds. The colleagues' figure of one full ALSA buffer (up to 5.8 ms) is an estimate I did not verify."
+    },
+    {
+     "claim": "14. Elektron class-compliant capture works on Linux, but playback to the box is often garbled, and implicit_fb=1 fixes it.",
+     "verdict": "confirmed",
+     "reason": "This is confirmed as user reports. Elektronauts thread 198727: post 2 (Digitakt records at 48 kHz S32_LE, 2 channels), post 5 (the fault depends on the USB bus), post 9 (implicit_fb=1), post 17 (kernel patch on 6.15.9). The fix is not universal: in thread 242718 a Tonverk user still had the fault with the option alone. v5.15.189 has no Elektron entry in the sound/usb files I searched. Nobody has tested this on Maschine+ or on kernel 5.15, and Analog Four MKII is not covered."
+    },
+    {
+     "claim": "15. implicit_fb can be applied to the Elektron card only, without touching hw:Plus.",
+     "verdict": "uncertain",
+     "reason": "The option is a per-slot array and read-only after load (sound/usb/card.c:74, 103, 641). But it is indexed by the driver's probe slot, not by USB ID. It works only if the built-in card always takes slot 0 and the Elektron box a predictable slot, which varies with plug order once several USB audio devices are attached. It also needs a modprobe.d file that system updates wipe."
+    },
+    {
+     "claim": "16. Overwitch covers all four Elektron boxes, with 8, 20, 42 and 36 channels to the host, so Overbridge multitrack is feasible later.",
+     "verdict": "confirmed",
+     "reason": "I counted the tracks in res/devices.json: Analog Four MKII 8/6, Syntakt 20/8, Digitone II 42/8, Tonverk 36/2 (to host / from host). The README introduction omits Tonverk, but its protocol section lists it as version 3. Maturity is uneven: issue 111 (Digitone II crackling with all 16 tracks) is open, and the Tonverk pull request 109 calls itself experimental. None of it has run on this device. These counts far exceed V's 8 inputs."
+    },
+    {
+     "claim": "17. A plug-in cannot use libusb on Elektron devices without a system change, so Overbridge needs a udev rule or a root daemon.",
+     "verdict": "confirmed",
+     "reason": "50-udev-default.rules:52 sets USB devices to 0664 with no group. A search of the image's udev rule directories found no rule for vendor 1935. NI's own rule covers only vendor 17cc. The capabilities listed for maschine.service do not include a write override. This was checked on the developer image and documents, not on the release image. A udev rule is enough, so a separate daemon is a choice for crash isolation and licensing and not a necessity."
+    },
+    {
+     "claim": "18. G (USB gadget) could meet the goal of using the built-in and a USB device's audio together.",
+     "verdict": "refuted",
+     "reason": "In gadget mode the Maschine+ is the USB device and needs a computer as host. A bento or an Elektron box is also a device, so it cannot connect that way. The kernel parts exist (usb_f_uac2, u_audio with 'Capture Pitch 1000000'), but NI's tool offers only mass storage, MIDI and ethernet (ni_system_tools_platform.py:18-52) and owns the same gadget, g1. The gadget would be one more ALSA card that still needs P or V to reach Maschine. It is a separate, later feature."
+    }
+   ],
+   "recommendation": "Build P first. My checks did not overturn that ranking, but P rests on two untested points: multi-output from a custom VST3, and clean streaming of a second card from inside Maschine.\n\nWhy P:\n- It leaves the built-in audio path untouched. V sends every pad hit through an extra buffer, and its wake-up runs in a kernel worker that is not real-time (source-confirmed; the effect is unmeasured).\n- V's main advantage, native inputs, stops at 8 channels. Built-in plus bento uses all 8, so V does not lead to Elektron multitrack.\n- For a class-compliant card used for capture, P needs no system change and survives updates.\n\nThe price of P: a bug in it can crash Maschine and lose unsaved work, and USB channels appear through plug-in Sounds instead of Ext. inputs.\n\nTests for tomorrow, in this order, with the project saved and monitors down:\n1. Read-only: /proc/asound/cards, the bento's stream0, lsusb -t, /proc/interrupts, and 'modinfo snd-aloop' on the release image.\n2. Record the bento for 10 minutes with arecord while Maschine plays a heavy project on hw:Plus. This shows whether both cards can stream together at all. It does not test the plug-in itself.\n3. Load a small test plug-in with 4 stereo outputs, each with its own tone, and look for the extra outputs in another Sound's Source menu. This decides between one multi-output instance and one instance per stereo pair.\n4. For information only: load snd-aloop and see whether Maschine lists it. If it does not, stock-aloop V is dead. If it does, keep V as the fallback.\n\nThen build in stages: bento capture only, then playback to the bento, then class-compliant Elektron capture, then Overbridge. Keep the USB engine separate from the plug-in shell so it can later move into its own process. Start Overbridge with the Analog Four MKII or Syntakt, not the Digitone II or Tonverk.\n\nTreat every latency and CPU figure so far as an estimate. Leave G as a separate later feature for recording into a computer.",
+   "missing": [
+    "A fourth design was mentioned but not evaluated: an ALSA ioplug running inside Maschine's own process. alsa.conf in the developer image loads ~/.asoundrc, and /home survives updates, so redefining the 'hw' PCM for user ni-maschine might let Maschine open 'hw:Plus,0' and get a combined device, with V's native inputs and no snd-aloop. This is my inference. It depends on Maschine using the system libasound and its normal configuration, which is unknown, and a mistake could leave Maschine without audio. It would still have the 8-input limit.",
+    "Nobody checked how Maschine+ records several Sounds at once. If it cannot, P delivers the channels for live mixing but not as multitrack recordings, and the plug-in would have to write files itself. This matters most for the Elektron project.",
+    "Group limits on P: extra outputs reach only Sounds in the same Group. If a Group has 16 Sounds, as is usual in Maschine (not checked here), that is at most 16 stereo pairs, so all 42 Digitone II channels would not fit in one Group. Several instances sharing one engine would be needed.",
+    "Whether extra plug-in outputs arrive in the same audio block or one block later, and whether Maschine calls the plug-in in every block when a Sound is muted or idle. The PadProbe log shows notes being processed with the transport stopped, which is encouraging but covers only an active Sound.",
+    "The release image itself has not been inspected. The presence of snd-aloop, libsamplerate and the udev rules, and the exact kernel build, are known only from the developer image (version 2.4.0).",
+    "The real maschine.service unit has not been read. NI's table shows no sandboxing, but absence from a table is not proof. Run 'systemctl cat maschine' on the device.",
+    "The bento's USB sample rate and formats are still unknown. The manual gives 48 kHz as its native sample rate but states no USB rate. If USB is 48 kHz only, conversion to 44.1 kHz is needed on top of drift correction. Running Maschine at 48 kHz would remove that conversion but not the drift.",
+    "USB power and hub needs: the bento manual says it draws power from the connected computer and supplies a power/data splitter. Nobody has checked whether the Maschine+ ports can supply it.",
+    "CPU cost is only modelled. The resampler estimate came from a static analysis tool using an older CPU model. Measure it on the Atom, worst block included, while Maschine plays.",
+    "The PadProbe log from the device shows a second sound card called 'MAS' (USB MASCHINE+), used for MIDI and apparently not handled by the standard USB audio driver. Nobody explained it. Identify it before using card numbers or planning G, and address cards by ID, never by number.",
+    "I did not recheck these: the NI support article on class-compliant devices (the page returned no article text), the Elektron manuals, the zita and PipeWire code, the licence statements, and the Zynthian, norns and MPC comparisons."
+   ]
+  },
+  {
+   "verdicts": [
+    {
+     "claim": "Latency arithmetic, design P: USB in to process() 5.4-6.2 ms, plug-in to USB out about 9.8 ms, USB in heard on the built-in outputs 14.1-17.1 ms.",
+     "verdict": "confirmed",
+     "reason": "I recomputed it at 44.1 kHz: 240/272/304 frames = 5.44/6.17/6.89 ms, 432 = 9.80 ms, 624-752 = 14.15-17.05 ms. The hidden USB output queue also checks out. In v5.15.189 sound/usb/endpoint.c, about lines 1205-1236, a 4-channel S32 stream at 128 x 2 gives 8 URBs of at most 32 frames = 256 frames if the feedback interval is 1 ms (my assumption). CAVEATS: these are calculations, not measurements. They assume 64-frame USB periods. They leave out converter delay, the synth's own response and any extra block from multi-output routing. With the safer 128-frame USB period, USB in to built-in out is about 16-19 ms, so plan on that until measured."
+    },
+    {
+     "claim": "Latency arithmetic, design V: USB in to Maschine 8.3-12.0 ms, total USB in to built-in out 22.9-29.4 ms.",
+     "verdict": "uncertain",
+     "reason": "The additions are right (368-528 frames, 1008-1296 frames), but the low end is optimistic. It assumes the loopback input holds only one period. With a normal stop threshold, that ring is empty right after each tick copies one period, so it xruns. A safe design keeps one period queued and adds 256 frames, not 128. Realistic V is therefore about 11.2-12.0 ms in and 25.8-29.4 ms total (inferred from aloop.c v5.15.189:765-785)."
+    },
+    {
+     "claim": "V slows the pads by 5.8 ms on the built-in outputs; P leaves them unchanged.",
+     "verdict": "confirmed",
+     "reason": "aloop in timer mode copies exactly one period per tick (aloop.c:765-775). A block written behind one queued period comes out two ticks later: 256 frames = 5.80 ms. P does not touch hw:Plus. Not measured."
+    },
+    {
+     "claim": "Monitoring a synth through the USB bridge is much slower than through the analog inputs.",
+     "verdict": "refuted",
+     "reason": "For P the penalty is small. By the same model, analog in to Maschine to built-in out is 128 + 384..512 frames = 11.6-14.5 ms. P is 14.1-17.1 ms, so about 2.5 ms more (about 5 ms with 128-frame USB periods). Either way the audible delay is mostly Maschine's own path. For live playing, monitor the synth directly on a mixer, and use USB for recording and processing."
+    },
+    {
+     "claim": "Failure: feeding both cards without drift correction works for a short test but not for a set.",
+     "verdict": "confirmed",
+     "reason": "At 100 ppm, one frame slips every 0.23 s and a 128-frame period every 29 s. At 20 ppm it is 145 s. These ppm values are examples. The reverse also matters: a crude arecord|aplay pipe with 500 ms buffers takes about 80 minutes to drift out at 100 ppm. Clicks in a 10-minute pipe test are therefore NOT drift; they mean scheduling or USB trouble."
+    },
+    {
+     "claim": "Failure: 44.1 vs 48 kHz mismatch.",
+     "verdict": "confirmed",
+     "reason": "This is not a small drift: copying 48 kHz frames into a 44.1 kHz stream overflows by 3,900 frames/s, a 128-frame period every 33 ms. The bridge needs a true 48/44.1 resampler with a small adaptive trim around that ratio. A ratio clamp of 0.95-1.05 must be relative to the nominal ratio, because 48/44.1 = 1.088. The bento's USB rate is still unknown; stream0 will show it. Running Maschine at 48 kHz is worth trying, because the Lua page exposes the rates the binary reports (NSAHelper.lua:87-109), but drift correction is still needed."
+    },
+    {
+     "claim": "Failure, design V with timer_source: one late kernel worker permanently loses a period.",
+     "verdict": "confirmed",
+     "reason": "This is new and the strongest argument against stock snd-aloop. The sound timer adds up missed ticks and passes them as 'ticks' in ONE callback (sound/core/timer.c v5.15.189:800-808 and 882). loopback_snd_timer_function (aloop.c:787) ignores 'ticks' and advances one period only. The worker is system_highpri_wq (timer.c, end of snd_timer_interrupt), which is not real-time. If it is held up for over 2.9 ms by Maschine's FIFO 84-85 threads, the loopback falls one period behind hw:Plus for good and the daemon runs short. This is documented in source. How often it happens under load is unknown."
+    },
+    {
+     "claim": "Failure, design V: start-up order and daemon death.",
+     "verdict": "confirmed",
+     "reason": "In timer mode the loopback only moves while the hw:Plus stream is running (pcm_lib.c:1820-1821). If the daemon is missing or dies, Maschine's ALSA thread gets no more wake-ups, and the source comment says the stream is then 'aborted by the usual timeout' (aloop.c:805 onward). In the default jiffies mode Maschine keeps running, but silently. Required order: load module, start daemon (which pins the format), then start Maschine. Whether a stalled audio thread also stops Maschine feeding the hardware watchdog, and so resets the device, is unknown."
+    },
+    {
+     "claim": "A simple arecord | aplay pipe can test V in timer_source mode too.",
+     "verdict": "refuted",
+     "reason": "It deadlocks. aplay does not start hw:Plus until it has data, arecord gets none until the loopback ticks, and the loopback does not tick until hw:Plus runs. Use the pipe only in default jiffies mode. A timer_source test needs a small program that first fills hw:Plus with silence."
+    },
+    {
+     "claim": "T2 as proposed (select Loopback, then start the pipe) is safe as written.",
+     "verdict": "refuted",
+     "reason": "Two gaps. (1) An unpinned loopback offers 1-32 channels, so Maschine may open an unexpected layout. Once one end is prepared, the other is held to the same format, rate and channels (params_change, aloop.c:433-452), so hold the far end open BEFORE selecting it. (2) aplay cannot open hw:Plus until Maschine has let go of it. The corrected order is in test 7."
+    },
+    {
+     "claim": "Running arecord to /dev/null as root is safe.",
+     "verdict": "confirmed",
+     "reason": "I checked because some tools delete the target file first. alsa-utils v1.2.6 aplay.c, in capture(), removes the target only if it is a regular file (S_ISREG). I assumed the release image has a version with the same behaviour."
+    },
+    {
+     "claim": "The colleagues' test commands work unchanged on the release image.",
+     "verdict": "refuted",
+     "reason": "The release image is busybox-based and has no timeout, curl, ldd or lsof (docs/maschine-plus/platform.md:155; debugging.md table). alsaloop and speaker-test are only on the developer image. lsusb and modinfo are not documented for the release image. My commands use /proc, /sys, find, aplay/arecord and python3 3.10, which are documented there. 'arecord -d' replaces timeout."
+    },
+    {
+     "claim": "Failure: unplugging the USB card mid-set.",
+     "verdict": "uncertain",
+     "reason": "Kernel behaviour, as a colleague read it: the stream is marked disconnected and no process is killed. P must fade to silence, close every handle and let a non-real-time thread wait for the card by ID; Maschine should keep playing. V can hide the unplug by sending silence. Selecting the bento natively gives 'Missing' with no fallback found in the scripts (NSAHelper.lua, getAudioStatusCaption). Whether the unplug clicks on hw:Plus is unknown, because both probably share one USB controller. Test 3 answers that."
+    },
+    {
+     "claim": "Failure: cold boot with the USB card already plugged in.",
+     "verdict": "uncertain",
+     "reason": "Card numbers may swap. Maschine uses the name 'hw:Plus,0', so it should not care (inferred). The driver option implicit_fb is applied by card slot, so a swap would apply it to the built-in card. Test 8 checks the order. Always address cards by ID, never by number."
+    },
+    {
+     "claim": "Failure: Maschine restarts or crashes.",
+     "verdict": "confirmed",
+     "reason": "P runs in the same process (docs/maschine-plus/plugins.md, 'In-process hosting'), so the bridge dies and comes back with the project. A bridge bug also takes down Maschine and unsaved work. Expect about 15 s for full loop settling (figure from the zita paper, via a colleague), so fade in after lock and always return to the same target delay. In V the daemon survives and must keep holding the far end, so the format stays pinned when Maschine reopens the card."
+    },
+    {
+     "claim": "Failure: system update.",
+     "verdict": "confirmed",
+     "reason": "platform.md:161-182: /etc and /usr are lost, while /ni, /home and the SD card are kept. P lives on the SD card and survives. V loses its systemd unit and module settings, and a module copied by hand may no longer match a new kernel. If the V set-up is missing after an update while Maschine still has the virtual card selected, it would probably start without audio (inferred). Do not update before a gig."
+    },
+    {
+     "claim": "Failure: offline export with a live bridge plug-in.",
+     "verdict": "uncertain",
+     "reason": "Nobody raised this. An export faster than real time would call process() quicker than the USB card delivers, so the ring would empty. The VST3 process mode should tell the plug-in (kOffline), and it should then output silence and leave the clock loop alone. Whether Maschine sets that mode is unknown. Live USB audio must be recorded or sampled before export, and that rule belongs in the user notes."
+    },
+    {
+     "claim": "Failure: feedback loops.",
+     "verdict": "confirmed",
+     "reason": "A loop is possible in every two-way design. The bento's USB sends mirror its outputs 1-3 and it also accepts a USB stereo input (1010music notes via a colleague). If Maschine's Master goes to the bento and the bento plays its USB input to an output that is sent back, the loop closes (inferred). Elektron boxes can do the same if USB input is routed to Main. Safeguards: USB Out defaults to off, never place it on Master by default, start at low level, and test capture-only first. None of tomorrow's tests sends audible audio to the USB device."
+    },
+    {
+     "claim": "MIDI sync: Maschine's Clock Offset can compensate the bridge delay.",
+     "verdict": "uncertain",
+     "reason": "Only partly. The manual says Clock Offset sends MIDI CLOCK events early by a set number of milliseconds (manual_working-with-maschine-.txt:1066). That helps a synth running its own sequence. The manual does not say that NOTES sent from Maschine are moved, so plan on note-triggered synths sounding late by the synth's response plus 14-19 ms, or shift those patterns. The delay must be constant, so the bridge must relock to the same delay after every xrun or restart."
+    },
+    {
+     "claim": "MIDI sync: USB MIDI and multitrack audio can be used together on Elektron gear.",
+     "verdict": "uncertain",
+     "reason": "The manuals, as quoted by a colleague, say OVERBRIDGE mode and USB AUDIO/MIDI mode exclude each other. Assume ordinary USB MIDI disappears in Overbridge mode until proven otherwise, and use DIN MIDI for the Overbridge phase. This also matters for the planned aftertouch plug-in if it targets USB MIDI ports. Class-compliant mode should allow both."
+    },
+    {
+     "claim": "CPU: the resampler fits beside Maschine.",
+     "verdict": "uncertain",
+     "reason": "The estimate of 3.8 % of one core for 6 channels is a simulation using an older CPU model, and nothing was measured on the Atom. The bigger risk is timing: Maschine uses four FIFO 84-85 threads on four cores (hardware-and-kernel.md), so a FIFO 80 bridge thread can wait for most of a block. That means at least 3 USB periods of ring at first. On playback, a larger ALSA buffer also enlarges the hidden USB queue (up to 12 URBs, about 384 frames at 128-frame periods), so playback gets slower than 9.8 ms. Put the resampling in the bridge thread, not in process()."
+    },
+    {
+     "claim": "Real-time test results from plain arecord reflect what the bridge would achieve.",
+     "verdict": "refuted",
+     "reason": "Over SSH, arecord runs at normal priority, so Maschine can starve it and cause overruns that a real bridge would not have. Run it at FIFO 80 through python3 (test 2). Run it once with a large buffer first, to separate USB faults from scheduling faults."
+    },
+    {
+     "claim": "The virtual card needs to be tested first because it decides the design.",
+     "verdict": "refuted",
+     "reason": "V is slower on the pads, capped at 8 inputs, and has the lost-tick problem above, so its listing test would not change the first choice. The plug-in output-bus test does. V is also the test that stops Maschine's audio, so it goes late in the order."
+    },
+    {
+     "claim": "Design G solves the simultaneous built-in plus USB audio goal.",
+     "verdict": "refuted",
+     "reason": "G makes Maschine+ a device for a computer. The bento and Elektron boxes are devices too and cannot plug into it as their host. The gadget is also just another ALSA card, so Maschine would still need P or V to feed it. It shares the OTG port with NI's own USB modes. Defer it."
+    },
+    {
+     "claim": "Multi-output from a custom VST3 will work on Maschine+.",
+     "verdict": "uncertain",
+     "reason": "The manual documents it for plug-ins in general (manual_working-with-plug-ins.txt:1695-1705), but PadProbe currently declares one stereo bus and rejects any other layout (spikes/pad-probe/PadProbe.cpp, setBusArrangements), so there is no evidence yet. Test 5 decides between one multi-output plug-in and one instance per stereo pair."
+    }
+   ],
+   "recommendation": "RECOMMENDATION\nBuild P (the bridge plug-in), capture only at first. Keep V as a fallback and defer G. Put the bridge engine in its own library, so the same code can later run in a daemon for Overbridge.\n\nNothing below has been run. Commands are for the RELEASE image over `ssh root@maschine-plus.local`.\n\nBEFORE STARTING\n- Save the project and turn the speakers down.\n- In a second window keep a log on the PC, because the device loses its log at reboot: `ssh root@maschine-plus.local 'journalctl -f' | tee session.log`\n- Read the overload count before and after each test with the MCP tools get_performance and get_system_settings. Both only read.\n\nTEST 1. Look only. Does not stop audio.\nRun it once without the bento, then plug the bento's DEVICE port into a USB A port and run it again.\n```\nuname -r; cat /proc/asound/cards; ls -l /dev/snd\nfor f in /proc/asound/card*/stream0 /proc/asound/card*/usbid; do echo \"== $f\"; cat $f; done\ncat /proc/asound/Plus/pcm0p/sub0/hw_params\ngrep . /sys/module/snd_usb_audio/parameters/*\ngrep -i xhci /proc/interrupts\nfor d in /sys/bus/usb/devices/*; do [ -f $d/product ] && echo \"$d $(cat $d/speed) $(cat $d/product)\"; done\nfind /lib/modules/$(uname -r) -name 'snd-aloop*'\nsystemctl show maschine -p LimitRTPRIO,LimitMEMLOCK,NoNewPrivileges,PrivateDevices,DevicePolicy\n```\nDecides:\n- The bento's real format, rates and channels.\n- Whether one USB controller serves everything.\n- Whether V is possible without copying a module.\n- Whether the service blocks devices.\nUndo: unplug the bento.\n\nTEST 2. Capture beside Maschine. Should not stop audio; a glitch is possible and is the thing to listen for.\nReplace S32_LE and 48000 with what stream0 showed. Play a busy project.\n```\n# a) large buffer: is USB itself healthy?\narecord -D hw:bento,0 -t raw -f S32_LE -c 6 -r 48000 --buffer-size=16384 -d 120 /dev/null\n# b) small buffer at real-time priority: is the bridge feasible?\npython3 -c 'import os;os.sched_setscheduler(0,os.SCHED_FIFO,os.sched_param(80));os.execvp(\"arecord\",\"arecord -D hw:bento,0 -t raw -f S32_LE -c 6 -r 48000 --period-size=128 --buffer-size=512 -d 600 /dev/null\".split())'\n```\nDecides:\n- No \"overrun\" lines, and no new overloads: P is feasible.\n- (a) clean, (b) overruns: use more buffer.\n- (a) fails: USB, power or driver problem. Solve that before writing code.\n- \"Device or resource busy\": Maschine holds the card.\nUndo: Ctrl-C.\n\nTEST 3. Clock difference and unplug. Should not stop audio.\nWhile 2b runs, take this twice, about 9 minutes apart:\n```\ncat /proc/asound/Plus/pcm0p/sub0/status /proc/asound/bento/pcm0c/sub0/status\n```\nFor each card, rate = change in hw_ptr / change in tstamp. Compare each with its nominal rate. Accuracy is roughly 10 ppm.\nThen start 2b again and pull the cable while a steady sound plays from Maschine. Plug it back in. Repeat 5 times.\nDecides:\n- The drift range the resampler must follow.\n- arecord should end with an error while Maschine plays on. If the built-in output clicks, unplugging on stage is audible whatever we build.\n- Whether the card comes back as \"bento\".\nUndo: replug.\n\nTEST 4. Playback direction, silent. Should not stop audio.\n```\naplay -D hw:bento,0 -t raw -f S32_LE -c 2 -r 48000 -d 60 /dev/zero &\nsleep 10; cat /proc/asound/bento/pcm0p/sub0/status; sleep 40; cat /proc/asound/bento/pcm0p/sub0/status\n```\nDecides: hw_ptr should advance close to 48000 per second. Clearly slower means the playback fault reported for Elektron boxes, which needs the implicit_fb driver option. Repeat with one Elektron in USB AUDIO/MIDI mode. Sending only zeros means no noise and no feedback.\nUndo: `kill %1`\n\nTEST 5. The deciding test: plug-in output buses. Needs a small test plug-in (BusProbe), which can be prepared tonight from PadProbe. Does not stop audio unless the plug-in crashes, which takes Maschine down. Use a new empty project.\n- BusProbe has 4 stereo outputs with a different quiet tone on each. Build one variant with all main buses and one with main plus aux. It must accept any all-stereo layout, and log activateBus, numOutputs, process mode, thread and time.\n- Install it on the SD card as in spikes/pad-probe/TEST.md, press RESCAN and load it on Sound 1.\n- On Sound 2 open Input > Audio > Source, or read get_sound_routing with include_options.\n- Save, reload, and check that the routing is still there. Then export a few bars and read the logged process mode.\nDecides:\n- Extra outputs listed: one plug-in carries all inputs.\n- Not listed: one instance per stereo pair sharing one engine.\n- Neither is acceptable to use: V becomes interesting.\nUndo: remove the plug-in from the project. Delete it from the card only when it is not loaded.\n\nTEST 6. Second card from inside Maschine. Only after tests 2 and 5. Add a capture-only ALSA thread to BusProbe (FIFO 80, non-blocking open) that counts xruns, and run it 30 minutes under load. This proves permissions and timing in the real process. Same risk and undo as test 5.\n\nTEST 7. Does Maschine list a virtual card? THIS STOPS MASCHINE'S NORMAL AUDIO. Optional; run it only if test 1 found the module.\n```\nmodprobe snd-aloop id=Bridge pcm_substreams=1\ncat /proc/asound/cards\n# hold both far ends open so Maschine sees 4 outputs and 8 inputs\narecord -D hw:Bridge,1,0 -t raw -f S32_LE -c 4 -r 44100 /dev/null & A=$!\naplay -D hw:Bridge,1,0 -t raw -f S32_LE -c 8 -r 44100 /dev/zero & B=$!\n```\n- Look in SETTINGS > AUDIO > DEVICE for hw:Bridge,0. If it is absent, V is ruled out for now; a Maschine restart could be tried once.\n- If it is listed, select it and run: `cat /proc/asound/Bridge/pcm0p/sub0/hw_params /proc/asound/Bridge/pcm0c/sub0/hw_params`\n- To hear it:\n```\nkill $A\narecord -D hw:Bridge,1,0 -t raw -f S32_LE -c 4 -r 44100 | aplay -D hw:Plus,0 -t raw -f S32_LE -c 4 -r 44100\n```\nThis pipe is about half a second late by design, so judge only whether it works. Do not set timer_source here; it deadlocks.\nUndo, in this order: Ctrl-C, select Internal in Maschine, `kill $B`, `modprobe -r snd-aloop`. Check that the buffer size is what you had, because changing device sets it to 128. A reboot removes the module, but select Internal first or Maschine may start without audio.\n\nTEST 8. Cold boot with the bento plugged in. STOPS AUDIO (restart). Shut down normally, connect the bento, start, then run `cat /proc/asound/cards` and check that DEVICE still says Internal.\nDecides: whether card numbers swap.\nUndo: unplug.\n\nIF TIME IS SHORT: do 1, 2 and 5. Tests 2 and 5 decide P.\n\nSTAGE RULES FOR THE DESIGN\n- Find cards by ID, never by number.\n- USB Out is off by default.\n- On any USB fault, fade to silence, and fade in again only after the clock has locked to the same fixed delay.\n- Never open the card during the plug-in scan or in process().\n- Output silence during offline export.\n- Show status on a knob: card missing, locking, running, xrun count.\n- Monitor played synths directly on a mixer.\n- Do not update the system shortly before a gig.",
+   "missing": [
+    "All latency, CPU and stability figures are calculations. Nothing was measured, because the device is off.",
+    "The bento's USB sample rates, formats and sync type. Test 1 answers this.",
+    "Whether the release image contains snd-aloop. The release image is probably inside the 8 GB reflasher file in C:/Users/rjrom/maschine/downloads/maschine-plus-2.4.0, but I did not unpack it because test 1 answers the question quickly.",
+    "Whether custom VST3 plug-ins get extra output buses on Maschine+ 3.7.3, and whether those buses arrive one block late.",
+    "Whether a stalled audio thread in Maschine leads to a hardware watchdog reset. This matters for V.",
+    "Whether Maschine marks exports as offline to plug-ins, and whether it moves MIDI notes (not just clock) to compensate for latency.",
+    "Whether Maschine can record several bridged Sounds at once as separate tracks. Nobody researched this, and the multitrack goal depends on it.",
+    "BusProbe does not exist yet. It must be written and checked offline before test 5; NI's vst3render activates only one output bus, so it cannot check the extra ones.",
+    "How often the loopback's kernel worker is delayed under load. It needs a purpose-built test program and is only worth writing if V is revived.",
+    "USB power: whether a Maschine+ port can supply the bento, or whether its power/data splitter is needed.",
+    "I did not re-check the forum reports, Elektron manuals, 1010music documents or the zita formulas. I relied on the colleagues' citations for those."
+   ]
+  }
+ ],
+ "failedAngles": []
+}

@@ -1,0 +1,18 @@
+# Third-party material: kept on this PC only
+/downloads/
+/vendor/
+/device-export/
+/docs/sources/
+# Recorded logs and built plug-ins
+/spikes/**/logs*/
+/spikes/**/out/
+/spikes/**/sd-card/
+/spikes/**/overlay/
+*.so
+/build/
+__pycache__/
+.claude/settings.local.json
+
+# Agent working files
+/.superpowers/
+/.worktrees/
