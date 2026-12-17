@@ -41,6 +41,7 @@ public:
     bool matches(int value, int velocity) const;
     /// The velocity says nothing about the press, as with Fixed Velocity.
     bool allAlike() const { return velocities_.flat(); }
+    double expectedVelocity(int pressValue) const { return velocities_.expected(pressValue); }
     int pressValue(int pad) const { return presses_[pad].value; }
 
 private:

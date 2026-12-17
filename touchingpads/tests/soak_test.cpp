@@ -78,7 +78,9 @@ public:
 private:
     struct Sound {
         Place place;       // as set on the CHANNEL page, at any time
-        Place learned{-1}; // where the last note went that came out: the notes there get pressure
+        Place learned{-1}; // where two notes in a row went: the notes there get pressure
+        Place proposed{-1};  // where the last note went, if that is somewhere else
+        int proposedPitch = 0;
         Settings settings;
         bool output = true, there = true, playing = false;
         std::map<int, int> hostPressure;  // by pitch
@@ -89,6 +91,7 @@ private:
         bool unsure;                         // which pad it follows, if any, is the matcher's affair
         Place place;
         bool out;
+        bool found = false;  // its place was the learned one while it sounded
         bool cut = false;  // another Sound has ended the same note of the same synth: it may count as over
     };
     struct Pad {
@@ -149,10 +152,25 @@ private:
     void begin(const Note &n)
     {
         notes_.push_back(n);
-        if (n.out)
-            soundOf(n).learned = n.place;
+        learn(n);
         hostNote(n, true);
         outNote(n, true);
+    }
+    /// The rule in this test's own words: two notes in a row agree, and with a transpose they differ in pitch.
+    void learn(const Note &n)
+    {
+        Sound &s = soundOf(n);
+        if (!n.out)
+            s.proposed = {-1};
+        else if (n.place == s.learned || (n.place == s.proposed && (n.place.transpose == 0 || n.pitch != s.proposedPitch))) {
+            s.learned = n.place;
+            s.proposed = {-1};
+        } else if (!(n.place == s.proposed)) {
+            s.proposed = n.place;
+            s.proposedPitch = n.pitch;
+        }
+        for (Note &each : notes_)
+            each.found |= each.instance == n.instance && each.out && each.place == s.learned;
     }
     void stop(size_t index)
     {
@@ -176,7 +194,7 @@ private:
         pads_[static_cast<size_t>(pad)] = {true, false, 0};
         rig_.press(pad, value);
         if (s.there)
-            begin({instance, 40 + pad + (orderly_ ? 0 : upTo(2)), velocity, pad, false, s.place, s.output, false});
+            begin({instance, 40 + pad + (orderly_ ? 0 : upTo(2)), velocity, pad, false, s.place, s.output});
     }
     void lift(int pad)
     {
@@ -195,7 +213,7 @@ private:
         const bool sounds = std::any_of(notes_.begin(), notes_.end(),
                                         [&](const Note &n) { return n.instance == instance && n.pitch == pitch; });
         if (s.there && !(orderly_ && sounds))
-            begin({instance, pitch, 1 + upTo(127), -1, padsHeld(), s.place, s.output, false});
+            begin({instance, pitch, 1 + upTo(127), -1, padsHeld(), s.place, s.output});
     }
     /// As an arp does.
     void retrigger()
@@ -210,7 +228,7 @@ private:
         n.unsure = pads_[static_cast<size_t>(n.pad)].lost && padsHeld();
         n.place = soundOf(n).place;
         n.out = soundOf(n).output;
-        n.cut = false;
+        n.cut = n.found = false;
         begin(n);
     }
     void comeOrGo(int instance)
@@ -225,7 +243,7 @@ private:
             rig_.engine.add(instance);
         s.there = !s.there;
         s.settings = {};
-        s.learned = {-1};
+        s.learned = s.proposed = {-1};
         s.hostPressure.clear();
         s.hostNotes.clear();
         s.playing = false;
@@ -321,7 +339,7 @@ private:
             expected[key];
         for (const Note &n : notes_) {
             const Sound &s = soundOf(n);
-            if (!n.out || s.learned.port != n.place.port || s.learned.channel != n.place.channel)
+            if (!n.found || s.learned.port != n.place.port || s.learned.channel != n.place.channel)
                 continue;
             const auto byPad = [&](const Pad &p) {
                 return p.down && !p.lost ? curved(s.settings.curve, s.settings.start, p.value) : 0;

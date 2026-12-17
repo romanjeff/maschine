@@ -72,17 +72,23 @@ void onlyAfterItsOutNote()
     r.run(10);
     CHECK(r.take().empty());  // the destination is unknown
     r.out(true, 60);
-    r.run(2);
-    CHECK(r.take().size() == 1);
-
-    // The destination is known now, but this note does not come out: the Sound's output is off.
+    r.run(30);
+    CHECK(r.take().empty());  // and one note does not make it known
     r.press(9);
     r.ms += 1;
     r.host(true, 64);
-    r.pressure(9, kFull);
+    r.out(true, 64);
+    r.run(2);
+    CHECK(r.take().size() == 1 && r.synth[Key(1, 0xA7, 60)] == 127);  // also the first note, which still sounds
+
+    // The destination is known now, but this note does not come out: the Sound's output is off.
+    r.press(11);
+    r.ms += 1;
+    r.host(true, 65);
+    r.pressure(11, kFull);
     r.run(500);
-    r.lift(9);
-    r.host(false, 64);
+    r.lift(11);
+    r.host(false, 65);
     r.run(20);
     CHECK(r.take().empty());
 
@@ -176,6 +182,12 @@ void destinationMoves()
         r.ms += 1;
         r.host(true, 64);
         r.out(true, 64, {1, 9, 0});
+        r.run(30);
+        CHECK(r.take().empty());  // perhaps a coincidence: nothing leaves the old place, nothing goes to the new one
+        r.press(10);
+        r.ms += 1;
+        r.host(true, 65);
+        r.out(true, 65, {1, 9, 0});
         r.run(20);
         // Note 60 has never sounded on channel 10, so only note 64 gets pressure there.
         const std::vector<MidiMsg> sent = r.take();
@@ -714,7 +726,7 @@ void restoredPlace()
     r.stop(9, 62, b);
 
     r.engine.restore(0, {1, 3});
-    r.play(10, 64, a);  // the first note that is learned wins
+    r.play(10, 64, a);  // the place that is learned wins
     r.pressure(10, kFull);
     r.run(20);
     sent = r.take();

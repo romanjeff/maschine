@@ -24,7 +24,7 @@ public:
     void set(int instance, const Settings &settings);
     /// Whether the transport runs. Host notes say so too, but it can start without a note.
     void setPlaying(int instance, bool playing);
-    /// A place from a saved project: unknown if the port is not there. The first note matched afterwards moves it.
+    /// A place from a saved project: unknown if the port is not there. Two notes that agree move it later.
     void restore(int instance, Destination destination);
 
     void onPad(const PadEvent &event) { matcher_.onPad(event); }
@@ -48,6 +48,11 @@ public:
 
     const DestinationLearner &destinations() const { return learner_; }
     std::vector<PadMatcher::Decided> takeDecided(int64_t ns) { return matcher_.takeDecided(ns); }
+    // For the log: see DestinationLearner and PadMatcher.
+    void settleNotes(int64_t ns) { learner_.settleUntil(ns); }
+    std::vector<HostNote> takeHostAlone() { return learner_.takeHostAlone(); }
+    std::vector<OutNote> takeOutAlone() { return learner_.takeOutAlone(); }
+    double expectedVelocity(int pressValue) const { return matcher_.expectedVelocity(pressValue); }
 
 private:
     static constexpr size_t kMaxStarted = 256;

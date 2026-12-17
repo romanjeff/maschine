@@ -42,6 +42,8 @@ public:
     bool held(int pad) const { return now().pads[pad].held; }
     /// Latest pressure, 0-4095. How hard the pad was hit is not a pressure and not in here.
     uint16_t value(int pad) const { return now().pads[pad].value; }
+    /// The velocity that a press of this value gives, as far as learned. For the log.
+    double expectedVelocity(int pressValue) const { return settled_.presses.expectedVelocity(pressValue); }
     /// kNoPad if none.
     int hardestHeld() const { return now().hardestOf(now().held()); }
 

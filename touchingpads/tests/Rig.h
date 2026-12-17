@@ -23,6 +23,7 @@ struct Place {
     int port = 1;
     uint8_t channel = 7;
     int transpose = 0;
+    bool operator==(const Place &) const = default;
 };
 
 /// An Engine with a clock, a Maschine that sends each note out 1 ms after the plug-in gets it, and ports that can break.
@@ -35,6 +36,7 @@ struct Rig {
     std::vector<MidiMsg> sent;    // since take()
     std::map<Key, int> synth;     // the last value of everything that was ever sent
     std::vector<std::pair<double, MidiMsg>> all;
+    std::map<int, Place> taught;  // by instance
 
     explicit Rig(int instances = 1, Settings s = {Mode::Poly, 3, 0.0, 0, 74})
     {
@@ -89,9 +91,25 @@ struct Rig {
         engine.onOutNote({ns(ms), p.port, p.channel, on, static_cast<uint8_t>(pitch + p.transpose),
                           static_cast<uint8_t>(on ? kVelocity : 0)});
     }
-    /// A pad is pressed and held; its note sounds.
+    /// Two notes that the Sound plays by itself, so that its place is learned. Their pitches never come again.
+    void teach(Place p = {}, int instance = 0)
+    {
+        for (int i = 0; i < 2; ++i) {
+            const int pitch = lesson_++ % 20;
+            host(true, pitch, instance, true);
+            out(true, pitch, p);
+            run(30);
+            host(false, pitch, instance);
+            out(false, pitch, p);
+            run(4);
+        }
+        taught[instance] = p;
+    }
+    /// A pad is pressed and held; its note sounds. If it goes to a new place, that has just been learned.
     void play(int pad, int pitch, Place p = {}, int instance = 0)
     {
+        if (!taught.count(instance) || !(taught[instance] == p))
+            teach(p, instance);
         press(pad);
         ms += 1;
         host(true, pitch, instance);
@@ -106,6 +124,9 @@ struct Rig {
         out(false, pitch, p);
         run(4);
     }
+
+private:
+    int lesson_ = 0;
 };
 
 inline bool is(const MidiMsg &m, int port, int status, int d1, int d2)
