@@ -31,7 +31,7 @@ set(hub_sources ${engine_sources} core/PadReport.cpp core/Preset.cpp core/Preset
 # The built-in presets, in the order of the Preset knob: presetlist_test checks that none is forgotten.
 # The files themselves go into the plug-in; the source below is written again whenever one of them changes.
 set(preset_texts "")
-foreach(preset peak artemis analog-four-mk2 syntakt)
+foreach(preset peak artemis analog-four-mk2 syntakt typhon digitone-2 tonverk)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS presets/${preset}.txt)
     file(READ presets/${preset}.txt text)
     string(APPEND preset_texts "    R\"PRESET(${text})PRESET\",\n")

@@ -1,0 +1,56 @@
+# Elektron Digitone II. Made by tools/make_presets.py from docs/synths/elektron-digitone-2.json.
+#
+# On the synth:
+#   OS 1.12 or later
+#   SETTINGS > MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use,
+#   RECEIVE NOTES = on, RECEIVE CC/NRPN = on
+#   SETTINGS > MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
+#   In each preset: PRESET SETUP > TRACK > AFTERTOUCH needs destinations, or pressure does
+#   nothing. Only channel pressure is received, not poly.
+#   Only the Sound's own track: no knob of the FX control channel is here.
+#   A program change selects a pattern, not a sound: that is why Program send is off.
+#   It needs SETTINGS > MIDI CONFIG > SYNC > PRG CH RECEIVE = on.
+#
+# Good to know:
+#   Syn A to Syn H: knobs A-H of SYN page 1; the machine decides what they do
+#   Flt F: knob F of the filter page; the filter type decides what it does
+#   Flt Env Depth: bipolar, no effect in the middle
+#   Amp Sustain and Amp Release need AMP MODE = ADSR
+#   Amp Decay and Amp Sustain are sent as NRPN: the manual prints CC 86 for both
+#   LFO1 Speed: bipolar, runs backwards below the middle
+#   LFO1 Depth: bipolar, no effect in the middle. LFO1 needs a destination on the synth
+
+name = Digitone II
+pressure = channel
+program send = no
+bank = none
+
+# Page 2
+knob = Cutoff | cc 16 | 0-127
+knob = Flt F | cc 17 | 0-127
+knob = Flt Env Depth | cc 24 | 0-127
+knob = Overdrive | cc 81 | 0-127
+knob = Amp Attack | cc 84 | 0-127
+knob = Amp Release | cc 88 | 0-127
+knob = Delay Send | cc 30 | 0-127
+knob = Reverb Send | cc 31 | 0-127
+
+# Page 3
+knob = Syn A | cc 40 | 0-127
+knob = Syn B | cc 41 | 0-127
+knob = Syn C | cc 42 | 0-127
+knob = Syn D | cc 43 | 0-127
+knob = Syn E | cc 44 | 0-127
+knob = Syn F | cc 45 | 0-127
+knob = Syn G | cc 46 | 0-127
+knob = Syn H | cc 47 | 0-127
+
+# Page 4
+knob = Flt Attack | cc 20 | 0-127
+knob = Flt Decay | cc 21 | 0-127
+knob = Flt Sustain | cc 22 | 0-127
+knob = Flt Release | cc 23 | 0-127
+knob = Amp Decay | nrpn 1 32 | 0-127
+knob = Amp Sustain | nrpn 1 33 | 0-127
+knob = LFO1 Speed | cc 102 | 0-127
+knob = LFO1 Depth | cc 109 | 0-127

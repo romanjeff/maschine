@@ -347,7 +347,8 @@ std::map<std::string, std::string> builtIn()
 
 void builtInFiles(const std::map<std::string, std::string> &files)
 {
-    for (const char *name : {"peak.txt", "artemis.txt", "analog-four-mk2.txt", "syntakt.txt"})
+    for (const char *name : {"peak.txt", "artemis.txt", "analog-four-mk2.txt", "syntakt.txt", "typhon.txt", "digitone-2.txt",
+                             "tonverk.txt"})
         CHECK(files.contains(name));
     for (const auto &[file, text] : files) {
         printf("  %s\n", file.c_str());
@@ -394,6 +395,64 @@ void builtInFiles(const std::map<std::string, std::string> &files)
         const Knob &knob = syntakt.knobs[8 + i];
         CHECK(knob.name == std::string("Syn ") + static_cast<char>('A' + i) && knob.cc == 17 + static_cast<int>(i));
     }
+
+    // The three that follow: the numbers are written out, so a slip in the maker cannot hide in a loop.
+    const auto has = [&](const char *file, const char *text) {
+        return files.contains(file) && files.at(file).find(text) != std::string::npos;
+    };
+    const auto knobAt = [](const Preset &p, size_t i) { return i < p.knobs.size() ? p.knobs[i] : Knob{}; };
+    const auto hasPair = [](const Preset &p) {  // a knob that is not one plain CC
+        return std::any_of(p.knobs.begin(), p.knobs.end(), [](const Knob &k) { return k.cc2 != -1; });
+    };
+    const auto anyCc = [](const Preset &p, int cc) {
+        return std::any_of(p.knobs.begin(), p.knobs.end(), [&](const Knob &k) { return k.cc == cc || k.cc2 == cc; });
+    };
+    const auto anyNrpn = [](const Preset &p) {
+        return std::any_of(p.knobs.begin(), p.knobs.end(), [](const Knob &k) { return k.nrpnMsb != -1; });
+    };
+
+    const Preset typhon = preset("typhon.txt");
+    CHECK(typhon.pressure == Mode::Channel && typhon.bankKind == kBankDirect4 && !typhon.programSend);
+    CHECK(typhon.knobs.size() == 24 && typhon.setup.empty() && !anyNrpn(typhon) && !hasPair(typhon));
+    CHECK(knobAt(typhon, 0).name == "Cutoff" && knobAt(typhon, 0).cc == 74);
+    CHECK(knobAt(typhon, 1).name == "Filt EG Level" && knobAt(typhon, 1).cc == 6);  // allowed without NRPN
+    for (const int cc : {71, 96, 97, 98, 99, 100, 101})  // 71 is printed as VCO RESONANCE: left out
+        CHECK(!anyCc(typhon, cc));
+    CHECK(has("typhon.txt", "Firmware 4.2") && has("typhon.txt", "older firmware has other"));
+    CHECK(has("typhon.txt", "third-party information"));
+
+    const Preset digitone = preset("digitone-2.txt");
+    CHECK(digitone.pressure == Mode::Channel && digitone.bankKind == kBankNone && !digitone.programSend);
+    CHECK(digitone.knobs.size() == 24 && digitone.setup.empty());
+    for (size_t i = 0; i < 8; ++i) {  // SYN page 1, CC 40 to 47, whole and in order on page 3
+        const Knob knob = knobAt(digitone, 8 + i);
+        CHECK(knob.name == std::string("Syn ") + static_cast<char>('A' + i) && knob.cc == 40 + static_cast<int>(i));
+    }
+    // The manual prints CC 86 for Amp Decay and Amp Sustain: both are sent as NRPN 1/32 and 1/33.
+    CHECK(!anyCc(digitone, 86) && !anyCc(digitone, 87));
+    const Knob decay = knobAt(digitone, 20), sustain = knobAt(digitone, 21);
+    CHECK(decay.name == "Amp Decay" && decay.cc == -1 && decay.nrpnMsb == 1 && decay.nrpnLsb == 32);
+    CHECK(sustain.name == "Amp Sustain" && sustain.cc == -1 && sustain.nrpnMsb == 1 && sustain.nrpnLsb == 33);
+    CHECK(decay.min == 0 && decay.max == 127 && sustain.min == 0 && sustain.max == 127);
+    CHECK(!anyCc(digitone, 6));  // CC 6 would clash with the NRPN knobs
+    CHECK(has("digitone-2.txt", "A program change selects a pattern, not a sound"));
+
+    const Preset tonverk = preset("tonverk.txt");
+    CHECK(tonverk.pressure == Mode::Channel && tonverk.bankKind == kBankNone && !tonverk.programSend);
+    CHECK(tonverk.knobs.size() == 24 && tonverk.setup.empty() && !anyNrpn(tonverk) && !hasPair(tonverk));
+    // SRC 1 knobs A, B, C, E, F, G, H and SRC 2 knob A, together and in order on page 3. CC 19 and 27 pick a sample slot.
+    const char *const srcNames[8] = {"Src1 A", "Src1 B", "Src1 C", "Src1 E", "Src1 F", "Src1 G", "Src1 H", "Src2 A"};
+    const int srcCcs[8] = {16, 17, 18, 20, 21, 22, 23, 24};
+    for (size_t i = 0; i < 8; ++i)
+        CHECK(knobAt(tonverk, 8 + i).name == srcNames[i] && knobAt(tonverk, 8 + i).cc == srcCcs[i]);
+    CHECK(!anyCc(tonverk, 19) && !anyCc(tonverk, 27));
+    CHECK(has("tonverk.txt", "A program change selects a pattern, not a sound"));
+    // Only the audio track's own knobs: no FX control channel, bus, send or mix track, and none on a channel of its own.
+    for (const Preset *p : {&digitone, &tonverk})
+        for (const Knob &knob : p->knobs)
+            CHECK(knob.channel == -1 && knob.cc != 94);  // mute
+    for (const Knob &knob : tonverk.knobs)
+        CHECK(knob.cc != 47);  // FX routing (on the Digitone II, CC 47 is SYN knob H)
 }
 
 /// Damaged files in any way: no crash, and either a message or a preset within the limits.

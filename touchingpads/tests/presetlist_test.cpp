@@ -25,7 +25,7 @@ std::vector<std::string> namesOf(const PresetList &list)
 }
 
 using Names = std::vector<std::string>;
-const Names kBuiltIn{"Peak", "Artemis", "Analog Four MKII", "Syntakt"};
+const Names kBuiltIn{"Peak", "Artemis", "Analog Four MKII", "Syntakt", "Typhon", "Digitone II", "Tonverk"};
 
 std::vector<std::string> read(PresetList &list)
 {
@@ -51,12 +51,12 @@ void builtIn()
     }
     for (const std::string_view text : builtInPresets())
         inside.emplace(text);
-    CHECK(files.size() >= 4 && files == inside);  // every file, and byte for byte
+    CHECK(files.size() >= 7 && files == inside);  // every file, and byte for byte
 
     const PresetList list;
     CHECK(namesOf(list) == kBuiltIn);
     CHECK(list.at(0)->knobs.size() == 24);
-    CHECK(list.at(3) == list.at(4) && list.at(3) == list.at(63) && list.at(3) == list.at(1000) && list.at(0) == list.at(-1));
+    CHECK(list.at(6) == list.at(7) && list.at(6) == list.at(63) && list.at(6) == list.at(1000) && list.at(0) == list.at(-1));
 }
 
 void card()
@@ -80,8 +80,9 @@ void card()
     std::filesystem::create_directory(folder.path + "/folder.txt");
     std::filesystem::create_symlink("/nowhere", folder.path + "/link.txt");
     const std::vector<std::string> messages = read(list);
-    CHECK(namesOf(list) == (Names{"Peak", "ARTEMIS", "Analog Four MKII", "Syntakt", "Mine", "Zebra", "Apple"}));
-    CHECK(list.at(1)->pressureCc == 11 && list.at(4)->bankKind == kBankNone);
+    CHECK(namesOf(list) == (Names{"Peak", "ARTEMIS", "Analog Four MKII", "Syntakt", "Typhon", "Digitone II", "Tonverk",
+                                   "Mine", "Zebra", "Apple"}));
+    CHECK(list.at(1)->pressureCc == 11 && list.at(7)->bankKind == kBankNone);
     CHECK(messages.size() == 6);
     CHECK(tells(messages, "broken.txt", "line 2: '999'"));
     CHECK(tells(messages, "big.txt", "64 KiB"));
@@ -97,13 +98,13 @@ void tooMany()
         folder.write("f" + std::to_string(i) + ".txt", "name = N" + std::to_string(i) + "\n");
     PresetList list;
     const std::vector<std::string> messages = read(list);
-    CHECK(namesOf(list).size() == 64 && list.at(63)->name == "N69");
-    CHECK(messages.size() == 2 && tells(messages, "6 ", "64") && tells(messages, "4 ", "64"));
+    CHECK(namesOf(list).size() == 64 && list.at(63)->name == "N66");
+    CHECK(messages.size() == 2 && tells(messages, "6 ", "64") && tells(messages, "7 ", "64"));
 
     // A project's preset takes the last place, until another project comes.
     std::string error;
-    CHECK(list.load("name = Stored\n", error) == 63 && list.at(63)->name == "Stored" && list.at(62)->name == "N68");
-    CHECK(list.load("", error) == -1 && error.empty() && list.at(63)->name == "N69");
+    CHECK(list.load("name = Stored\n", error) == 63 && list.at(63)->name == "Stored" && list.at(62)->name == "N65");
+    CHECK(list.load("", error) == -1 && error.empty() && list.at(63)->name == "N66");
 }
 
 void fromProject()
@@ -113,10 +114,10 @@ void fromProject()
     const PresetPtr artemis = list.at(1);
     std::string error;
     CHECK(list.load("name = artemis\npressure = cc 12\n", error) == 1 && error.empty());
-    CHECK(list.at(1)->pressureCc == 12 && namesOf(list).size() == 4);
-    CHECK(list.load("name = New\n", error) == 4 && namesOf(list).size() == 5);
+    CHECK(list.at(1)->pressureCc == 12 && namesOf(list).size() == 7);
+    CHECK(list.load("name = New\n", error) == 7 && namesOf(list).size() == 8);
     CHECK(list.at(1) == artemis);  // the other project's is gone
-    CHECK(list.load("name = Newer\n", error) == 4 && namesOf(list).size() == 5 && list.at(4)->name == "Newer");
+    CHECK(list.load("name = Newer\n", error) == 7 && namesOf(list).size() == 8 && list.at(7)->name == "Newer");
     CHECK(list.load(artemis->text, error) == 1 && list.at(1) == artemis);  // the same text: nothing new
     CHECK(list.load("name = Newer\nbad", error) == -1 && error.starts_with("line 2: ") && namesOf(list) == kBuiltIn);
 }

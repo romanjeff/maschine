@@ -143,7 +143,7 @@ void savesAndLoads()
 
     // A knob turned before the host calls process() must be in the saved state.
     a.controller->setParamNormalized(kProgramId, 40.0 / 127);
-    a.controller->setParamNormalized(kPresetId, 1.0);   // past the end: the last one, Syntakt, sets Pressure mode Channel
+    a.controller->setParamNormalized(kPresetId, 1.0);   // past the end: the last one, Tonverk, sets Pressure mode Channel
     CHECK(a.controller->getParamNormalized(kModeId) == kChannel);
     a.controller->setParamNormalized(kModeId, kCc);
     MemoryStream saved;
@@ -344,12 +344,13 @@ void presetsOnScreen()
     CHECK(a.controller->getParameterInfo(kKnobId, info) == kResultOk && info.stepCount == 0);
 
     CHECK(textOf(a.controller, kPresetId, position(0)) == "Peak" && textOf(a.controller, kPresetId, position(1)) == "Artemis");
-    CHECK(textOf(a.controller, kPresetId, position(4)) == "Mono" && textOf(a.controller, kPresetId, 1.0) == "Mono");
+    CHECK(textOf(a.controller, kPresetId, position(4)) == "Typhon" && textOf(a.controller, kPresetId, position(6)) == "Tonverk");
+    CHECK(textOf(a.controller, kPresetId, position(7)) == "Mono" && textOf(a.controller, kPresetId, 1.0) == "Mono");
     CHECK(titleOf(a.controller, kKnobId) == "Cutoff" && titleOf(a.controller, kKnobId + 23) == "ModEnv1 Rel");
     CHECK(textOf(a.controller, kKnobId, 1.0) == "255" && textOf(a.controller, kBankId, 0.0) == "-");
 
     a.controller->setParamNormalized(kKnobId, 0.75);
-    a.controller->setParamNormalized(kPresetId, position(4));
+    a.controller->setParamNormalized(kPresetId, position(7));
     CHECK(handler.restarts == 1 && (handler.flags & kParamTitlesChanged) && (handler.flags & kParamValuesChanged));
     CHECK(handler.name == "Type");
     CHECK(handler.edits == (std::vector<std::pair<ParamID, double>>{{kModeId, kCc}, {kSendId, 1.0}}));
@@ -392,16 +393,16 @@ void presetsInProjects(const LogFolder &logs)
     b.controller->setComponentHandler(&handler);
     handler.controller = b.controller;
     CHECK(load(b, withTail(second, tailOf("", 0, mine))) == kResultOk);
-    CHECK(b.controller->getParamNormalized(kPresetId) == position(4));
-    CHECK(textOf(b.controller, kPresetId, position(4)) == "My Synth" && titleOf(b.controller, kKnobId) == "Mine");
+    CHECK(b.controller->getParamNormalized(kPresetId) == position(7));
+    CHECK(textOf(b.controller, kPresetId, position(7)) == "My Synth" && titleOf(b.controller, kKnobId) == "Mine");
     CHECK(handler.name == "Mine" && handler.edits.empty());
     CHECK(b.controller->getParamNormalized(kModeId) == kCc && b.controller->getParamNormalized(kSendId) == 0.0);
     CHECK(textIn(save(b)) == mine);
     // The host repeats the value of the project, or the one it has read since.
     b.controller->setParamNormalized(kPresetId, position(2));
-    b.controller->setParamNormalized(kPresetId, position(4));
+    b.controller->setParamNormalized(kPresetId, position(7));
     b.controller->setParamNormalized(kPresetId, position(2));
-    CHECK(b.controller->getParamNormalized(kPresetId) == position(4) && textIn(save(b)) == mine);
+    CHECK(b.controller->getParamNormalized(kPresetId) == position(7) && textIn(save(b)) == mine);
     CHECK(b.controller->getParamNormalized(kModeId) == kCc && handler.edits.empty());
     // Each time the host is told to look again, or the screen would show the preset that was not taken.
     handler.flags = handler.restarts = 0;
@@ -427,7 +428,7 @@ void presetsInProjects(const LogFolder &logs)
     // The project's text wins over the preset of that name, wherever the knob stood.
     CHECK(load(b, withTail(second, tailOf("", 0, "name = ARTEMIS\nknob = Old | cc 70 | 0-127\n"))) == kResultOk);
     CHECK(b.controller->getParamNormalized(kPresetId) == position(1) && titleOf(b.controller, kKnobId) == "Old");
-    CHECK(textOf(b.controller, kPresetId, position(4)) == "Syntakt");  // the other project's is gone
+    CHECK(textOf(b.controller, kPresetId, position(7)) == "Tonverk");  // the other project's is gone
 
     // No text: the position. A text that is no preset: the same, with a line in the log, and the rest loads.
     CHECK(load(b, withTail(second, tailOf("", 0, ""))) == kResultOk);

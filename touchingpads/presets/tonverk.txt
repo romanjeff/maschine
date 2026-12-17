@@ -1,0 +1,58 @@
+# Elektron Tonverk. Made by tools/make_presets.py from docs/synths/elektron-tonverk.json.
+#
+# On the synth:
+#   OS 1.5.1 or later
+#   MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use, RECEIVE NOTES = on,
+#   RECEIVE CC/NRPN = on
+#   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound, not OFF
+#   In each track: TRACK SETUP > TRIG > AFTERTOUCH needs targets, or pressure does
+#   nothing. Only channel pressure is received, not poly.
+#   For an audio track (1-8) only, not a bus, send FX or mix track, and not with the
+#   Subtracks machine, which is controlled by NRPN.
+#   Amp Sustain and Amp Release need TRACK SETUP > ENVELOPE MODE = ADSR
+#   A program change selects a pattern, not a sound: that is why Program send is off.
+#   It needs MIDI CONFIG > SYNC > PROG CH RECEIVE = on.
+#
+# Good to know:
+#   Src1 A to Src2 A: knobs of the SRC pages; the machine decides what they do
+#   Src1 D and Src2 D are left out: they choose the sample or wavetable slot
+#   Cutoff, Resonance: the Multimode filter, which Grainer and Stretcher also have
+#   Flt Attack to Flt Release: the filter envelope; on Grainer and Stretcher they are the
+#   shelving filter (LO.G, LO.F, HI.F, HI.G)
+#   Flt Env Depth: bipolar, no effect in the middle; on Grainer and Stretcher it is SPRD
+#   Pan: centre in the middle
+
+name = Tonverk
+pressure = channel
+program send = no
+bank = none
+
+# Page 2
+knob = Cutoff | cc 74 | 0-127
+knob = Resonance | cc 75 | 0-127
+knob = Flt Env Depth | cc 77 | 0-127
+knob = Overdrive | cc 88 | 0-127
+knob = Amp Attack | cc 83 | 0-127
+knob = Amp Release | cc 87 | 0-127
+knob = Send 1 | cc 44 | 0-127
+knob = Send 2 | cc 45 | 0-127
+
+# Page 3
+knob = Src1 A | cc 16 | 0-127
+knob = Src1 B | cc 17 | 0-127
+knob = Src1 C | cc 18 | 0-127
+knob = Src1 E | cc 20 | 0-127
+knob = Src1 F | cc 21 | 0-127
+knob = Src1 G | cc 22 | 0-127
+knob = Src1 H | cc 23 | 0-127
+knob = Src2 A | cc 24 | 0-127
+
+# Page 4
+knob = Flt Attack | cc 70 | 0-127
+knob = Flt Decay | cc 71 | 0-127
+knob = Flt Sustain | cc 72 | 0-127
+knob = Flt Release | cc 73 | 0-127
+knob = Amp Decay | cc 85 | 0-127
+knob = Amp Sustain | cc 86 | 0-127
+knob = Pan | cc 10 | 0-127
+knob = Send 3 | cc 46 | 0-127

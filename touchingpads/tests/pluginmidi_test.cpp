@@ -159,7 +159,7 @@ std::vector<uint8_t> at(std::vector<uint8_t> state, uint8_t channel)
 
 void onlyWhatIsAsked()
 {
-    const PresetFolder folder;  // after the four built-in ones
+    const PresetFolder folder;  // after the seven built-in ones
     folder.write("a.txt", "name = Yes A\nprogram send = yes\nbank = spread 8\nsetup = cc 31 1\nknob = A | cc 70 | 0-127\n");
     folder.write("b.txt", "name = Yes B\nprogram send = yes\nsetup = cc 31 2\nknob = B | cc 71 | 10-20\n");
     folder.write("c.txt", "name = No C\nprogram send = no\nsetup = cc 31 3\nknob = C | cc 72 | 0-127\n");
@@ -167,7 +167,7 @@ void onlyWhatIsAsked()
     std::vector<uint8_t> project;
     {
         Sound s;
-        s.turn(kPreset, position(4));
+        s.turn(kPreset, position(7));
         s.turn(kKnob, 0.5);
         s.turn(kProgram, program(9));
         project = at(s.save(), 4);  // Program send is Yes, from the preset
@@ -184,9 +184,9 @@ void onlyWhatIsAsked()
     CHECK(sent({{0xB4, 31, 1}}));
 
     // Through presets that say Yes and No, with the host's answers coming late.
-    for (const int n : {5, 6, 5, 4, 6, 5}) {
+    for (const int n : {8, 9, 8, 7, 9, 8}) {
         s.turn(kPreset, position(n));
-        if (n != 6)
+        if (n != 9)
             s.process();
         sleepMs(30);
     }
@@ -204,7 +204,7 @@ void onlyWhatIsAsked()
     }
     s.run(700);
     CHECK(sent({{0xC4, 12, 0}}));
-    s.turn(kPreset, position(6));  // this one says No
+    s.turn(kPreset, position(9));  // this one says No
     s.run(700);
     s.turn(kProgram, program(20));
     s.turn(kBank, 0.5);
@@ -215,10 +215,10 @@ void onlyWhatIsAsked()
     CHECK(sent({{0xC4, 20, 0}}));
 
     // The audio side stands still while a preset switches Program send on, and hears of it long after.
-    s.turn(kPreset, position(6));
+    s.turn(kPreset, position(9));
     s.turn(kSend, 0.0);
     s.run(600);
-    s.turn(kPreset, position(5));
+    s.turn(kPreset, position(8));
     sleepMs(700);
     s.run(700);
     CHECK(s.controller->getParamNormalized(kSend) == 1.0);

@@ -21,6 +21,11 @@ REFUSED_CCS = {0, 32, 38, *range(96, 102), *range(120, 128)}
 #          move another synth on the same MIDI output.
 # notes:   the settings on the synth, from requiredSettings in the data.
 # hints:   knobs that may surprise: one short line each.
+# section: use only the parameters of this section of the data.
+# keys:    the 24 knobs by name or id in the data, in order, instead of the first three suggested pages.
+# extra:   knobs the data has no row for, by name: {"cc": n}. The range is 0-127.
+# full_range: every knob is 0-127. Elektron and Dreadbox give no ranges, only third parties do.
+# nrpn:    knobs of "keys" that are sent as NRPN with the range 0-127, although the data has a CC for them.
 PRESETS = [
     {
         "file": "peak.txt",
@@ -162,13 +167,165 @@ PRESETS = [
             **{f"syn_data_entry_knob_{k}": f"Syn {k.upper()}" for k in "abcdefgh"},
         },
     },
+    {
+        "file": "typhon.txt",
+        "data": "dreadbox-typhon.json",
+        "name": "Typhon",
+        "pressure": "channel",
+        "bank": "direct 4",
+        "full_range": True,
+        "replace": {},
+        "notes": [
+            "Firmware 4.2 or later. The CC numbers are those of 4.2: older firmware has other",
+            "numbers (cutoff was CC 4), so these knobs would move the wrong things there.",
+            "Menu > 10 Global settings > 1 Midi channels > Input = the channel of the Sound",
+            "Menu > 10 > 3 Port Configuration > Inputs = the port in use",
+            "Menu > 10 > 4 MIDI CC > CC IN = Enable, CC Handling = Overriding",
+            "Menu > 6 Aftertouch: at least one target with an amount, saved in the preset.",
+            "Without it, pressure does nothing. The manual lists only 'Aftertouch' and does not",
+            "say which kind: channel pressure is the usual meaning, so it is used here.",
+            "Bank and Program: Dreadbox's manual does not mention Bank Select. 'bank = direct 4'",
+            "(CC 0 = 0 to 3 for banks A to D, then the program) is third-party information.",
+            "Program send is off. To try it: Menu > 10 > 5 MIDI PC > PC IN = Enable.",
+            "No NRPN or RPN is used anywhere: CC 98 to 101 are sequencer and effect controls here.",
+        ],
+        "hints": [
+            "Filt EG Time, Amp EG Time: scale the envelope times, from 10 times slower to 6 times faster",
+            "Osc2 Tune: the manual does not say where the middle is",
+            "Preset Volume: not the front-panel Volume, which is global and cannot be stored",
+            "Resonance is not here: the manual calls CC 71 'VCO RESONANCE', not the filter's RESON",
+            "FX3 Mix is not here: its CC 97 is a part of NRPN messages, which a preset cannot send",
+        ],
+        "keys": [
+            "CUTOFF", "FILTER EG LEVEL", "FILTER FM", "FILTER TRACKING",
+            "WAVESHAPE", "OSC2 OFFSET", "VCO LEVEL", "GLIDE",
+            "FILTER EG ATTACK", "FILTER EG DECAY", "FILTER EG SUSTAIN", "FILTER EG RELEASE",
+            "VCA EG ATTACK", "VCA EG DECAY", "VCA EG SUSTAIN", "VCA EG RELEASE",
+            "FILTER EG TIME", "VCA EG TIME", "FX1 HP CUTOFF", "FX1 HP RESONANCE",
+            "FX1 MIX", "FX2 MIX", "FX2 FEED", "PRESET VOLUME",
+        ],
+        "rename": {
+            "FILTER EG LEVEL": "Filt EG Level", "FILTER FM": "Filter FM", "FILTER TRACKING": "Filt KeyTrk",
+            "WAVESHAPE": "Wave", "OSC2 OFFSET": "Osc2 Tune", "VCO LEVEL": "VCO Level",
+            "FILTER EG ATTACK": "Filt Attack", "FILTER EG DECAY": "Filt Decay",
+            "FILTER EG SUSTAIN": "Filt Sustain", "FILTER EG RELEASE": "Filt Release",
+            "VCA EG ATTACK": "Amp Attack", "VCA EG DECAY": "Amp Decay",
+            "VCA EG SUSTAIN": "Amp Sustain", "VCA EG RELEASE": "Amp Release",
+            "FILTER EG TIME": "Filt EG Time", "VCA EG TIME": "Amp EG Time",
+            "FX1 HP CUTOFF": "HPF Cutoff", "FX1 HP RESONANCE": "HPF Reso",
+            "FX1 MIX": "FX1 Mix", "FX2 MIX": "FX2 Mix", "FX2 FEED": "FX2 Feedback", "PRESET VOLUME": "Preset Volume",
+        },
+    },
+    {
+        "file": "digitone-2.txt",
+        "data": "elektron-digitone-2.json",
+        "name": "Digitone II",
+        "pressure": "channel",
+        "bank": "none",
+        "full_range": True,
+        "replace": {},
+        "notes": [
+            "OS 1.12 or later",
+            "SETTINGS > MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use,",
+            "RECEIVE NOTES = on, RECEIVE CC/NRPN = on",
+            "SETTINGS > MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound",
+            "In each preset: PRESET SETUP > TRACK > AFTERTOUCH needs destinations, or pressure does",
+            "nothing. Only channel pressure is received, not poly.",
+            "Only the Sound's own track: no knob of the FX control channel is here.",
+            "A program change selects a pattern, not a sound: that is why Program send is off.",
+            "It needs SETTINGS > MIDI CONFIG > SYNC > PRG CH RECEIVE = on.",
+        ],
+        "hints": [
+            "Syn A to Syn H: knobs A-H of SYN page 1; the machine decides what they do",
+            "Flt F: knob F of the filter page; the filter type decides what it does",
+            "Flt Env Depth: bipolar, no effect in the middle",
+            "Amp Sustain and Amp Release need AMP MODE = ADSR",
+            "Amp Decay and Amp Sustain are sent as NRPN: the manual prints CC 86 for both",
+            "LFO1 Speed: bipolar, runs backwards below the middle",
+            "LFO1 Depth: bipolar, no effect in the middle. LFO1 needs a destination on the synth",
+        ],
+        "extra": {f"Syn {k}": {"cc": 40 + i} for i, k in enumerate("ABCDEFGH")},
+        "nrpn": ["AMP: Decay Time", "AMP: Sustain Level"],
+        "keys": [
+            "FILTER: Frequency", "FILTER: Data entry knob F (machine dependent)", "FILTER: Env. Depth",
+            "FX: Overdrive", "AMP: Attack Time", "AMP: Release Time", "FX: Delay Send", "FX: Reverb Send",
+            *[f"Syn {k}" for k in "ABCDEFGH"],
+            "FILTER: Attack Time", "FILTER: Decay Time", "FILTER: Sustain Level", "FILTER: Release Time",
+            "AMP: Decay Time", "AMP: Sustain Level", "LFO1: Speed", "LFO1: Depth",
+        ],
+        "rename": {
+            "FILTER: Frequency": "Cutoff", "FILTER: Data entry knob F (machine dependent)": "Flt F",
+            "FILTER: Env. Depth": "Flt Env Depth", "FX: Overdrive": "Overdrive",
+            "AMP: Attack Time": "Amp Attack", "AMP: Release Time": "Amp Release",
+            "FX: Delay Send": "Delay Send", "FX: Reverb Send": "Reverb Send",
+            "FILTER: Attack Time": "Flt Attack", "FILTER: Decay Time": "Flt Decay",
+            "FILTER: Sustain Level": "Flt Sustain", "FILTER: Release Time": "Flt Release",
+            "AMP: Decay Time": "Amp Decay", "AMP: Sustain Level": "Amp Sustain",
+            "LFO1: Speed": "LFO1 Speed", "LFO1: Depth": "LFO1 Depth",
+        },
+    },
+    {
+        "file": "tonverk.txt",
+        "section": "Audio tracks",
+        "data": "elektron-tonverk.json",
+        "name": "Tonverk",
+        "pressure": "channel",
+        "bank": "none",
+        "full_range": True,
+        "replace": {},
+        "notes": [
+            "OS 1.5.1 or later",
+            "MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use, RECEIVE NOTES = on,",
+            "RECEIVE CC/NRPN = on",
+            "MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound, not OFF",
+            "In each track: TRACK SETUP > TRIG > AFTERTOUCH needs targets, or pressure does",
+            "nothing. Only channel pressure is received, not poly.",
+            "For an audio track (1-8) only, not a bus, send FX or mix track, and not with the",
+            "Subtracks machine, which is controlled by NRPN.",
+            "Amp Sustain and Amp Release need TRACK SETUP > ENVELOPE MODE = ADSR",
+            "A program change selects a pattern, not a sound: that is why Program send is off.",
+            "It needs MIDI CONFIG > SYNC > PROG CH RECEIVE = on.",
+        ],
+        "hints": [
+            "Src1 A to Src2 A: knobs of the SRC pages; the machine decides what they do",
+            "Src1 D and Src2 D are left out: they choose the sample or wavetable slot",
+            "Cutoff, Resonance: the Multimode filter, which Grainer and Stretcher also have",
+            "Flt Attack to Flt Release: the filter envelope; on Grainer and Stretcher they are the",
+            "shelving filter (LO.G, LO.F, HI.F, HI.G)",
+            "Flt Env Depth: bipolar, no effect in the middle; on Grainer and Stretcher it is SPRD",
+            "Pan: centre in the middle",
+        ],
+        "keys": [
+            "FLTR Data entry knob E", "FLTR Data entry knob F", "FLTR Data entry knob H", "AMP overdrive",
+            "AMP attack", "AMP release", "FX send amount 1", "FX send amount 2",
+            "SRC 1 Data entry knob A", "SRC 1 Data entry knob B", "SRC 1 Data entry knob C",
+            "SRC 1 Data entry knob E", "SRC 1 Data entry knob F", "SRC 1 Data entry knob G",
+            "SRC 1 Data entry knob H", "SRC 2 Data entry knob A",
+            "FLTR Data entry knob A", "FLTR Data entry knob B", "FLTR Data entry knob C",
+            "FLTR Data entry knob D", "AMP decay", "AMP sustain", "AMP pan", "FX send amount 3",
+        ],
+        "rename": {
+            "FLTR Data entry knob E": "Cutoff", "FLTR Data entry knob F": "Resonance",
+            "FLTR Data entry knob H": "Flt Env Depth", "AMP overdrive": "Overdrive",
+            "AMP attack": "Amp Attack", "AMP release": "Amp Release",
+            "FX send amount 1": "Send 1", "FX send amount 2": "Send 2", "FX send amount 3": "Send 3",
+            **{f"SRC 1 Data entry knob {k}": f"Src1 {k}" for k in "ABCEFGH"},
+            "SRC 2 Data entry knob A": "Src2 A",
+            "FLTR Data entry knob A": "Flt Attack", "FLTR Data entry knob B": "Flt Decay",
+            "FLTR Data entry knob C": "Flt Sustain", "FLTR Data entry knob D": "Flt Release",
+            "AMP decay": "Amp Decay", "AMP sustain": "Amp Sustain", "AMP pan": "Pan",
+        },
+    },
 ]
 
 
-def parameters_of(data):
-    """The parameters by what suggestedPages calls them: an id where there is one, else the name."""
+def parameters_of(data, section=None):
+    """The parameters by what suggestedPages calls them: an id where there is one, else the name.
+    With a section, only that one: Tonverk's tracks share names, and only its audio tracks are meant."""
     found = {}
     for p in data["parameters"]:
+        if section is not None and p["section"] != section:
+            continue
         key = p.get("id", p["name"])
         if key in found:
             raise SystemExit(f"{key} is in the data twice")
@@ -176,9 +333,13 @@ def parameters_of(data):
     return found
 
 
-def sends(p):
+def sends(p, nrpn=False, full=False):
     """What the knob sends, and its range."""
     low, high, cc, fine = p["min"], p["max"], p["cc"], p["ccLsb"]
+    if nrpn:  # the range is not in the manual: the whole of a 7-bit value
+        return f"nrpn {p['nrpnMsb']} {p['nrpnLsb']}", 0, 127
+    if full and cc is not None and fine is None:
+        return f"cc {cc}", 0, 127
     if cc is None:
         return f"nrpn {p['nrpnMsb']} {p['nrpnLsb']}", low, high
     if fine is None or high <= 127:
@@ -188,27 +349,34 @@ def sends(p):
     return f"cc {cc} {fine}", low, high
 
 
+def uses_nrpn(preset, key, p):
+    return p["cc"] is None or key in preset.get("nrpn", ())
+
+
 def knob_line(preset, key, p, channel=None):
-    if p["cc"] in REFUSED_CCS or p["ccLsb"] in REFUSED_CCS:
+    if not uses_nrpn(preset, key, p) and (p["cc"] in REFUSED_CCS or p["ccLsb"] in REFUSED_CCS):
         raise SystemExit(f"{preset['file']}: {key} sends CC {p['cc']}, which a preset cannot use")
     name = preset["rename"].get(key, p["shortName"])[:NAME_LENGTH].strip()
-    what, low, high = sends(p)
+    what, low, high = sends(p, key in preset.get("nrpn", ()), preset.get("full_range", False))
     own = f" | ch {channel}" if channel else ""
     return f"knob = {name} | {what} | {low}-{high}{own}"
 
 
 def make(preset):
     data = json.loads((ROOT / "docs/synths" / preset["data"]).read_text(encoding="utf-8"))
-    parameters = parameters_of(data)
-    keys = []
-    for page in data["suggestedPages"][:3]:
+    parameters = parameters_of(data, preset.get("section"))
+    for name, row in preset.get("extra", {}).items():
+        parameters[name] = {"shortName": name, "ccLsb": None, "nrpnMsb": None, "nrpnLsb": None, "min": 0, "max": 127, **row}
+    keys = list(preset["keys"]) if "keys" in preset else []
+    for page in data["suggestedPages"][:3] if "keys" not in preset else []:
         keys += page.get("parameterIds", page["parameters"])
     for knob, key in preset["replace"].items():
         keys[knob - 1] = key
     if len(keys) != KNOBS or len(set(keys)) != KNOBS:
         raise SystemExit(f"{preset['file']}: {len(keys)} knobs, {len(set(keys))} different ones")
 
-    if any(parameters[k]["cc"] == 6 for k in keys) and any(parameters[k]["cc"] is None for k in keys):
+    if any(parameters[k]["cc"] == 6 and not uses_nrpn(preset, k, parameters[k]) for k in keys) and any(
+            uses_nrpn(preset, k, parameters[k]) for k in keys):
         raise SystemExit(f"{preset['file']}: CC 6 and an NRPN do not go together")
 
     lines = [f"# {data['manufacturer']} {preset['name']}. Made by tools/make_presets.py from docs/synths/{preset['data']}.", "#",

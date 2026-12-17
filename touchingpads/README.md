@@ -45,12 +45,14 @@ The knobs keep their positions, so the first turn after either may make the soun
 
 The setup messages go out again when the Sound moves to another port or channel, and when a USB synth is plugged in
 again. The plug-in cannot see a synth on the DIN output being switched on. If you switch it on late, send them by hand:
-turn Preset to another one, wait a second, and turn it back. What you turn while the synth's port is missing is not
+turn Preset to another one, wait a second, and turn it back. This also sets Pressure mode and Program send to the
+preset's values. What you turn while the synth's port is missing is not
 sent later.
 
 ## Your own presets
 
-Peak, Artemis, Analog Four MKII and Syntakt are built in. To change one or add another synth, put text files in
+Peak, Artemis, Analog Four MKII, Syntakt, Typhon, Digitone II and Tonverk are built in. To change one or add
+another synth, put text files in
 `TouchingPads/Presets/` on the SD card (not inside `Native Instruments`), one per synth, ending in `.txt`. Switch the
 Maschine+ **off** before you take the card out.
 
@@ -79,7 +81,7 @@ These lines only show the format; the numbers are in your synth's manual. `prese
 
 A file with a mistake is skipped, and the log says which line is wrong.
 
-Knobs and program changes together send at most 300 messages a second to one port, so that notes are never held up. If
+Knobs and program changes together send at most 300 messages a second to one port, so that notes are hardly held up. If
 many knobs are automated at once, they take turns and move in coarser steps.
 
 ## Log
