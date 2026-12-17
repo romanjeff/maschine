@@ -64,6 +64,7 @@ public:
     void setKnob(int instance, int param, double value);
 
 private:
+    static constexpr int kWakeMs = 2;
     enum SlotState { kFree, kActive, kRemoving };
     struct Knob {
         float value;

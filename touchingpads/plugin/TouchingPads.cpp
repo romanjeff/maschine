@@ -229,7 +229,8 @@ private:
             return Hub::get().outputText(instance_);
         if (refused_)
             return "no MIDI";
-        return loaded_.empty() ? "play a note" : placeText(loaded_, false);  // a project's place, no Hub to ask yet
+        // A project's place. Nobody has looked for its port yet, so nothing is said about that.
+        return loaded_.empty() ? "play a note" : placeText(loaded_, true);
     }
 
     /// What follows the knobs: as much as there can be, then judged by decodeTail.

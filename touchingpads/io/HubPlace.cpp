@@ -1,8 +1,10 @@
-// The Hub's part of saving and loading an instance's place: where the Sound's notes go.
+// An instance's place, where the Sound's notes go: saving, loading, and showing it.
 #include "io/Hub.h"
 
 #include "core/Engine.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -29,7 +31,8 @@ SavedPlace Hub::savedPlace(int instance)
     return unseen(slot) ? slot.loaded : slot.published;
 }
 
-/// Hub thread. Applies a loaded place, and keeps looking for its port until it is there or a note has been learned.
+/// Hub thread. Applies a loaded place, and keeps looking for its port until it is there. The looking pauses while a
+/// destination is known; a learned note does not end it.
 void Hub::takePlace(int instance, Engine &engine, Watched &w)
 {
     Slot &slot = slots_[instance];
@@ -59,6 +62,30 @@ void Hub::takePlace(int instance, Engine &engine, Watched &w)
         // and a new load replaces pending; until then publish() prefers the known destination.
         find();
     }
+}
+
+/// Hub thread. Logs a changed destination, and publishes it for the Output knob and the project.
+void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
+{
+    const Destination d = learner.destination(instance);
+    const int transpose = learner.transpose(instance);
+    const int64_t delay = learner.delayNs(instance), distance = std::llabs(delay);
+    const bool moved = d.port != w.destination.port || d.channel != w.destination.channel;
+    if (moved || transpose != w.transpose || distance > w.largestDelayNs) {
+        w.largestDelayNs = std::max(w.largestDelayNs, distance);
+        if (d.known())
+            log_.line("instance %d: '%s' ch %d, transpose %d; out note %.2f ms after the host's, at most %.2f ms apart so far",
+                      instance, link_.portName(d.port).c_str(), d.channel + 1, transpose,
+                      static_cast<double>(delay) / 1e6, static_cast<double>(w.largestDelayNs) / 1e6);
+        else
+            log_.line("instance %d: destination unclear", instance);
+    }
+    w.destination = d;
+    w.transpose = transpose;
+    w.textPending |= moved;
+    if (moved)  // what the old synth missed is not meant for the new one
+        w.unsent = w.sendFailed = false;
+    publish(instance, w);
 }
 
 /// Hub thread. Makes the place known to the Output knob and to savedPlace() if it has changed.

@@ -207,7 +207,7 @@ void savesPlace()
     CHECK(load(b, state) == kResultOk);
     CHECK(b.controller->getParamNormalized(kProgramId) == 40.0 / 127);
     CHECK(save(b) == state);  // knobs, place, channel and the text a later version wrote, as they were
-    CHECK(outputText(b.controller) == "Some Synth ch 6 (not connected)");
+    CHECK(outputText(b.controller) == "Some Synth ch 6");  // not looked for yet
 
     // The Hub joins later, and the place goes with it: saved the same, and not lost when it is not found.
     CHECK(b.component->setActive(true) == kResultOk);
