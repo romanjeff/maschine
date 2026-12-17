@@ -61,7 +61,9 @@ constexpr std::array<const char *, 3> kModeNames{{"Poly", "Channel", "CC"}};
 constexpr std::array<const char *, 7> kCurveNames{{"Soft 3", "Soft 2", "Soft 1", "Linear", "Hard 1", "Hard 2", "Hard 3"}};
 
 /// A normalized value as a step number, the way VST3 maps discrete parameters.
-int stepOf(double normalized, int steps) { return std::min(steps, static_cast<int>(normalized * (steps + 1))); }
+/// Limits a value to 0..1; NaN becomes 0.
+double clampUnit(double v) { return v >= 0.0 ? std::min(v, 1.0) : 0.0; }
+int stepOf(double normalized, int steps) { return std::min(steps, static_cast<int>(clampUnit(normalized) * (steps + 1))); }
 double normalizedOf(int step, int steps) { return steps > 0 ? static_cast<double>(step) / steps : 0.0; }
 
 class Plugin : public SingleComponentEffect
@@ -120,8 +122,15 @@ public:
     tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
     {
         const tresult result = SingleComponentEffect::setParamNormalized(id, value);
-        if (kPresetMovesKnobs && id == kPreset && !loadingState_ && !settingMode_)
-            setModeFromPreset(stepOf(value, specOf(kPreset).steps));
+        if (kPresetMovesKnobs && id == kPreset && !loadingState_) {
+            // Only a real change of preset moves other knobs: a host may repeat the current value
+            // after setState, and that must not overwrite the saved Pressure mode.
+            const int preset = stepOf(value, specOf(kPreset).steps);
+            if (preset != appliedPreset_) {
+                appliedPreset_ = preset;
+                setModeFromPreset(preset);
+            }
+        }
         return result;
     }
 
@@ -167,7 +176,9 @@ public:
         if (!state || !lab::vst::readState(state, kStateMagic, version, loaded) || version != kStateVersion)
             return kResultFalse;
         loadingState_ = true;  // loading a project must not make the Preset knob move other knobs
+        appliedPreset_ = stepOf(loaded[kPreset], specOf(kPreset).steps);
         for (ParamID i = 0; i < kNumParams; ++i) {
+            loaded[i] = clampUnit(loaded[i]);
             values_[i] = loaded[i];
             SingleComponentEffect::setParamNormalized(i, loaded[i]);
         }
@@ -178,8 +189,9 @@ public:
     tresult PLUGIN_API getState(IBStream *state) override
     {
         std::array<double, kNumParams> values{};
+        // From the controller side: a knob turned before the host's next process() is not in values_ yet.
         for (ParamID i = 0; i < kNumParams; ++i)
-            values[i] = values_[i];
+            values[i] = parameters.getParameter(i)->getNormalized();
         return state && lab::vst::writeState(state, kStateMagic, kStateVersion, values) ? kResultOk : kResultFalse;
     }
 
@@ -202,25 +214,22 @@ private:
         }
     }
 
-    /// Sets the Pressure mode knob the way a user turning it would. The guard stops the host's echo
-    /// of our own edit from coming back through here.
+    /// Sets the Pressure mode knob the way a user turning it would.
     void setModeFromPreset(int preset)
     {
         const PressureMode mode = kPlaceholderPresets[std::min<int>(preset, kPlaceholderPresets.size() - 1)].mode;
         const double value = normalizedOf(mode, specOf(kPressureMode).steps);
-        settingMode_ = true;
         SingleComponentEffect::setParamNormalized(kPressureMode, value);
         if (componentHandler) {
             beginEdit(kPressureMode);
             performEdit(kPressureMode, value);
             endEdit(kPressureMode);
         }
-        settingMode_ = false;
     }
 
     std::array<std::atomic<double>, kNumParams> values_{};
     bool loadingState_ = false;  // UI thread
-    bool settingMode_ = false;   // UI thread
+    int appliedPreset_ = 0;      // UI thread: the preset whose Pressure mode was last set
 };
 
 } // namespace touchingpads

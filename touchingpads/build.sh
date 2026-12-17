@@ -22,9 +22,10 @@ cmake -S $S -B $B -DLAB_DIR=$VENDOR -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DFETCHCONTENT_SOURCE_DIR_VST3SDK=$HOME/maschine-build/examples/build/maschine-plus/_deps/vst3sdk-src \
     > $B/logs/configure.log 2>&1 || { tail -30 $B/logs/configure.log; fail configure; }
 
+# Our own sources build with -Werror (see CMakeLists.txt), so a warning fails the build every time.
 # The validator also runs as the last step of building the plug-in; a failed test fails the build.
+rm -f $B/bin/Release/*_test   # a test removed from CMake must not keep running
 cmake --build $B > $B/logs/build.log 2>&1 || { grep -iE -B2 -A8 'error|FAILED' $B/logs/build.log | head -80; tail -25 $B/logs/build.log; fail build; }
-grep -E 'warning' $B/logs/build.log | grep -v '_deps/' && fail "warnings in our code"
 
 so=$B/VST3/Release/TouchingPads.vst3/Contents/x86_64-linux/TouchingPads.so
 [ -f "$so" ] || fail "no plug-in at $so"
@@ -38,11 +39,11 @@ echo "newest glibc symbol: $glibc (limit GLIBC_2.35)"
 [ "$(printf '%s\nGLIBC_2.35\n' "$glibc" | sort -V | tail -1)" = GLIBC_2.35 ] || fail "glibc newer than 2.35"
 
 n=0
-for t in $(find $B/bin -name '*_test' -type f | sort); do
+for t in $(find $B/bin/Release -name '*_test' -type f | sort); do
     echo "##### $(basename $t)"
-    R $t > $B/logs/$(basename $t).log 2>&1; rc=$?
+    R $t $so > $B/logs/$(basename $t).log 2>&1; rc=$?
     cat $B/logs/$(basename $t).log
-    [ $rc -eq 0 ] || fail "$(basename $t) ($rc failures)"
+    [ $rc -eq 0 ] || fail "$(basename $t)"
     n=$((n + 1))
 done
 [ $n -gt 0 ] || fail "no tests found"

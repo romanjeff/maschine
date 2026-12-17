@@ -14,5 +14,5 @@ int main()
     CHECK(d.known());
     CHECK(sizeof(MidiMsg) == 8);
     printf("smoke_test: %d failed\n", checkFailures);
-    return checkFailures;
+    return checkExit();
 }
