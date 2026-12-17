@@ -21,9 +21,11 @@
 #include "core/Events.h"
 #include "core/Settings.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,6 +50,11 @@ struct Knob {
 constexpr int kBankNone = 0;     // "none": the synth has no known way
 constexpr int kBankSpread8 = 1;  // "spread 8": 8 banks, CC 0 = bank * 16 + 8
 constexpr int kBankDirect4 = 2;  // "direct 4": 4 banks, CC 0 = bank
+/// The bank that the Bank knob chooses at this step; past the last one it stays there. -1 if there are no banks.
+inline int bankAt(int bankKind, int step)
+{
+    return bankKind == kBankSpread8 ? std::min(step, 7) : bankKind == kBankDirect4 ? std::min(step, 3) : -1;
+}
 
 struct Preset {
     std::string name;
@@ -59,6 +66,8 @@ struct Preset {
     std::vector<Knob> knobs;
     std::string text;  // the whole file, for the project to keep
 };
+/// Shared between the UI thread and the Hub thread, and never changed.
+using PresetPtr = std::shared_ptr<const Preset>;
 
 /// Nothing if the text is not a valid preset; `error` then says why, starting with the line number where there is one.
 std::optional<Preset> parsePreset(std::string_view text, std::string &error);

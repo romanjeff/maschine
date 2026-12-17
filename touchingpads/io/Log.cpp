@@ -1,6 +1,7 @@
 #include "io/Log.h"
 
 #include "core/Events.h"
+#include "io/Card.h"
 #include "io/PinLibrary.h"
 #include "io/Queue.h"
 
@@ -33,7 +34,7 @@ std::string logDirectory()
 {
     if (const char *dir = getenv("TOUCHINGPADS_LOG_DIR"))
         return dir;
-    const std::string card = "/run/media/mmcblk0p1";
+    const std::string card = kCard;
     if (access(card.c_str(), W_OK) == 0) {
         const std::string dir = card + "/TouchingPads", logs = dir + "/Logs";
         mkdir(dir.c_str(), 0770);

@@ -4,6 +4,7 @@
 #include "core/Engine.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -12,13 +13,8 @@ namespace touchingpads {
 
 namespace {
 
-constexpr int64_t kRetryNs = 1'000'000'000;
 constexpr int64_t kFinishNs = 500'000'000;  // enough for 200 zeros on one port
 constexpr int64_t kFinishRetryNs = 30'000'000;
-
-// TEMPORARY, to try out the learned destination; Task 7 replaces it by the preset's knobs.
-constexpr int kTestKnob = kFirstCc;
-constexpr int kTestCc = 79;   // filter resonance on Peak
 
 } // namespace
 
@@ -61,25 +57,25 @@ void Hub::finish(Engine &engine)
         log_.line("pressure is left on '%s': it could not be set back to 0", link_.portName(port).c_str());
 }
 
-void Hub::sendKnob(Slot &slot, Watched &w)
+/// Setup messages, then bank and program, then knobs: for all instances, because two can play one synth.
+void Hub::sendPresets(const std::array<int, kMaxInstances> &states, std::array<Watched, kMaxInstances> &watched, int64_t now)
 {
-    const Knob knob = slot.knobs[kTestKnob];
-    const int value = stepOf(knob.value, specOf(kTestKnob).steps);
-    if (value != w.lastCcValue)
-        w.unsent = w.destination.known();
-    if (knob.loaded)
-        w.unsent = false;
-    w.lastCcValue = value;
-    if (!w.unsent)
-        return;
-    const int64_t now = nowNs();
-    if (w.sendFailed && now < w.retryNs && link_.scans() == w.failedScan)
-        return;
-    w.sendFailed = !link_.send({w.destination.port, static_cast<uint8_t>(0xB0 | w.destination.channel), kTestCc,
-                                static_cast<uint8_t>(value)});
-    w.unsent = w.sendFailed;
-    w.retryNs = now + kRetryNs;
-    w.failedScan = link_.scans();
+    const PresetOut::Send send = [this](const MidiMsg &message) { return link_.send(message); };
+    const auto forEach = [&](const auto &act) {
+        for (int i = 0; i < kMaxInstances; ++i)
+            // Not while a newer place or preset waits to be taken over: nothing of the old one may go out then.
+            if (states[i] == kActive && slots_[i].loads == watched[i].loadsSeen && slots_[i].presets == watched[i].presetsSeen)
+                act(i, watched[i].out);
+    };
+    forEach([&](int i, PresetOut &out) {
+        if (out.sendSetup(now, send))
+            log_.line("instance %d: the synth is set up for the preset", i);
+    });
+    forEach([&](int i, PresetOut &out) {
+        if (out.sendProgram(now, send))
+            log_.line("instance %d: program change sent", i);
+    });
+    forEach([&](int, PresetOut &out) { out.sendKnobs(now, send); });
 }
 
 } // namespace touchingpads

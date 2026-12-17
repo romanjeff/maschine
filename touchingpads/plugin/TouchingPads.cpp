@@ -3,6 +3,8 @@
 #include "core/SavedPlace.h"
 #include "core/Settings.h"
 #include "io/Hub.h"
+#include "io/PresetList.h"
+#include "plugin/KnobText.h"
 
 #include "vst/State.h"
 
@@ -17,9 +19,9 @@
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace Steinberg;
@@ -31,16 +33,11 @@ const FUID kClassId(0x6A6E0EDD, 0x6A424C91, 0xB23A6CC0, 0x98EE8894);
 constexpr uint32_t kStateMagic = lab::vst::stateMagic('T', 'P', 'A', 'D');
 constexpr uint32_t kStateVersion = 1;
 
-// Step 6 of Task 1 (device check): does Maschine move the Pressure mode knob on screen when the
-// Preset knob sets it from setParamNormalized? Task 7 keeps this if so.
+// A preset moves the knobs Pressure mode and Program send. Still to be seen on the device: does Maschine show that
+// when it happens within setParamNormalized?
 constexpr bool kPresetMovesKnobs = true;
 
 static_assert(std::is_same_v<std::underlying_type_t<Param>, ParamID>);
-
-struct PresetEntry { const char *name; Mode mode; };
-constexpr std::array<PresetEntry, 2> kPlaceholderPresets{{{"Poly synth", Mode::Poly}, {"Mono synth", Mode::Channel}}};
-constexpr std::array<const char *, 3> kModeNames{{"Poly", "Channel", "CC"}};
-constexpr std::array<const char *, 7> kCurveNames{{"Soft 3", "Soft 2", "Soft 1", "Linear", "Hard 1", "Hard 2", "Hard 3"}};
 
 int to7bit(float v) { return static_cast<int>(std::lround(clampUnit(v) * 127.0)); }
 
@@ -70,6 +67,10 @@ public:
             parameters.addParameter(title, nullptr, spec.steps, normalizedOf(spec.def, spec.steps),
                                     ParameterInfo::kCanAutomate, i);
         }
+        presets_ = {};
+        presets_.readCard(messages_);
+        usePreset(presets_.at(0));
+        moveKnobs();  // a file on the card may have taken the place of the first preset
         return kResultOk;
     }
 
@@ -88,12 +89,15 @@ public:
     {
         if (const int instance = state && !joined_ ? Hub::get().add() : -1; instance >= 0) {
             joined_ = true;
-            // The place first: a mode that the knobs bring must not meet the old one for a moment.
-            if (!loaded_.empty())  // the place of a project that was loaded before the instance could join
-                Hub::get().loadPlace(instance, loaded_);
+            // The place and the preset first: a mode that the knobs bring must not meet the old ones for a moment.
+            // The place is that of a project that was loaded before the instance could join, if there was one.
+            Hub::get().load(instance, loaded_, preset_);
             for (ParamID i = 0; i < kNumParams; ++i)
                 Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
             instance_ = instance;
+            for (const std::string &message : messages_)
+                Hub::get().log(message);
+            messages_.clear();
         }
         refused_ = state && !joined_;  // no room; the next activation tries again
         return SingleComponentEffect::setActive(state);
@@ -127,50 +131,30 @@ public:
 
     tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) override
     {
-        const tresult result = SingleComponentEffect::setParamNormalized(id, value);
-        if (kPresetMovesKnobs && id == kPreset && !loadingState_) {
-            // Only a real change of preset moves other knobs: a host may repeat the current value
-            // after setState, and that must not overwrite the saved Pressure mode.
-            const int preset = stepOf(value, specOf(kPreset).steps);
-            if (preset != appliedPreset_) {
-                appliedPreset_ = preset;
-                setModeFromPreset(preset);
+        if (id == kPreset) {
+            const int position = stepOf(value, specOf(kPreset).steps);
+            if (position == repeated_)  // what the project said: the knob has moved since, with the preset's place on the list
+                return kResultTrue;
+            // Only a real change of preset moves other knobs: a host may repeat the current value after setState,
+            // and that must not overwrite the saved Pressure mode.
+            if (const PresetPtr &preset = presets_.at(position); preset != preset_) {
+                SingleComponentEffect::setParamNormalized(id, value);
+                repeated_ = -1;
+                turnTo(preset);
+                return kResultTrue;
             }
         }
-        return result;
+        return SingleComponentEffect::setParamNormalized(id, value);
     }
 
     tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue value, String128 string) override
     {
         if (id >= kNumParams)
             return kResultFalse;
-        const int n = stepOf(value, specOf(id).steps);
-        char text[128];
-        switch (id) {
-        case kPreset: snprintf(text, sizeof(text), "%s", kPlaceholderPresets[n].name); break;
-        case kPressureMode: snprintf(text, sizeof(text), "%s", kModeNames[n]); break;
-        case kPressureCurve: snprintf(text, sizeof(text), "%s", kCurveNames[n]); break;
-        case kPressureStart: snprintf(text, sizeof(text), "%d %%", n); break;
-        case kSmoothing:
-            if (n == 0)
-                snprintf(text, sizeof(text), "Off");
-            else
-                snprintf(text, sizeof(text), "%d ms", n);
-            break;
-        case kBank: snprintf(text, sizeof(text), "%d", n + 1); break;
-        case kProgram: snprintf(text, sizeof(text), "%d", n + 1); break;
-        case kProgramSend: snprintf(text, sizeof(text), "%s", n ? "Yes" : "No"); break;
-        case kOutput:
-            snprintf(text, sizeof(text), "%s", shownOutput().c_str());
-            break;
-        default:
-            if (specOf(id).title[0] == '-')
-                snprintf(text, sizeof(text), "-");
-            else
-                snprintf(text, sizeof(text), "%d", n);
-            break;
-        }
-        UString(string, 128).fromAscii(text);
+        const std::string text = id == kPreset   ? presets_.at(stepOf(value, specOf(kPreset).steps))->name
+                                 : id == kOutput ? shownOutput()
+                                                 : knobTextOf(id, value, *preset_);
+        UString(string, 128).fromAscii(text.c_str());
         return kResultOk;
     }
 
@@ -186,19 +170,19 @@ public:
             || !readTail(state, tail))
             return kResultFalse;
         loaded_ = std::move(tail.place);
-        preset_ = std::move(tail.preset);
+        const PresetPtr before = preset_;
+        usePreset(loadPreset(tail.preset, loaded[kPreset]));
         if (joined_)  // before the knobs: a Hub wake between them must not send a new value to the old place
-            Hub::get().loadPlace(instance_, loaded_);
-        loadingState_ = true;  // loading a project must not make the Preset knob move other knobs
-        appliedPreset_ = stepOf(loaded[kPreset], specOf(kPreset).steps);
+            Hub::get().load(instance_, loaded_, preset_);
         for (ParamID i = 0; i < kNumParams; ++i) {
             loaded[i] = clampUnit(loaded[i]);
             values_[i] = loaded[i];
             if (joined_)
                 Hub::get().loadKnob(instance_, static_cast<int>(i), loaded[i]);
-            SingleComponentEffect::setParamNormalized(i, loaded[i]);
+            SingleComponentEffect::setParamNormalized(i, loaded[i]);  // not ours: it would move other knobs
         }
-        loadingState_ = false;
+        if (preset_ != before || repeated_ >= 0)
+            tellNames();
         return kResultOk;
     }
 
@@ -211,7 +195,7 @@ public:
             values[i] = parameters.getParameter(i) ? parameters.getParameter(i)->getNormalized() : values_[i].load();
         if (!state || !lab::vst::writeState(state, kStateMagic, kStateVersion, values))
             return kResultFalse;
-        const std::vector<uint8_t> tail = encodeTail({joined_ ? Hub::get().savedPlace(instance_) : loaded_, preset_});
+        const std::vector<uint8_t> tail = encodeTail({joined_ ? Hub::get().savedPlace(instance_) : loaded_, preset_->text});
         int32 written = 0;
         return state->write(const_cast<uint8_t *>(tail.data()), static_cast<int32>(tail.size()), &written) == kResultOk
                        && written == static_cast<int32>(tail.size())
@@ -313,27 +297,94 @@ private:
         joined_ = false;
     }
 
-    /// Sets the Pressure mode knob the way a user turning it would.
-    void setModeFromPreset(int preset)
+    /// The preset that a project means: the one whose text it has, or without a usable text the one at the position of
+    /// its Preset knob. Moves that position to where the preset is on this list.
+    const PresetPtr &loadPreset(const std::string &text, double &knob)
     {
-        const Mode mode = kPlaceholderPresets[std::min<int>(preset, kPlaceholderPresets.size() - 1)].mode;
-        const double value = normalizedOf(static_cast<int>(mode), specOf(kPressureMode).steps);
-        SingleComponentEffect::setParamNormalized(kPressureMode, value);
-        if (componentHandler) {
-            beginEdit(kPressureMode);
-            performEdit(kPressureMode, value);
-            endEdit(kPressureMode);
+        const int saved = stepOf(knob, specOf(kPreset).steps);
+        repeated_ = -1;
+        std::string error;
+        const int position = presets_.load(text, error);
+        if (position < 0) {
+            if (!error.empty())
+                log("project's preset not used: " + error);
+            return presets_.at(saved);
         }
+        const PresetPtr &preset = presets_.at(position);
+        if (presets_.at(saved) != preset) {
+            repeated_ = saved;
+            knob = normalizedOf(position, specOf(kPreset).steps);
+        }
+        return preset;
+    }
+
+    /// From now on the knobs have this preset's names and texts. The host does not know yet: see tellNames.
+    void usePreset(PresetPtr preset)
+    {
+        preset_ = std::move(preset);
+        for (ParamID i = 0; i < kMaxKnobs; ++i)
+            if (Parameter *knob = parameters.getParameter(kFirstCc + i))
+                UString(knob->getInfo().title, 128).fromAscii(i < preset_->knobs.size() ? preset_->knobs[i].name.c_str() : "-");
+    }
+
+    void tellNames()
+    {
+        if (componentHandler)
+            componentHandler->restartComponent(kParamTitlesChanged | kParamValuesChanged);
+    }
+
+    /// The user has turned the Preset knob. The screen changes at once, the Hub waits until the knob has come to rest.
+    void turnTo(const PresetPtr &preset)
+    {
+        usePreset(preset);
+        if (joined_)
+            Hub::get().turnPreset(instance_, preset_);
+        moveKnobs();
+        tellNames();
+    }
+
+    void moveKnobs()
+    {
+        if (!kPresetMovesKnobs)
+            return;
+        moveKnob(kPressureMode, static_cast<int>(preset_->pressure));
+        moveKnob(kProgramSend, preset_->programSend);
+    }
+
+    /// Sets a knob as a user would, except that the Hub knows that it was not one: switching Program send to Yes by
+    /// hand sends the program, a preset does not.
+    void moveKnob(ParamID id, int step)
+    {
+        const double value = normalizedOf(step, specOf(id).steps);
+        const bool moves = getParamNormalized(id) != value;
+        values_[id] = value;
+        if (joined_)
+            Hub::get().loadKnob(instance_, static_cast<int>(id), value);
+        SingleComponentEffect::setParamNormalized(id, value);
+        if (moves && componentHandler) {
+            beginEdit(id);
+            performEdit(id, value);
+            endEdit(id);
+        }
+    }
+
+    void log(const std::string &message)
+    {
+        if (joined_)
+            Hub::get().log(message);
+        else
+            messages_.push_back(message);  // there is no log before the instance joins the Hub
     }
 
     std::array<std::atomic<double>, kNumParams> values_{};
     std::atomic<int> instance_{-1};  // the Hub's number for this instance
     SavedPlace loaded_;     // UI thread: the place of the project, until the Hub has a better one; then the last one it had
-    std::string preset_;    // UI thread: kept for the preset text of a later version
+    PresetList presets_;                  // UI thread
+    PresetPtr preset_ = presets_.at(0);   // UI thread: the one in use, never null
+    int repeated_ = -1;  // UI thread: the position in the project, if its preset has another one here; a host may repeat it
+    std::vector<std::string> messages_;   // UI thread: for the log, until there is one
     bool joined_ = false;            // UI thread: the Hub has given this instance a number
     bool refused_ = false;           // UI thread: it had none left
-    bool loadingState_ = false;  // UI thread
-    int appliedPreset_ = 0;      // UI thread: the preset whose Pressure mode was last set
 };
 
 } // namespace touchingpads

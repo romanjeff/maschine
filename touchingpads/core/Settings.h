@@ -18,12 +18,14 @@ enum Param : uint32_t {
 
 enum class Mode { Poly, Channel, Cc };
 
+constexpr int kPresetPositions = 64;  // fixed, so that the knob stays the same however many presets there are
+
 struct Spec { const char *title; int steps; int def; };  // steps: 0 for a continuous knob; def: a step number
 
 inline Spec specOf(uint32_t id)
 {
     switch (id) {
-    case kPreset: return {"Preset", 1, 0};          // placeholder list of two, replaced in Task 7
+    case kPreset: return {"Preset", kPresetPositions - 1, 0};
     case kPressureMode: return {"Pressure mode", 2, static_cast<int>(Mode::Poly)};
     case kPressureCurve: return {"Pressure curve", 6, 3};   // Linear
     case kPressureStart: return {"Pressure start", 50, 5};  // percent
@@ -32,7 +34,9 @@ inline Spec specOf(uint32_t id)
     case kProgram: return {"Program", 127, 0};
     case kProgramSend: return {"Program send", 1, 0};
     case kOutput: return {"Output", 0, 0};
-    default: return {"-", 127, 0};                  // CC knobs, unused until a preset names them
+    // The CC knobs. Continuous, because the number of values is the preset's (128, 256, or a few names): so every
+    // value can be reached with every preset, and a change of preset never changes the kind of a knob.
+    default: return {"-", 0, 0};
     }
 }
 
@@ -42,24 +46,21 @@ inline double clampUnit(double v) { return v >= 0.0 ? std::min(v, 1.0) : 0.0; }
 inline int stepOf(double normalized, int steps) { return std::min(steps, static_cast<int>(clampUnit(normalized) * (steps + 1))); }
 inline double normalizedOf(int step, int steps) { return steps > 0 ? static_cast<double>(step) / steps : 0.0; }
 
-// TEMPORARY: in Task 7 the CC for mode CC comes from the preset.
-constexpr int kPressureCc = 74;
-
 struct Settings {
     Mode mode = Mode::Poly;
     int curve = 3;         // as for applyCurve, like start
     double start = 0.05;
     int smoothingMs = 25;  // 0: off
-    int cc = kPressureCc;
+    int cc = 74;           // for Mode::Cc; the preset's
 };
 
-/// From the pressure knobs. valueOf gives a knob's normalized value for its ID.
+/// From the pressure knobs and the preset's CC. valueOf gives a knob's normalized value for its ID.
 template <class ValueOf>
-Settings settingsFrom(ValueOf valueOf)
+Settings settingsFrom(ValueOf valueOf, int cc)
 {
     const auto step = [&](Param id) { return stepOf(valueOf(id), specOf(id).steps); };
     return {static_cast<Mode>(step(kPressureMode)), step(kPressureCurve), step(kPressureStart) / 100.0, step(kSmoothing),
-            kPressureCc};
+            cc};
 }
 
 } // namespace touchingpads

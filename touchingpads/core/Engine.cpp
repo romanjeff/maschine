@@ -63,7 +63,7 @@ void Engine::onHostPressure(int instance, int pitch, int value)
         it->second.onHostPressure(pitch, value);
 }
 
-void Engine::tick(int64_t now, std::vector<MidiMsg> &out)
+size_t Engine::tick(int64_t now, std::vector<MidiMsg> &out)
 {
     now_ = now;
     std::vector<Wanted> wanted;
@@ -75,7 +75,7 @@ void Engine::tick(int64_t now, std::vector<MidiMsg> &out)
     }
     // One that still sounds is kept: its instance's destination may only become clear later.
     std::erase_if(started_, [now](const Started &s) { return s.ended && now - s.endNs > PressureEngine::kPairNs; });
-    out_.update(now, wanted, out);
+    return out_.update(now, wanted, out);
 }
 
 void Engine::remove(int instance, std::vector<MidiMsg> &out)

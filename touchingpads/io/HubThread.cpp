@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <pthread.h>
 #include <sched.h>
@@ -126,8 +127,9 @@ void Hub::main()
         for (int i = 0; i < kMaxInstances; ++i)
             if (states[i] == kActive) {
                 engine.add(i);  // does nothing if it is there
-                takePlace(i, engine, watched[i]);
-                engine.set(i, settingsFrom([&](Param id) { return slots_[i].knobs[id].load().value; }));
+                take(i, engine, watched[i]);
+                engine.set(i, settingsFrom([&](Param id) { return slots_[i].knobs[id].load().value; },
+                                           watched[i].out.pressureCc()));
             }
 
         in.clear();
@@ -176,11 +178,16 @@ void Hub::main()
         if (const uint32_t scans = link_.scans(); scans != scansSeen) {
             scansSeen = scans;
             engine.retryNow();
+            for (Watched &w : watched)
+                w.out.retryNow();
         }
         for (int i = 0; i < kMaxInstances; ++i) {
             if (states[i] == kActive) {
                 report(i, engine.destinations(), watched[i]);
-                sendKnob(slots_[i], watched[i]);
+                PresetOut::Positions positions;
+                std::transform(slots_[i].knobs.begin(), slots_[i].knobs.end(), positions.begin(), [](const auto &k) { return k.load(); });
+                watched[i].out.setPlace(watched[i].destination, watched[i].there && watched[i].destination.known(), now);
+                watched[i].out.read(positions, now);
             } else if (states[i] == kRemoving) {
                 engine.remove(i, messages);
                 deliver(messages, engine);
@@ -188,8 +195,13 @@ void Hub::main()
                 slots_[i].state = kFree;
             }
         }
-        engine.tick(now, messages);
+        // To one synth: the zeros of ended notes, what the presets and knobs send, then the moving pressure.
+        const auto zeros = static_cast<std::ptrdiff_t>(engine.tick(now, messages));
+        std::vector<MidiMsg> pressures(messages.begin() + zeros, messages.end());
+        messages.erase(messages.begin() + zeros, messages.end());
         deliver(messages, engine);
+        sendPresets(states, watched, now);
+        deliver(pressures, engine);
         if (const uint32_t dropped = dropped_; dropped != droppedSeen) {
             log_.line("note queue full, notes dropped: %u", dropped - droppedSeen);
             droppedSeen = dropped;

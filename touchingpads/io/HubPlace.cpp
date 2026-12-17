@@ -11,7 +11,7 @@
 
 namespace touchingpads {
 
-void Hub::loadPlace(int instance, const SavedPlace &place)
+void Hub::load(int instance, const SavedPlace &place, PresetPtr preset)
 {
     if (!valid(instance))
         return;
@@ -19,6 +19,9 @@ void Hub::loadPlace(int instance, const SavedPlace &place)
     const std::lock_guard lock(textMutex_);
     slot.loaded = place;
     slot.loads = slot.loads + 1;
+    slot.preset = std::move(preset);
+    slot.presetTurned = false;
+    slot.presets = slot.presets + 1;
 }
 
 SavedPlace Hub::savedPlace(int instance)
@@ -31,16 +34,23 @@ SavedPlace Hub::savedPlace(int instance)
     return unseen(slot) ? slot.loaded : slot.published;
 }
 
-/// Hub thread. Applies a loaded place, and keeps looking for its port until it is there. The looking pauses while a
-/// destination is known; a learned note does not end it.
-void Hub::takePlace(int instance, Engine &engine, Watched &w)
+/// Hub thread. Takes over a loaded or turned preset. Applies a loaded place, and keeps looking for its port until it
+/// is there. The looking pauses while a destination is known; a learned note does not end it.
+void Hub::take(int instance, Engine &engine, Watched &w)
 {
     Slot &slot = slots_[instance];
-    if (slot.loads != w.loadsSeen) {
+    if (slot.loads != w.loadsSeen || slot.presets != w.presetsSeen) {
         if (const std::unique_lock lock(textMutex_, std::try_to_lock); lock) {  // else at the next wake
-            w.loadsSeen = slot.loads;
-            w.pending = slot.loaded;
-            w.applyLoaded = true;
+            if (slot.loads != w.loadsSeen) {
+                w.loadsSeen = slot.loads;
+                w.pending = slot.loaded;
+                w.applyLoaded = true;
+            }
+            if (slot.presets != w.presetsSeen) {
+                w.presetsSeen = slot.presets;
+                w.out.setPreset(slot.preset, slot.presetTurned, nowNs());
+                log_.line("instance %d: preset '%s'", instance, slot.preset ? slot.preset->name.c_str() : "");
+            }
         }
     }
     const auto find = [&] {
@@ -83,8 +93,6 @@ void Hub::report(int instance, const DestinationLearner &learner, Watched &w)
     w.destination = d;
     w.transpose = transpose;
     w.textPending |= moved;
-    if (moved)  // what the old synth missed is not meant for the new one
-        w.unsent = w.sendFailed = false;
     publish(instance, w);
 }
 

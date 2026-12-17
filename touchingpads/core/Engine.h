@@ -9,6 +9,7 @@
 #include "core/PressureOut.h"
 #include "core/Settings.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -34,7 +35,8 @@ public:
     void releaseAll(int64_t ns) { matcher_.releaseAll(ns); }
 
     // Both add messages to out. Whoever sends them must report what failed before calling either again.
-    void tick(int64_t now, std::vector<MidiMsg> &out);  // every 2 ms
+    /// Every 2 ms. Returns how many of the messages are zeros of ended notes: those come first.
+    size_t tick(int64_t now, std::vector<MidiMsg> &out);
     /// Also sends what can go out at once of the zeros for the instance's notes; tick sends the rest.
     void remove(int instance, std::vector<MidiMsg> &out);
 

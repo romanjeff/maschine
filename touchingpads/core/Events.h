@@ -50,6 +50,7 @@ struct Destination {
     int port = -1;
     uint8_t channel = 0;
     bool known() const { return port >= 0; }
+    bool operator==(const Destination &) const = default;
 };
 
 /// A short MIDI message for a port.

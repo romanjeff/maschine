@@ -24,10 +24,31 @@ set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 set(engine_sources core/Curve.cpp core/DestinationLearner.cpp core/Engine.cpp core/PadMatcher.cpp core/PadRules.cpp
     core/PressMatcher.cpp core/PressureEngine.cpp core/PressureOut.cpp core/VelocityMap.cpp)
 
-lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp
-    ${engine_sources} core/PadReport.cpp
-    core/SavedPlace.cpp io/Hub.cpp io/HubPlace.cpp io/HubSend.cpp io/HubThread.cpp
-    io/Log.cpp io/MidiLink.cpp io/PadSource.cpp io/PinLibrary.cpp)
+# The Hub and what it needs, except for the MIDI connection.
+set(hub_sources ${engine_sources} core/PadReport.cpp core/Preset.cpp core/PresetOut.cpp core/SavedPlace.cpp
+    io/Hub.cpp io/HubPlace.cpp io/HubSend.cpp io/HubThread.cpp io/Log.cpp io/PadSource.cpp io/PinLibrary.cpp)
+
+# The built-in presets, in the order of the Preset knob: presetlist_test checks that none is forgotten.
+# The files themselves go into the plug-in; the source below is written again whenever one of them changes.
+set(preset_texts "")
+foreach(preset peak artemis analog-four-mk2 syntakt)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS presets/${preset}.txt)
+    file(READ presets/${preset}.txt text)
+    string(APPEND preset_texts "    R\"PRESET(${text})PRESET\",\n")
+endforeach()
+set(preset_source ${CMAKE_CURRENT_BINARY_DIR}/BuiltInPresets.cpp)
+file(WRITE ${preset_source}.new "// Made by CMakeLists.txt from presets/*.txt.
+#include \"io/PresetList.h\"
+
+static constexpr std::string_view kTexts[] = {
+${preset_texts}};
+
+std::span<const std::string_view> touchingpads::builtInPresets() { return kTexts; }
+")
+configure_file(${preset_source}.new ${preset_source} COPYONLY)  # leaves an unchanged file alone
+
+lab_add_plugin(TouchingPads VERSION 0.1.0 plugin/TouchingPads.cpp plugin/KnobText.cpp
+    ${hub_sources} io/MidiLink.cpp io/PresetList.cpp ${preset_source})
 target_link_libraries(TouchingPads PRIVATE asound pthread ${CMAKE_DL_LIBS})
 target_include_directories(TouchingPads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # Without this, std::to_string and the like leave "unique" symbols in the library, and glibc then never
@@ -57,13 +78,16 @@ tp_add_test(state core/SavedPlace.cpp)
 # The preset format, and every file in presets/.
 tp_add_test(preset core/Preset.cpp)
 target_compile_definitions(preset_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")
+# What a preset sends and when.
+tp_add_test(presetout core/Preset.cpp core/PresetOut.cpp)
+# Which presets there are: built in, on the card, and from a project.
+tp_add_test(presetlist core/Preset.cpp io/PresetList.cpp ${preset_source})
+target_compile_definitions(presetlist_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 tp_add_test(porttable)
 tp_add_test(log io/Log.cpp io/PinLibrary.cpp)
 tp_add_test(padreport core/PadReport.cpp)
 # The Hub with a pretend MIDI connection: the build PC has no ALSA sequencer.
-tp_add_test(hub tests/FakeMidiLink.cpp ${engine_sources} core/PadReport.cpp
-    core/SavedPlace.cpp io/Hub.cpp io/HubPlace.cpp io/HubSend.cpp io/HubThread.cpp
-    io/Log.cpp io/PadSource.cpp io/PinLibrary.cpp)
+tp_add_test(hub tests/FakeMidiLink.cpp ${hub_sources})
 
 # Pretend libusbs, which the tests load themselves; -rdynamic lets them find the test's own ioctl.
 foreach(fake fakeusb fakeusb_without_ioctl)
@@ -90,6 +114,11 @@ tp_add_test(realusb core/PadReport.cpp io/PadSource.cpp io/PinLibrary.cpp)
 tp_add_test(plugin ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
 target_link_libraries(plugin_test PRIVATE sdk_hosting asound)
 add_dependencies(plugin_test TouchingPads)
+# The plug-in itself with the pretend MIDI connection: the built one has no MIDI on the build PC.
+tp_add_test(pluginmidi plugin/TouchingPads.cpp plugin/KnobText.cpp ${hub_sources} io/PresetList.cpp ${preset_source}
+    tests/FakeMidiLink.cpp ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
+target_compile_definitions(pluginmidi_test PRIVATE LAB_PLUGIN_VERSION="0")
+target_link_libraries(pluginmidi_test PRIVATE lab_vst sdk_hosting)
 # The same plug-in in a process that has a libusb.
 tp_add_test(hook)
 target_link_libraries(hook_test PRIVATE sdk_hosting asound)

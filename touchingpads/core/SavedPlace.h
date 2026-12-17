@@ -20,8 +20,7 @@ struct SavedPlace {
 
 /// The part of the state after the knobs. Version 1 of the state:
 ///     uint32 length, then the port name in UTF-8 | uint8 channel (0-15) | uint32 length, then the preset text
-/// All numbers are little-endian. The preset text is not used yet: it is kept, so that a project saved by a later
-/// plug-in of version 1 loses nothing when this one saves it again.
+/// All numbers are little-endian. The preset text is that of the preset in use, as in core/Preset.h; it may be empty.
 struct SavedTail {
     SavedPlace place;
     std::string preset;

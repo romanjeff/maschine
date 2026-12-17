@@ -1,0 +1,403 @@
+// What a preset sends and when, against a clock of the test's own. One tick is 2 ms, as in the Hub.
+#include "core/PresetOut.h"
+#include "tests/Check.h"
+
+#include <cmath>
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace touchingpads;
+
+namespace {
+
+constexpr Destination kPeak{0, 9}, kArtemis{0, 7};
+
+PresetPtr presetOf(const std::string &lines)
+{
+    std::string error;
+    std::optional<Preset> preset = parsePreset("name = X\n" + lines, error);
+    CHECK(preset.has_value());
+    if (!preset)
+        printf("  %s\n", error.c_str());
+    return std::make_shared<const Preset>(preset.value_or(Preset{}));
+}
+
+struct Sent {
+    double ms;
+    int status, d1, d2;
+    bool operator==(const Sent &) const = default;
+};
+
+struct Rig {
+    PresetOut out;
+    PresetOut::Positions positions{};
+    Destination place;
+    bool there = true, works = true;
+    int attempts = 0;
+    double ms = 1000;
+    std::vector<Sent> sent;
+
+    Rig() { positions.fill({0.f, 1}); }
+    int64_t ns() const { return static_cast<int64_t>(std::llround(ms * 1e6)); }
+    void preset(const PresetPtr &p, bool turned = true) { out.setPreset(p, turned, ns()); }
+    void turn(int id, double value) { positions[static_cast<size_t>(id)] = {static_cast<float>(value), 0}; }
+    void turnTo(int id, int step) { turn(id, normalizedOf(step, specOf(static_cast<uint32_t>(id)).steps)); }
+    void load(int id, double value) { positions[static_cast<size_t>(id)] = {static_cast<float>(value), 1}; }
+    void tick()
+    {
+        const PresetOut::Send send = [this](const MidiMsg &m) {
+            ++attempts;
+            if (works)
+                sent.push_back({ms, m.status, m.d1, m.d2});
+            return works;
+        };
+        out.setPlace(place, there && place.known(), ns());
+        out.read(positions, ns());
+        out.sendSetup(ns(), send);
+        out.sendProgram(ns(), send);
+        out.sendKnobs(ns(), send);
+        ms += 2;
+    }
+    void run(double forMs)
+    {
+        for (const double end = ms + forMs; ms < end;)
+            tick();
+    }
+    /// What went out, without the times.
+    bool took(std::initializer_list<Sent> expected)
+    {
+        std::vector<Sent> got;
+        got.swap(sent);
+        const bool same = std::equal(got.begin(), got.end(), expected.begin(), expected.end(), [](const Sent &a, const Sent &b) {
+            return a.status == b.status && a.d1 == b.d1 && a.d2 == b.d2;
+        });
+        if (!same)
+            for (const Sent &s : got)
+                printf("  %.0f ms: %02X %d %d\n", s.ms, s.status, s.d1, s.d2);
+        return same;
+    }
+};
+
+const char *const kTwo = "setup = cc 31 6\nsetup = cc 40 1\nknob = A | cc 70 | 0-127\nknob = B | cc 29 61 | 0-255\n";
+
+void setupOnce()
+{
+    Rig r;
+    const PresetPtr two = presetOf(kTwo), other = presetOf("setup = cc 50 1\n");
+    r.preset(two, false);
+    r.run(1000);
+    CHECK(r.took({}));  // no place yet
+    r.place = kPeak;
+    const double start = r.ms;
+    r.run(1000);
+    CHECK(r.sent.size() == 2 && r.sent[0].ms == start + 100 && r.sent[1].ms == start + 100);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
+    // Another place gets them again, and so does the first one after that; a place that only flickers does not.
+    r.place = kArtemis;
+    r.run(1000);
+    CHECK(r.took({{0, 0xB7, 31, 6}, {0, 0xB7, 40, 1}}));
+    r.place = {};
+    r.run(10);
+    r.place = kArtemis;
+    r.run(1000);
+    CHECK(r.took({}));
+    r.place = kPeak;
+    r.run(90);
+    r.place = kArtemis;
+    r.run(1000);
+    CHECK(r.took({}));
+    // The same preset once more, as another object: a project that is loaded again.
+    r.preset(presetOf(kTwo), false);
+    r.run(1000);
+    CHECK(r.took({}));
+
+    // Turned: 400 ms after the last change.
+    r.preset(other);
+    r.run(300);
+    r.preset(two);
+    r.run(300);
+    r.preset(other);
+    const double last = r.ms;
+    r.run(398);
+    CHECK(r.sent.empty());
+    r.run(600);
+    CHECK(r.sent.size() == 1 && r.sent[0].ms == last + 400);
+    CHECK(r.took({{0, 0xB7, 50, 1}}));
+    // There and back before anything was sent.
+    r.preset(two);
+    r.run(200);
+    r.preset(other);
+    r.run(1000);
+    CHECK(r.took({}));
+}
+
+void setupNeedsThePort()
+{
+    Rig r;
+    r.there = false;
+    r.place = kPeak;
+    r.preset(presetOf(kTwo), false);
+    r.run(2000);
+    CHECK(r.attempts == 0);
+    r.there = true;
+    const double start = r.ms;
+    r.run(1000);
+    CHECK(r.sent.size() == 2 && r.sent[0].ms == start + 100);
+
+    // It fails in the middle: goes on from there.
+    Rig f;
+    f.place = kPeak;
+    f.preset(presetOf(kTwo), false);
+    f.works = false;
+    f.run(900);
+    CHECK(f.attempts == 1);
+    f.works = true;
+    f.turn(kFirstCc, 1.0);
+    f.run(100);
+    CHECK(f.took({}));  // the knob waits too
+    f.out.retryNow();
+    f.run(100);
+    CHECK(f.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}, {0, 0xB9, 70, 127}}));
+}
+
+void knobs()
+{
+    Rig r;
+    r.preset(presetOf(kTwo), false);
+    r.turn(kFirstCc, 0.5);
+    r.run(100);
+    r.place = kPeak;
+    r.run(50);
+    r.turn(kFirstCc + 1, 1.0);  // before the setup
+    r.turn(kFirstCc + 2, 1.0);  // the preset has no such knob
+    r.run(48);
+    CHECK(r.took({}));
+    r.run(1000);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}, {0, 0xB9, 29, 127}, {0, 0xB9, 61, 64}}));
+
+    // At most every 5 ms, and the last value always.
+    for (int i = 1; i <= 50; ++i) {
+        r.turn(kFirstCc, i / 127.0);
+        r.tick();
+    }
+    r.turn(kFirstCc, 51 / 127.0);
+    const size_t during = r.sent.size();
+    CHECK(during >= 15 && during <= 21);
+    r.run(100);
+    for (size_t i = 1; i < r.sent.size(); ++i)
+        CHECK(r.sent[i].ms - r.sent[i - 1].ms >= 5);
+    CHECK(!r.sent.empty() && r.sent.back().d2 == 51 && r.sent.size() <= during + 1);
+    r.sent.clear();
+
+    // A pair reaches each of its values.
+    std::vector<int> seen;
+    for (int i = 255; i >= 0; --i) {
+        r.turn(kFirstCc + 1, i / 255.0);
+        r.run(6);
+        CHECK(r.sent.size() == (i == 255 ? 0u : 2u));
+        if (r.sent.size() == 2)
+            CHECK(r.sent[0].d1 == 29 && r.sent[1].d1 == 61 && r.sent[0].d2 * 2 + r.sent[1].d2 / 64 == i);
+        r.sent.clear();
+    }
+
+    // Loaded values are nobody's turn, and replace one that waits.
+    r.load(kFirstCc, 0.1);
+    r.run(50);
+    r.works = false;
+    r.turn(kFirstCc, 0.9);
+    r.run(50);
+    r.load(kFirstCc, 0.9f);
+    r.run(10);
+    r.works = true;
+    r.run(2000);
+    CHECK(r.took({}));
+    // What an old place missed is not meant for the new one.
+    r.works = false;
+    r.turn(kFirstCc, 0.2);
+    r.run(50);
+    r.works = true;
+    r.place = kArtemis;
+    const double moved = r.ms;
+    r.run(2000);
+    CHECK(!r.sent.empty() && r.sent[0].ms == moved + 100);  // the old port's trouble does not hold up the new one
+    CHECK(r.took({{0, 0xB7, 31, 6}, {0, 0xB7, 40, 1}}));
+}
+
+void presetChangeSendsNoKnob()
+{
+    Rig r;
+    r.place = kPeak;
+    r.preset(presetOf(kTwo), false);
+    r.run(200);
+    r.turn(kFirstCc, 0.5);
+    r.turn(kFirstCc + 1, 0.5);
+    r.run(200);
+    r.sent.clear();
+    // The same positions mean other values now. The first turn then counts.
+    r.preset(presetOf("knob = C | cc 80 | 10-20\nprogram send = yes\n"));
+    r.load(kProgramSend, 1.0);
+    r.run(2000);
+    CHECK(r.took({}));
+    r.turn(kFirstCc, 0.6);
+    r.run(100);
+    CHECK(r.took({{0, 0xB9, 80, 16}}));
+    // Turned before the preset has settled: it waits.
+    r.preset(presetOf("setup = cc 50 1\nknob = D | cc 81 | 0-127\n"));
+    r.run(100);
+    r.turn(kFirstCc, 1.0);
+    r.run(296);
+    CHECK(r.took({}));
+    r.run(100);
+    CHECK(r.took({{0, 0xB9, 50, 1}, {0, 0xB9, 81, 127}}));
+}
+
+void programs()
+{
+    Rig r;
+    r.place = kPeak;
+    r.preset(presetOf("bank = spread 8\nsetup = cc 31 6\nknob = A | cc 70 | 0-127\n"), false);
+    r.run(1000);
+    r.sent.clear();
+    for (int i = 1; i <= 3; ++i)
+        r.turnTo(kProgram, i), r.run(200);
+    r.turnTo(kBank, 2);
+    r.run(1000);
+    CHECK(r.took({}));  // Program send is No
+
+    r.turnTo(kProgramSend, 1);  // by hand: the current one, once
+    double last = r.ms;
+    r.run(2000);
+    CHECK(r.sent.size() == 2 && r.sent[0].ms == last + 400);
+    CHECK(r.took({{0, 0xB9, 0, 40}, {0, 0xC9, 3, 0}}));
+
+    for (int i = 10; i <= 12; ++i) {
+        r.turnTo(kProgram, i);
+        last = r.ms;
+        r.run(300);
+    }
+    r.run(1000);
+    CHECK(r.sent.size() == 2 && r.sent[0].ms == last + 400);
+    CHECK(r.took({{0, 0xB9, 0, 40}, {0, 0xC9, 12, 0}}));
+    r.turnTo(kBank, 15);  // past the last bank
+    r.run(1000);
+    CHECK(r.took({{0, 0xB9, 0, 120}, {0, 0xC9, 12, 0}}));
+    r.turnTo(kBank, 9);  // still the last bank
+    r.run(1000);
+    CHECK(r.took({}));
+
+    // No in time, another preset in time, another place in time: nothing.
+    r.turnTo(kProgram, 20);
+    r.run(200);
+    r.turnTo(kProgramSend, 0);
+    r.run(1000);
+    CHECK(r.took({}));
+    r.turnTo(kProgramSend, 1);
+    r.run(1000);
+    r.sent.clear();
+    r.turnTo(kProgram, 21);
+    r.run(200);
+    r.place = kArtemis;
+    r.run(1000);
+    CHECK(r.took({{0, 0xB7, 31, 6}}));
+    r.turnTo(kProgram, 22);
+    r.run(200);
+    r.preset(presetOf("program send = yes\nbank = direct 4\n"));
+    r.load(kProgramSend, 1.0);
+    r.run(2000);
+    CHECK(r.took({}));
+    r.turnTo(kBank, 2);
+    r.turn(kFirstCc, 0.3);
+    r.run(1000);
+    CHECK(r.took({{0, 0xB7, 0, 2}, {0, 0xC7, 22, 0}}));
+
+    // Without a bank method there is no bank message, and the Bank knob does nothing.
+    r.preset(presetOf("program send = yes\n"));
+    r.run(1000);
+    r.turnTo(kBank, 0);
+    r.run(1000);
+    CHECK(r.took({}));
+    r.turnTo(kProgram, 23);
+    r.run(1000);
+    CHECK(r.took({{0, 0xC7, 23, 0}}));
+
+    // The program change fails after its bank message: both again.
+    Rig f;
+    f.place = kPeak;
+    f.preset(presetOf("bank = direct 4\n"), false);
+    f.load(kProgramSend, 1.0);
+    f.run(500);
+    f.works = false;
+    f.turnTo(kProgram, 5);
+    f.run(600);
+    CHECK(f.attempts == 1);
+    f.works = true;
+    f.run(2000);
+    CHECK(f.took({{0, 0xB9, 0, 0}, {0, 0xC9, 5, 0}}));
+}
+
+/// A host hands each knob that a preset moved back to the plug-in, perhaps late: that is nobody's hand.
+void lateEchoes()
+{
+    Rig r;
+    r.place = kPeak;
+    r.preset(presetOf("program send = no\n"), false);
+    r.run(1000);
+    r.preset(presetOf("program send = yes\n"));
+    r.load(kProgramSend, 1.0);
+    r.run(4);
+    r.turnTo(kProgramSend, 0);  // the echo of an earlier preset
+    r.run(4);
+    r.turnTo(kProgramSend, 1);  // the echo of this one
+    r.run(2000);
+    CHECK(r.took({}));
+}
+
+/// A project says Yes and has a program, and the host repeats all values.
+void loading()
+{
+    Rig r;
+    r.place = kPeak;
+    r.preset(presetOf(std::string(kTwo) + "bank = spread 8\n"), false);
+    r.run(20);
+    for (const int id : {static_cast<int>(kBank), static_cast<int>(kProgram), static_cast<int>(kProgramSend), static_cast<int>(kFirstCc)})
+        r.load(id, 1.0);
+    r.run(3000);
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 40, 1}}));
+}
+
+/// On one tick: setup, bank, program, knobs.
+void order()
+{
+    Rig r;
+    r.place = kPeak;
+    r.works = false;
+    r.preset(presetOf("bank = direct 4\nsetup = cc 31 6\nknob = A | cc 70 | 0-127\n"), false);
+    r.load(kProgramSend, 1.0);
+    r.run(20);
+    r.turn(kFirstCc, 1.0);
+    r.turnTo(kProgram, 7);
+    r.run(600);
+    r.works = true;
+    r.out.retryNow();
+    r.tick();
+    CHECK(r.took({{0, 0xB9, 31, 6}, {0, 0xB9, 0, 0}, {0, 0xC9, 7, 0}, {0, 0xB9, 70, 127}}));
+}
+
+} // namespace
+
+int main()
+{
+    CHECK(bankAt(kBankNone, 3) == -1 && bankAt(kBankSpread8, 15) == 7 && bankAt(kBankDirect4, 2) == 2);
+    setupOnce();
+    setupNeedsThePort();
+    knobs();
+    presetChangeSendsNoKnob();
+    programs();
+    lateEchoes();
+    loading();
+    order();
+    printf("presetout_test: %d failed\n", checkFailures);
+    return checkExit();
+}

@@ -9,6 +9,8 @@
 #pragma once
 
 #include "core/Events.h"
+#include "core/Preset.h"
+#include "core/PresetOut.h"
 #include "core/SavedPlace.h"
 #include "core/Settings.h"
 #include "io/Log.h"
@@ -44,15 +46,21 @@ public:
     int add();
     void remove(int instance);
 
-    /// Not from the audio thread: a value that came with a project, so nothing is sent for it.
+    /// Not from the audio thread: a value that came with a project or a preset, so nothing is sent for it.
     void loadKnob(int instance, int param, double value);
 
     /// Not from the audio thread: what the Output knob shows.
     std::string outputText(int instance);
 
     /// Not from the audio thread. A place from a project: it applies when a port of that name exists, and a note that
-    /// is learned first replaces it. Nothing is sent for it. An empty place makes the place unknown.
-    void loadPlace(int instance, const SavedPlace &place);
+    /// is learned first replaces it. An empty place makes the place unknown. The preset comes with it, so that neither
+    /// is ever used with the other one of an old project; its setup messages are all that is sent.
+    void load(int instance, const SavedPlace &place, PresetPtr preset);
+    /// Not from the audio thread: the user has turned the Preset knob. The setup messages go out once it has come to
+    /// rest. The knobs that the preset moves come with loadKnob.
+    void turnPreset(int instance, PresetPtr preset);
+    /// Not from the audio thread: a line for the log, while there are instances.
+    void log(const std::string &line);
     /// Not from the audio thread: the latest place there is, for the project to keep. The learned one, else the loaded
     /// one that waits for its port, else none.
     SavedPlace savedPlace(int instance);
@@ -66,19 +74,18 @@ public:
 private:
     static constexpr int kWakeMs = 2;
     enum SlotState { kFree, kActive, kRemoving };
-    struct Knob {
-        float value;
-        uint32_t loaded;  // 1: from a project, so not to be sent
-    };
     struct Slot {
         std::atomic<int> state{kFree};
-        std::array<std::atomic<Knob>, kNumParams> knobs{};
+        std::array<std::atomic<KnobPosition>, kNumParams> knobs{};
         std::atomic<bool> playing{false};
         std::string text;  // guarded by textMutex_; empty until a destination is known
-        SavedPlace loaded;     // guarded by textMutex_: what loadPlace gave last, as number loads
+        SavedPlace loaded;     // guarded by textMutex_: what load gave last, as number loads
         SavedPlace published;  // guarded by textMutex_: the Hub thread's answer to the load number publishedLoads
         std::atomic<uint32_t> loads{0};
         uint32_t publishedLoads = 0;
+        PresetPtr preset;         // guarded by textMutex_, as is the next
+        bool presetTurned = false;
+        std::atomic<uint32_t> presets{0};  // how many there have been
     };
     struct Watched {  // the Hub thread's own notes about an instance
         Destination destination;
@@ -91,24 +98,21 @@ private:
         bool there = true;        // the port of the destination exists
         bool waiting = false;     // pending is not empty and its port was not there
         uint32_t placeScan = 0;   // MidiLink::scans() when the port was last looked for
-        int lastCcValue = -1;
-        bool unsent = false;      // lastCcValue still has to go out
-        bool sendFailed = false;  // the last try; then the next one waits for one of these two:
-        int64_t retryNs = 0;
-        uint32_t failedScan = 0;  // ... MidiLink::scans() to change
+        uint32_t presetsSeen = 0;  // of Slot::presets
+        PresetOut out;
     };
-    static_assert(std::atomic<Knob>::is_always_lock_free);
+    static_assert(std::atomic<KnobPosition>::is_always_lock_free);
 
     Hub() = default;
     static bool valid(int instance, int param = 0);
-    /// The Hub thread has not looked at the latest loadPlace yet. With textMutex_.
+    /// The Hub thread has not looked at the latest load yet. With textMutex_.
     static bool unseen(const Slot &slot) { return slot.loads != slot.publishedLoads; }
     void main();
     void deliver(std::vector<MidiMsg> &messages, Engine &engine);
     void finish(Engine &engine);
-    void sendKnob(Slot &slot, Watched &watched);
+    void sendPresets(const std::array<int, kMaxInstances> &states, std::array<Watched, kMaxInstances> &watched, int64_t now);
     void report(int instance, const DestinationLearner &learner, Watched &watched);
-    void takePlace(int instance, Engine &engine, Watched &watched);
+    void take(int instance, Engine &engine, Watched &watched);
     void publish(int instance, Watched &watched);
 
     std::mutex control_;  // add and remove

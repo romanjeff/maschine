@@ -279,11 +279,11 @@ void smoothing()
 void knobs()
 {
     std::array<double, kNumParams> values{};
-    const auto settings = [&] { return settingsFrom([&](Param id) { return values[id]; }); };
+    const auto settings = [&] { return settingsFrom([&](Param id) { return values[id]; }, 21); };
     for (uint32_t i = 0; i < kNumParams; ++i)
         values[i] = normalizedOf(specOf(i).def, specOf(i).steps);
     Settings s = settings();
-    CHECK(s.mode == Mode::Poly && s.curve == 3 && s.start == 0.05 && s.smoothingMs == 25 && s.cc == 74);
+    CHECK(s.mode == Mode::Poly && s.curve == 3 && s.start == 0.05 && s.smoothingMs == 25 && s.cc == 21);
     for (int step = 0; step <= 100; ++step) {  // a project's value reaches the Hub as a float
         values[kSmoothing] = static_cast<float>(normalizedOf(step, 100));
         CHECK(settings().smoothingMs == step);

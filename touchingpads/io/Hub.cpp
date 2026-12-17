@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace touchingpads {
 
@@ -32,10 +33,12 @@ int Hub::add()
         slot->loaded = slot->published = {};
         slot->loads = 0;
         slot->publishedLoads = 0;
+        slot->preset.reset();
+        slot->presets = 0;
     }
     for (int i = 0; i < kNumParams; ++i) {  // until the plug-in loads its own
         const Spec spec = specOf(static_cast<uint32_t>(i));
-        slot->knobs[i].store(Knob{static_cast<float>(normalizedOf(spec.def, spec.steps)), 1});
+        slot->knobs[i].store(KnobPosition{static_cast<float>(normalizedOf(spec.def, spec.steps)), 1});
     }
     slot->playing = false;
     if (users_ == 0) {
@@ -61,6 +64,10 @@ void Hub::remove(int instance)
     if (!valid(instance) || slots_[instance].state != kActive)
         return;
     slots_[instance].state = kRemoving;  // the Hub thread frees it once it has forgotten the instance
+    {
+        const std::lock_guard textLock(textMutex_);
+        slots_[instance].preset.reset();
+    }
     if (--users_ > 0)
         return;
     running_ = false;
@@ -68,10 +75,28 @@ void Hub::remove(int instance)
     log_.stop();
 }
 
+void Hub::turnPreset(int instance, PresetPtr preset)
+{
+    if (!valid(instance))
+        return;
+    Slot &slot = slots_[instance];
+    const std::lock_guard lock(textMutex_);
+    slot.preset = std::move(preset);
+    slot.presetTurned = true;
+    slot.presets = slot.presets + 1;
+}
+
+void Hub::log(const std::string &line)
+{
+    const std::lock_guard lock(control_);  // the log neither starts nor stops meanwhile
+    if (users_ > 0)
+        log_.line("%s", line.c_str());
+}
+
 void Hub::loadKnob(int instance, int param, double value)
 {
     if (valid(instance, param))
-        slots_[instance].knobs[param].store(Knob{static_cast<float>(value), 1});
+        slots_[instance].knobs[param].store(KnobPosition{static_cast<float>(value), 1});
 }
 
 void Hub::setKnob(int instance, int param, double value)
@@ -79,10 +104,10 @@ void Hub::setKnob(int instance, int param, double value)
     if (!valid(instance, param))
         return;
     // A host may repeat a loaded value. That is no change, and the mark "loaded" must stay.
-    std::atomic<Knob> &knob = slots_[instance].knobs[param];
-    Knob old = knob.load();
+    std::atomic<KnobPosition> &knob = slots_[instance].knobs[param];
+    KnobPosition old = knob.load();
     if (old.value != static_cast<float>(value))
-        knob.compare_exchange_strong(old, Knob{static_cast<float>(value), 0});  // fails only if a project loads right now
+        knob.compare_exchange_strong(old, KnobPosition{static_cast<float>(value), 0});  // fails only if a project loads right now
 }
 
 bool Hub::pushNote(const HostNote &note)

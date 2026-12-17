@@ -3,6 +3,7 @@
 
 #include "core/Events.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -28,8 +29,8 @@ public:
     // count too, but go before everything else: one of them waits two ticks at most, n of them n * 2.5 ms.
     static constexpr int kBurst = 4, kPerSecond = 396;
 
-    /// Adds at most one message for each value.
-    void update(int64_t now, const std::vector<Wanted> &wanted, std::vector<MidiMsg> &out);
+    /// Adds at most one message for each value. Returns how many of them are zeros of ended notes: those come first.
+    size_t update(int64_t now, const std::vector<Wanted> &wanted, std::vector<MidiMsg> &out);
 
     /// The message from the last update did not go out. Nothing more goes to its port for a while, or until retryNow().
     void sendFailed(const MidiMsg &message, int64_t now);

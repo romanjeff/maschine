@@ -69,7 +69,7 @@ void PressureOut::move(Value &v, int64_t now) const
     v.newest = static_cast<int>(std::lround(v.at));
 }
 
-void PressureOut::update(int64_t now, const std::vector<Wanted> &wanted, std::vector<MidiMsg> &out)
+size_t PressureOut::update(int64_t now, const std::vector<Wanted> &wanted, std::vector<MidiMsg> &out)
 {
     // Only here, not once the 0 is in out: sending it may have failed.
     std::erase_if(values_, [](const auto &entry) {
@@ -97,6 +97,7 @@ void PressureOut::update(int64_t now, const std::vector<Wanted> &wanted, std::ve
     std::sort(due.begin(), due.end(), [](const Value *a, const Value *b) {
         return std::pair(!a->sent.zeroFirst, a->sent.ns) < std::pair(!b->sent.zeroFirst, b->sent.ns);
     });
+    size_t zeros = 0;
     for (Value *v : due) {
         Port &port = ports_[v->port];
         port.credit = std::min(kBurst * kCost, port.credit + std::max<int64_t>(0, now - port.ns));
@@ -108,10 +109,12 @@ void PressureOut::update(int64_t now, const std::vector<Wanted> &wanted, std::ve
         const auto value = static_cast<uint8_t>(v->newest);
         out.push_back(isChannel(v->status) ? MidiMsg{v->port, v->status, value, 0}
                                            : MidiMsg{v->port, v->status, v->number, value});
+        zeros += v->sent.zeroFirst;
         v->before = v->sent;
         v->sent = {v->newest, false, now};
     }
     now_ = now;
+    return zeros;
 }
 
 void PressureOut::sendFailed(const MidiMsg &m, int64_t now)

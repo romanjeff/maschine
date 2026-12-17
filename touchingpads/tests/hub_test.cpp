@@ -6,8 +6,12 @@
 #include "tests/LogFolder.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <functional>
+#include <initializer_list>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -45,6 +49,30 @@ size_t sentCount()
 
 HostNote note(int instance, int velocity) { return {nowNs(), instance, true, 60, static_cast<uint8_t>(velocity), false}; }
 
+PresetPtr presetOf(const std::string &lines)
+{
+    std::string error;
+    std::optional<Preset> preset = parsePreset("name = X\n" + lines, error);
+    CHECK(preset.has_value());
+    return std::make_shared<const Preset>(preset.value_or(Preset{}));
+}
+
+const PresetPtr kOneKnob = presetOf("knob = A | cc 79 | 0-127\n");
+
+void loadPlace(int instance, const SavedPlace &place) { Hub::get().load(instance, place, kOneKnob); }
+
+/// Exactly these messages, as status and data.
+bool same(const std::vector<MidiMsg> &sent, std::initializer_list<std::array<int, 3>> expected)
+{
+    const bool equal = std::equal(sent.begin(), sent.end(), expected.begin(), expected.end(), [](const MidiMsg &m, const auto &e) {
+        return m.port == 0 && m.status == e[0] && m.d1 == e[1] && m.d2 == e[2];
+    });
+    if (!equal)
+        for (const MidiMsg &m : sent)
+            printf("  %02X %d %d\n", m.status, m.d1, m.d2);
+    return equal;
+}
+
 void leavesMaschineAt(int64_t ns, int channel, int velocity)
 {
     const std::lock_guard lock(fake::mutex);
@@ -60,6 +88,7 @@ void learnsAndSends()
     CHECK(a >= 0 && b >= 0 && a != b);
     CHECK(hub.outputText(a) == "play a note");
 
+    hub.turnPreset(a, kOneKnob);
     hub.loadKnob(a, kCc, 0.25);
     hub.setKnob(a, kCc, 0.5);  // no destination yet: nothing can be sent, now or later
     sleepMs(20);
@@ -118,6 +147,7 @@ void portGoesAndReturns()
     Hub &hub = Hub::get();
     const int a = hub.add();
     const auto turn = [&](int value) { hub.setKnob(a, kCc, value / 127.0); };
+    loadPlace(a, {});
     hub.pushNote(note(a, 80));
     leavesMaschine(7, 80);
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
@@ -197,6 +227,9 @@ void comesAndGoes()
     CHECK(!hub.pushNote(note(-1, 80)));
     hub.setKnob(-1, kCc, 1.0);
     hub.loadKnob(-1, kCc, 1.0);
+    hub.turnPreset(-1, kOneKnob);
+    hub.load(-1, {}, kOneKnob);
+    hub.log("nobody reads this");
     CHECK(fake::opened == fake::closed);
 }
 
@@ -204,6 +237,7 @@ void removedWhilePlaying()
 {
     Hub &hub = Hub::get();
     const int stays = hub.add();
+    loadPlace(stays, {"Fake Synth", 3});
     std::atomic<bool> playing{true};
     std::atomic<int> accepted{0};
     std::thread audio([&] {  // plays the instance that stays, at any moment of the others' lives
@@ -217,6 +251,8 @@ void removedWhilePlaying()
     for (int i = 0; i < 300; ++i) {
         const int other = hub.add();
         CHECK(other >= 0 && other != stays);
+        hub.turnPreset(stays, i % 2 ? kOneKnob : presetOf("setup = cc 31 6\n"));  // the old ones are freed meanwhile
+        hub.load(other, {"Fake Synth", 4}, presetOf("knob = B | cc 80 | 0-127\n"));
         std::thread itsAudio([&] {
             for (int n = 0; n < 100; ++n)
                 hub.pushNote(note(other, 1 + n));
@@ -278,13 +314,13 @@ void loadsPlace()
     const SavedPlace synth{"Fake Synth", 4};
     const double loaded = 63.0 / 127;
     CHECK(hub.savedPlace(-1).empty());
-    hub.loadPlace(-1, synth);
+    loadPlace(-1, synth);
 
     // The port is there: the place is alive at once, and what the project says is not sent.
     int a = hub.add();
     CHECK(hub.savedPlace(a).empty());
     hub.loadKnob(a, kCc, loaded);
-    hub.loadPlace(a, synth);
+    loadPlace(a, synth);
     CHECK(hub.savedPlace(a) == synth);  // before the Hub thread has looked, and after
     hub.setKnob(a, kCc, static_cast<float>(loaded));  // the host repeats the value
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 5"; }));
@@ -297,7 +333,7 @@ void loadsPlace()
     CHECK(sent[0].port == 0 && sent[0].status == 0xB4 && sent[0].d1 == 79 && sent[0].d2 == 127);
 
     // A project without a place makes it unknown; a note then teaches it.
-    hub.loadPlace(a, {});
+    loadPlace(a, {});
     CHECK(eventually([&] { return hub.outputText(a) == "play a note"; }));
     CHECK(hub.savedPlace(a).empty());
     hub.pushNote(note(a, 80));
@@ -309,7 +345,7 @@ void loadsPlace()
     fake::portIsThere = false;
     a = hub.add();
     hub.loadKnob(a, kCc, loaded);
-    hub.loadPlace(a, {"Fake Synth", 2});
+    loadPlace(a, {"Fake Synth", 2});
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
     CHECK(hub.savedPlace(a) == placeOf(2));
     hub.setKnob(a, kCc, 1.0);
@@ -330,7 +366,7 @@ void loadsPlace()
     fake::stall = true;
     sleepMs(10);
     a = hub.add();
-    hub.loadPlace(a, {"Fake Synth", 2});
+    loadPlace(a, {"Fake Synth", 2});
     CHECK(hub.outputText(a) == "Fake Synth ch 3");
     fake::stall = false;
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
@@ -341,7 +377,7 @@ void loadsPlace()
     for (const int gapMs : {7, 19, -1}) {
         fake::portIsThere = false;
         a = hub.add();
-        hub.loadPlace(a, {"Fake Synth", 2});
+        loadPlace(a, {"Fake Synth", 2});
         CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
         const int64_t start = nowNs();
         hub.pushNote({start, a, true, 60, 80, false});
@@ -370,7 +406,7 @@ void loadsPlace()
     // A note that is learned before the port appears wins over the place of the project.
     fake::portIsThere = false;
     a = hub.add();
-    hub.loadPlace(a, {"Fake Synth", 2});
+    loadPlace(a, {"Fake Synth", 2});
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
     hub.pushNote(note(a, 90));
     leavesMaschine(9, 90);
@@ -393,6 +429,121 @@ void loadsPlace()
     CHECK(hub.savedPlace(a).empty() && hub.outputText(a) == "play a note");
     hub.remove(a);
     takeSent();
+}
+
+constexpr double kYes = 1.0;
+double programAt(int program) { return normalizedOf(program, 127); }
+
+/// The Preset knob is turned through several presets: one set of setup messages, and nothing else by itself.
+void scrollsPresets()
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    const PresetPtr first = presetOf("setup = cc 31 1\nprogram send = yes\nknob = A | cc 70 | 0-127\n");
+    const PresetPtr last = presetOf("setup = cc 31 9\nsetup = cc 32 8\nprogram send = yes\nbank = spread 8\nknob = B | cc 71 | 5-50\n");
+    hub.load(a, {"Fake Synth", 4}, presetOf(""));
+    for (const int id : {static_cast<int>(kProgram), kCc, kCc + 1})
+        hub.loadKnob(a, id, 0.6);
+    sleepMs(200);
+    for (int i = 0; i < 5; ++i) {
+        hub.turnPreset(a, i % 2 ? last : first);
+        hub.loadKnob(a, kProgramSend, kYes);
+        hub.setKnob(a, kProgramSend, kYes);  // the host hands it back
+        sleepMs(60);
+    }
+    hub.turnPreset(a, last);
+    const int64_t start = nowNs();
+    CHECK(eventually([] { return sentCount() > 0; }));
+    CHECK(nowNs() - start >= PresetOut::kPresetNs);
+    sleepMs(600);
+    CHECK(same(takeSent(), {{0xB4, 31, 9}, {0xB4, 32, 8}}));
+    hub.remove(a);
+}
+
+/// A project: only its setup messages, and only once its port is there. Nothing else, also when the host repeats it all.
+void loadsProject()
+{
+    Hub &hub = Hub::get();
+    fake::portIsThere = false;
+    const int a = hub.add();
+    hub.load(a, {"Fake Synth", 4}, presetOf("setup = cc 31 6\nbank = spread 8\nknob = A | cc 70 | 0-127\n"));
+    const auto all = [&](const auto &set) {
+        for (const int id : {static_cast<int>(kBank), static_cast<int>(kProgram), static_cast<int>(kProgramSend), kCc, kCc + 1})
+            set(id);
+    };
+    all([&](int id) { hub.loadKnob(a, id, 1.0); });
+    all([&](int id) { hub.setKnob(a, id, 1.0); });
+    sleepMs(600);
+    CHECK(sentCount() == 0);
+    fake::portIsThere = true;
+    fake::rescan = true;
+    CHECK(eventually([] { return sentCount() > 0; }));
+    all([&](int id) { hub.setKnob(a, id, 1.0); });
+    sleepMs(700);
+    CHECK(same(takeSent(), {{0xB4, 31, 6}}));
+    hub.remove(a);
+}
+
+/// A knob that is turned at once after a new place was learned: after the setup messages, and not lost.
+void turnedTooEarly()
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add();
+    hub.load(a, {}, presetOf("setup = cc 31 6\nknob = A | cc 70 | 0-127\n"));
+    hub.pushNote(note(a, 80));
+    leavesMaschine(7, 80);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
+    const int64_t start = nowNs();
+    hub.setKnob(a, kCc, 0.5);
+    sleepMs(20);
+    hub.setKnob(a, kCc, 1.0);
+    sleepMs(30);
+    CHECK(sentCount() == 0 || nowNs() - start > 80'000'000);  // a busy PC
+    CHECK(eventually([] { return sentCount() >= 2; }));
+    sleepMs(50);
+    CHECK(same(takeSent(), {{0xB7, 31, 6}, {0xB7, 70, 127}}));
+    // Another place: set up again.
+    hub.pushNote(note(a, 90));
+    leavesMaschine(9, 90);
+    CHECK(eventually([] { return sentCount() > 0; }));
+    sleepMs(200);
+    CHECK(same(takeSent(), {{0xB9, 31, 6}}));
+    hub.remove(a);
+}
+
+/// Two Sounds, each with its synth: what one does never reaches the other's channel.
+void twoSynths()
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add(), b = hub.add();
+    hub.load(a, {"Fake Synth", 9}, presetOf("knob = A | cc 29 61 | 0-255\n"));
+    hub.load(b, {"Fake Synth", 7}, presetOf("setup = cc 31 6\nbank = spread 8\nknob = B | cc 75 | 0-127\n"));
+    sleepMs(200);
+    CHECK(same(takeSent(), {{0xB7, 31, 6}}));
+    hub.setKnob(a, kCc, 1.0);
+    CHECK(eventually([] { return sentCount() == 2; }));
+    hub.setKnob(b, kCc, 1.0);
+    CHECK(eventually([] { return sentCount() == 3; }));
+    CHECK(same(takeSent(), {{0xB9, 29, 127}, {0xB9, 61, 64}, {0xB7, 75, 127}}));
+
+    // No: nothing. Yes by hand: the current one once. Three quick turns: one, bank first.
+    sleepMs(400);
+    hub.setKnob(b, kProgram, programAt(3));
+    sleepMs(500);
+    CHECK(sentCount() == 0);
+    hub.setKnob(b, kProgramSend, kYes);
+    sleepMs(700);
+    CHECK(same(takeSent(), {{0xB7, 0, 8}, {0xC7, 3, 0}}));
+    hub.setKnob(b, kBank, normalizedOf(1, 15));
+    for (const int program : {4, 5, 6}) {
+        hub.setKnob(b, kProgram, programAt(program));
+        sleepMs(100);
+    }
+    hub.setKnob(a, kProgram, programAt(50));  // a's Program send is still No
+    sleepMs(700);
+    CHECK(same(takeSent(), {{0xB7, 0, 24}, {0xC7, 6, 0}}));
+    hub.remove(a);
+    hub.remove(b);
 }
 
 /// The pads come through a pretend libusb from here on.
@@ -586,6 +737,35 @@ void sendsPressure(const LogFolder &logs)
     sent = takeSent();
     CHECK(sent.size() == 1 && is(sent[0], 0xA5, 60, 0));
 
+    // All at once, after the Hub was held up: the zero of an ended note, setup, bank, program, knob, pressure.
+    press(a, 8, 72);
+    pad(8, 4, 3000);
+    sleepMs(50);
+    hub.turnPreset(a, presetOf("pressure = cc 20\nbank = direct 4\nsetup = cc 31 6\nknob = A | cc 70 | 0-127\n"));
+    sleepMs(20);
+    hub.loadKnob(a, kProgramSend, kYes);
+    hub.setKnob(a, kProgram, programAt(7));
+    sleepMs(20);
+    takeSent();
+    fake::stall = true;
+    sleepMs(500);
+    noteOff(a, 72);
+    pad(6, 4, 2048);
+    hub.setKnob(a, kCc, 1.0);
+    fake::stall = false;
+    CHECK(eventually([] { return sentCount() >= 6; }));
+    sleepMs(20);
+    CHECK(same(takeSent(), {{0xA5, 72, 0}, {0xB5, 31, 6}, {0xB5, 0, 0}, {0xC5, 7, 0}, {0xB5, 70, 127}, {0xA5, 64, 64}}));
+    // Pressure as a CC is the preset's.
+    set(a, kPressureMode, static_cast<int>(Mode::Cc));
+    CHECK(eventually([] { return sentCount() >= 2; }));
+    sleepMs(20);
+    sent = takeSent();
+    CHECK(std::any_of(sent.begin(), sent.end(), [&](const MidiMsg &m) { return is(m, 0xB5, 20, 64); }));
+    CHECK(std::none_of(sent.begin(), sent.end(), [&](const MidiMsg &m) { return m.status == 0xB5 && m.d1 != 20; }));
+    set(a, kPressureMode, static_cast<int>(Mode::Poly));
+    pad(8, 3, 0);
+
     // The last instance goes while pads are held: remove returns when every note is back at 0, though that is
     // more than may be sent at once.
     for (const int number : {5, 6, 7})
@@ -674,6 +854,10 @@ int main()
     removedWhilePlaying();
     limits();
     withoutMidi();
+    scrollsPresets();
+    loadsProject();
+    turnedTooEarly();
+    twoSynths();
     padTrouble(logs);
     matchesNotesToPads(logs);
     loadsPlace();

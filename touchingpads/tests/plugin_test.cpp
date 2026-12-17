@@ -2,6 +2,8 @@
 // Usage: plugin_test <path to TouchingPads.so>
 #include "tests/Check.h"
 #include "tests/HangingCard.h"
+#include "tests/LogFolder.h"
+#include "tests/PresetFolder.h"
 
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
@@ -21,6 +23,7 @@
 #include <dlfcn.h>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace Steinberg;
@@ -29,7 +32,7 @@ using namespace Steinberg::Vst;
 namespace {
 
 // Parameter IDs are permanent, so the test may state them.
-constexpr ParamID kPresetId = 0, kModeId = 1, kProgramId = 6, kOutputId = 32;
+constexpr ParamID kPresetId = 0, kModeId = 1, kBankId = 5, kProgramId = 6, kSendId = 7, kKnobId = 8, kOutputId = 32;
 constexpr double kPoly = 0.0, kChannel = 0.5, kCc = 1.0;
 
 struct Instance {
@@ -55,15 +58,31 @@ bool make(Instance &i)
     return i.component->queryInterface(IEditController::iid, reinterpret_cast<void **>(&i.controller)) == kResultOk;
 }
 
-std::string outputText(IEditController *c)
+std::string ascii(const char16 *text)
 {
-    String128 text{};
-    CHECK(c->getParamStringByValue(kOutputId, 0.0, text) == kResultOk);
     std::string s;
-    for (const char16 *p = text; *p; ++p)
-        s += static_cast<char>(*p);
+    for (; *text; ++text)
+        s += static_cast<char>(*text);
     return s;
 }
+
+std::string textOf(IEditController *c, ParamID id, double value)
+{
+    String128 text{};
+    CHECK(c->getParamStringByValue(id, value, text) == kResultOk);
+    return ascii(text);
+}
+
+std::string outputText(IEditController *c) { return textOf(c, kOutputId, 0.0); }
+
+std::string titleOf(IEditController *c, ParamID id)
+{
+    ParameterInfo info{};
+    CHECK(c->getParameterInfo(static_cast<int32>(id), info) == kResultOk && info.id == id);
+    return ascii(info.title);
+}
+
+double position(int n) { return n / 63.0; }  // of the Preset knob
 
 /// The host's list of events, with one note-on.
 class OneNote : public IEventList {
@@ -124,7 +143,7 @@ void savesAndLoads()
 
     // A knob turned before the host calls process() must be in the saved state.
     a.controller->setParamNormalized(kProgramId, 40.0 / 127);
-    a.controller->setParamNormalized(kPresetId, 1.0);   // preset 2 sets Pressure mode Channel
+    a.controller->setParamNormalized(kPresetId, 1.0);   // past the end: the last one, Syntakt, sets Pressure mode Channel
     CHECK(a.controller->getParamNormalized(kModeId) == kChannel);
     a.controller->setParamNormalized(kModeId, kCc);
     MemoryStream saved;
@@ -189,16 +208,35 @@ std::vector<uint8_t> withTail(std::vector<uint8_t> knobs, const std::vector<uint
     return knobs;
 }
 
+/// What follows the knobs: a name, a channel, a text.
+std::vector<uint8_t> tailOf(const std::string &port, uint8_t channel, const std::string &text)
+{
+    std::vector<uint8_t> tail;
+    const auto add = [&](const std::string &s) {
+        for (int shift = 0; shift < 32; shift += 8)
+            tail.push_back(static_cast<uint8_t>(s.size() >> shift));
+        tail.insert(tail.end(), s.begin(), s.end());
+    };
+    add(port);
+    tail.push_back(channel);
+    add(text);
+    return tail;
+}
+
+/// The preset text in a state without a place.
+std::string textIn(const std::vector<uint8_t> &state)
+{
+    return state.size() < kKnobBytes + 9 ? "" : std::string(state.begin() + kKnobBytes + 9, state.end());
+}
+
 void savesPlace()
 {
-    // What follows the knobs: a name, a channel, a text.
-    const std::vector<uint8_t> tail{10, 0, 0, 0, 'S', 'o', 'm', 'e', ' ', 'S', 'y', 'n', 't', 'h', 5,
-                                    3, 0, 0, 0, 'a', 'b', 'c'};
+    const std::vector<uint8_t> tail = tailOf("Some Synth", 5, "name = Peak\n");
     Instance a;
     CHECK(make(a));
     const std::vector<uint8_t> fresh = save(a);
-    CHECK(fresh.size() == kKnobBytes + 9);  // no place yet, no text
-    CHECK(std::vector<uint8_t>(fresh.begin() + kKnobBytes, fresh.end()) == std::vector<uint8_t>(9, 0));
+    CHECK(std::vector<uint8_t>(fresh.begin() + kKnobBytes, fresh.begin() + kKnobBytes + 5) == std::vector<uint8_t>(5, 0));  // no place yet
+    CHECK(textIn(fresh).find("\nname = Peak\n") != std::string::npos);
 
     a.controller->setParamNormalized(kProgramId, 40.0 / 127);
     const std::vector<uint8_t> state = withTail(save(a), tail);
@@ -206,7 +244,7 @@ void savesPlace()
     CHECK(make(b));
     CHECK(load(b, state) == kResultOk);
     CHECK(b.controller->getParamNormalized(kProgramId) == 40.0 / 127);
-    CHECK(save(b) == state);  // knobs, place, channel and the text a later version wrote, as they were
+    CHECK(save(b) == state);  // knobs, place, channel and the text, as they were
     CHECK(outputText(b.controller) == "Some Synth ch 6");  // not looked for yet
 
     // The Hub joins later, and the place goes with it: saved the same, and not lost when it is not found.
@@ -215,7 +253,7 @@ void savesPlace()
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(save(b) == state);
     // Loaded into an instance that is in the Hub already: saved as loaded at once.
-    const std::vector<uint8_t> other = withTail(state, {3, 0, 0, 0, 'x', 'y', 'z', 0, 0, 0, 0, 0});
+    const std::vector<uint8_t> other = withTail(state, tailOf("xyz", 0, "name = PEAK"));
     CHECK(load(b, other) == kResultOk);
     CHECK(save(b) == other);
     CHECK(load(b, state) == kResultOk);
@@ -249,7 +287,7 @@ void savesPlace()
     CHECK(c.controller->getParamNormalized(kProgramId) == 90.0 / 127);
 
     // A stream that gives the rest in small pieces is as good.
-    const std::vector<uint8_t> small = withTail(state, {3, 0, 0, 0, 'x', 'y', 'z', 1, 1, 0, 0, 0, 't'});
+    const std::vector<uint8_t> small = withTail(state, tailOf("xyz", 1, "name = peak\n# " + std::string(500, 't')));
     Trickle trickle(const_cast<uint8_t *>(small.data()), static_cast<TSize>(small.size()));
     CHECK(c.component->setState(&trickle) == kResultOk);
     CHECK(save(c) == small);
@@ -259,6 +297,139 @@ void savesPlace()
     longer.insert(longer.end(), {1, 2, 3, 4, 5});
     CHECK(load(c, longer) == kResultOk);
     CHECK(save(c) == state);
+}
+
+/// What the plug-in tells the host.
+class Handler : public IComponentHandler {
+public:
+    tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override
+    {
+        edits.emplace_back(id, value);
+        return kResultOk;
+    }
+    tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API restartComponent(int32 f) override
+    {
+        ++restarts;
+        flags |= f;
+        if (controller)  // Maschine reads the names again within this call
+            name = titleOf(controller, kKnobId);
+        return kResultOk;
+    }
+    tresult PLUGIN_API queryInterface(const TUID, void **) override { return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+
+    std::vector<std::pair<ParamID, double>> edits;
+    int restarts = 0;
+    int32 flags = 0;
+    std::string name;
+    IEditController *controller = nullptr;
+};
+
+/// Titles, texts and the two knobs change at once with the preset.
+void presetsOnScreen()
+{
+    const PresetFolder folder;
+    folder.write("mono.txt", "name = Mono\npressure = cc 20\nprogram send = yes\nbank = direct 4\n"
+                             "knob = Type | cc 70 | 0-127 | low, high\nknob = Cut | cc 29 61 | 0-255\n");
+    Handler handler;
+    Instance a;
+    CHECK(make(a));
+    a.controller->setComponentHandler(&handler);
+    handler.controller = a.controller;
+    ParameterInfo info{};
+    CHECK(a.controller->getParameterInfo(kPresetId, info) == kResultOk && info.stepCount == 63);
+    CHECK(a.controller->getParameterInfo(kKnobId, info) == kResultOk && info.stepCount == 0);
+
+    CHECK(textOf(a.controller, kPresetId, position(0)) == "Peak" && textOf(a.controller, kPresetId, position(1)) == "Artemis");
+    CHECK(textOf(a.controller, kPresetId, position(4)) == "Mono" && textOf(a.controller, kPresetId, 1.0) == "Mono");
+    CHECK(titleOf(a.controller, kKnobId) == "Cutoff" && titleOf(a.controller, kKnobId + 23) == "ModEnv1 Rel");
+    CHECK(textOf(a.controller, kKnobId, 1.0) == "255" && textOf(a.controller, kBankId, 0.0) == "-");
+
+    a.controller->setParamNormalized(kKnobId, 0.75);
+    a.controller->setParamNormalized(kPresetId, position(4));
+    CHECK(handler.restarts == 1 && (handler.flags & kParamTitlesChanged) && (handler.flags & kParamValuesChanged));
+    CHECK(handler.name == "Type");
+    CHECK(handler.edits == (std::vector<std::pair<ParamID, double>>{{kModeId, kCc}, {kSendId, 1.0}}));
+    CHECK(a.controller->getParamNormalized(kModeId) == kCc && a.controller->getParamNormalized(kSendId) == 1.0);
+    CHECK(a.controller->getParamNormalized(kKnobId) == 0.75);  // the knobs stay where they are
+    CHECK(textOf(a.controller, kKnobId, 0.75) == "high" && titleOf(a.controller, kKnobId + 1) == "Cut");
+    for (ParamID id = kKnobId + 2; id < kOutputId; ++id)
+        CHECK(titleOf(a.controller, id) == "-" && textOf(a.controller, id, 0.5) == "-");
+    CHECK(textOf(a.controller, kBankId, 0.0) == "1" && textOf(a.controller, kBankId, 1.0) == "4");
+    a.controller->setParamNormalized(kPresetId, position(20));  // still the last one
+    CHECK(handler.restarts == 1 && handler.edits.size() == 2);
+    CHECK(textIn(save(a)).starts_with("name = Mono\n"));
+
+    // A file in the place of the first preset counts for a new instance too.
+    folder.write("peak.txt", "name = peak\npressure = channel\nknob = Mine | cc 70 | 0-127\n");
+    Instance b;
+    CHECK(make(b));
+    CHECK(titleOf(b.controller, kKnobId) == "Mine" && b.controller->getParamNormalized(kModeId) == kChannel);
+    a.controller->setComponentHandler(nullptr);
+}
+
+/// Which preset a project opens with.
+void presetsInProjects(const LogFolder &logs)
+{
+    const PresetFolder folder;
+    folder.write("broken.txt", "name = X\nloud\n");
+    const std::string mine = "name = My Synth\npressure = channel\nprogram send = yes\nknob = Mine | cc 70 | 0-127\n";
+    Instance a;
+    CHECK(make(a));
+    a.controller->setParamNormalized(kModeId, kCc);
+    a.controller->setParamNormalized(kPresetId, position(2));
+    a.controller->setParamNormalized(kModeId, kCc);
+    const std::vector<uint8_t> second = save(a);
+    CHECK(textIn(second).find("\nname = Analog Four MKII\n") != std::string::npos);
+
+    // Not on the list: added to its end, and nothing else of the project changes.
+    Handler handler;
+    Instance b;
+    CHECK(make(b));
+    b.controller->setComponentHandler(&handler);
+    handler.controller = b.controller;
+    CHECK(load(b, withTail(second, tailOf("", 0, mine))) == kResultOk);
+    CHECK(b.controller->getParamNormalized(kPresetId) == position(4));
+    CHECK(textOf(b.controller, kPresetId, position(4)) == "My Synth" && titleOf(b.controller, kKnobId) == "Mine");
+    CHECK(handler.name == "Mine" && handler.edits.empty());
+    CHECK(b.controller->getParamNormalized(kModeId) == kCc && b.controller->getParamNormalized(kSendId) == 0.0);
+    CHECK(textIn(save(b)) == mine);
+    // The host repeats the value of the project, or the one it has read since.
+    b.controller->setParamNormalized(kPresetId, position(2));
+    b.controller->setParamNormalized(kPresetId, position(4));
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(b.controller->getParamNormalized(kPresetId) == position(4) && textIn(save(b)) == mine);
+    CHECK(b.controller->getParamNormalized(kModeId) == kCc && handler.edits.empty());
+    // After a real turn that position is one like any other.
+    b.controller->setParamNormalized(kPresetId, position(3));
+    b.controller->setParamNormalized(kPresetId, position(2));
+    CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff");
+
+    // The project's text wins over the preset of that name, wherever the knob stood.
+    CHECK(load(b, withTail(second, tailOf("", 0, "name = ARTEMIS\nknob = Old | cc 70 | 0-127\n"))) == kResultOk);
+    CHECK(b.controller->getParamNormalized(kPresetId) == position(1) && titleOf(b.controller, kKnobId) == "Old");
+    CHECK(textOf(b.controller, kPresetId, position(4)) == "Syntakt");  // the other project's is gone
+
+    // No text: the position. A text that is no preset: the same, with a line in the log, and the rest loads.
+    CHECK(load(b, withTail(second, tailOf("", 0, ""))) == kResultOk);
+    CHECK(textIn(save(b)) == textIn(second) && titleOf(b.controller, kKnobId) == "F1 Cutoff");
+    CHECK(load(b, withTail(second, tailOf("Some Synth", 5, "name = X\nnonsense\n"))) == kResultOk);
+    CHECK(titleOf(b.controller, kKnobId) == "F1 Cutoff" && outputText(b.controller) == "Some Synth ch 6");
+    CHECK(b.controller->getParamNormalized(kModeId) == kCc);
+
+    // What was wrong is in the log once there is one.
+    logs.use();
+    CHECK(b.component->setActive(true) == kResultOk);
+    CHECK(logs.waitFor("preset file 'broken.txt': line 2: 'loud'", 1));
+    CHECK(logs.waitFor("project's preset not used: line 2: 'nonsense'", 1));
+    CHECK(load(b, withTail(second, tailOf("", 0, "volume = 3"))) == kResultOk);
+    CHECK(logs.waitFor("project's preset not used: line 1: 'volume'", 1));
+    CHECK(logs.waitFor("preset 'Analog Four MKII'", 2));
+    CHECK(b.component->setActive(false) == kResultOk);
+    b.controller->setComponentHandler(nullptr);
 }
 
 void silent(const char *, int, const char *, int, const char *, ...) {}
@@ -321,7 +492,9 @@ void survivesHangingCard(const char *path)
 
 int main(int, char **argv)
 {
-    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
+    const LogFolder logs;
+    logs.use();
+    setenv("TOUCHINGPADS_PRESET_DIR", "/tmp/there-is-no-such-folder", 1);
     // alsa-lib would print that there is no sequencer. Only this test may silence it: in Maschine, the
     // handler is Maschine's.
     snd_lib_error_set_handler(silent);
@@ -329,6 +502,8 @@ int main(int, char **argv)
     if (!lib) { printf("%s\n", dlerror()); return 2; }
     savesAndLoads();
     savesPlace();
+    presetsOnScreen();
+    presetsInProjects(logs);
     unload(lib);
     CHECK(!isLoaded(argv[1]));  // so that an updated plug-in can be loaded
     survivesHangingCard(argv[1]);
