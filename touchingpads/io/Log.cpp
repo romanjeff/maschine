@@ -1,6 +1,7 @@
 #include "io/Log.h"
 
 #include "core/Events.h"
+#include "io/PinLibrary.h"
 #include "io/Queue.h"
 
 #include <algorithm>
@@ -13,8 +14,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <dlfcn.h>
-#include <link.h>
 #include <mutex>
 #include <pthread.h>
 #include <sched.h>
@@ -43,22 +42,6 @@ std::string logDirectory()
             return logs;
     }
     return "/tmp";
-}
-
-/// Keeps the library this code is in loaded until the process ends. False if that cannot be done.
-bool pinThisLibrary()
-{
-    Dl_info info{};
-    link_map *self = nullptr, *program = nullptr;
-    if (!dladdr1(reinterpret_cast<void *>(&pinThisLibrary), &info, reinterpret_cast<void **>(&self), RTLD_DL_LINKMAP) || !self)
-        return false;
-    if (void *handle = dlopen(nullptr, RTLD_NOW)) {
-        dlinfo(handle, RTLD_DI_LINKMAP, &program);
-        dlclose(handle);
-    }
-    if (self == program)  // linked into the program itself, as in the tests: never unloaded
-        return true;
-    return dlopen(self->l_name, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
 }
 
 } // namespace

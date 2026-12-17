@@ -1,6 +1,7 @@
 #include "io/Hub.h"
 
 #include "core/DestinationLearner.h"
+#include "io/PadSource.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -18,6 +19,7 @@ constexpr int kWakeMs = 2;
 constexpr int64_t kRetryNs = 1'000'000'000;
 constexpr int kPriority = 5;  // modest real-time priority, far below audio
 constexpr int kMaxNotesPerWake = 1024;  // the whole queue
+constexpr int kMaxPadEventsPerWake = 4096;
 
 // TEMPORARY, to try out the learned destination; Task 7 replaces it by the preset's knobs.
 constexpr int kTestKnob = 8;  // knob "CC 1"
@@ -124,6 +126,15 @@ void Hub::main()
     log_.line("TouchingPads started, real-time priority: %s", refused ? strerror(refused) : "granted");
     noMidi_ = !link_.open();
 
+    PadSource pads;
+    std::string why;
+    const bool padsOn = pads.start(why);
+    if (padsOn)
+        log_.line("pad pressure: on");
+    else
+        log_.line("no pad pressure: %s", why.c_str());
+    uint64_t padEvents = 0;
+
     DestinationLearner learner;
     std::array<Watched, kMaxInstances> watched{};
     std::array<int, kMaxInstances> states{};
@@ -155,6 +166,12 @@ void Hub::main()
         for (; o != out.end(); ++o)
             learner.onOutNote(*o);
 
+        if (last)
+            pads.stop();
+        PadEvent padEvent;
+        for (int n = 0; n < kMaxPadEventsPerWake && pads.pop(padEvent); ++n)
+            ++padEvents;  // Task 4 uses them
+
         for (int i = 0; i < kMaxInstances; ++i) {
             if (states[i] == kActive) {
                 report(i, learner, watched[i]);
@@ -170,6 +187,10 @@ void Hub::main()
             droppedSeen = dropped;
         }
     }
+    if (padsOn)
+        log_.line("pad events: %llu, reports dropped: %u", static_cast<unsigned long long>(padEvents), pads.dropped());
+    if (pads.hooked())
+        log_.line("could not unhook libusb; the hook stays and only passes calls on");
     link_.close();
     log_.line("TouchingPads stopped");
 }

@@ -1,6 +1,8 @@
-// The one place where everything meets: notes and knobs from all plug-in instances, and Maschine's MIDI output.
+// The one place where everything meets: notes and knobs from all plug-in instances, the pads,
+// and Maschine's MIDI output.
 //
 //   audio threads --(lock-free queue, atomics)--> Hub thread --> ALSA
+//   Maschine's USB thread --(lock-free queue)--> Hub thread
 //                                                 Hub thread --(lock-free queue)--> log thread --> SD card
 //
 // The Hub never holds a pointer to a plug-in instance, only numbers, so an instance can go at any time.
