@@ -6,7 +6,7 @@
 #   RECEIVE NOTES = on, RECEIVE CC/NRPN = on
 #   SETTINGS > MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
 #   In each preset: PRESET SETUP > TRACK > AFTERTOUCH needs destinations, or pressure does
-#   nothing. Only channel pressure is received, not poly.
+#   nothing. Users report that only channel pressure works; the manual does not say.
 #   Only the Sound's own track: no knob of the FX control channel is here.
 #   A program change selects a pattern, not a sound: that is why Program send is off.
 #   It needs SETTINGS > MIDI CONFIG > SYNC > PRG CH RECEIVE = on.
@@ -16,7 +16,8 @@
 #   Flt F: knob F of the filter page; the filter type decides what it does
 #   Flt Env Depth: bipolar, no effect in the middle
 #   Amp Sustain and Amp Release need AMP MODE = ADSR
-#   Amp Decay and Amp Sustain are sent as NRPN: the manual prints CC 86 for both
+#   The manual prints CC 86 for both Amp Decay and Amp Sustain; Amp Sustain is sent as NRPN,
+#   and how the synth scales that is untested
 #   LFO1 Speed: bipolar, runs backwards below the middle
 #   LFO1 Depth: bipolar, no effect in the middle. LFO1 needs a destination on the synth
 
@@ -50,7 +51,7 @@ knob = Flt Attack | cc 20 | 0-127
 knob = Flt Decay | cc 21 | 0-127
 knob = Flt Sustain | cc 22 | 0-127
 knob = Flt Release | cc 23 | 0-127
-knob = Amp Decay | nrpn 1 32 | 0-127
+knob = Amp Decay | cc 86 | 0-127
 knob = Amp Sustain | nrpn 1 33 | 0-127
 knob = LFO1 Speed | cc 102 | 0-127
 knob = LFO1 Depth | cc 109 | 0-127

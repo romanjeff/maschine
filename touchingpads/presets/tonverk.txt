@@ -6,7 +6,7 @@
 #   RECEIVE CC/NRPN = on
 #   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound, not OFF
 #   In each track: TRACK SETUP > TRIG > AFTERTOUCH needs targets, or pressure does
-#   nothing. Only channel pressure is received, not poly.
+#   nothing. Users report that only channel pressure works; the manual does not say.
 #   For an audio track (1-8) only, not a bus, send FX or mix track, and not with the
 #   Subtracks machine, which is controlled by NRPN.
 #   Amp Sustain and Amp Release need TRACK SETUP > ENVELOPE MODE = ADSR
@@ -15,7 +15,11 @@
 #
 # Good to know:
 #   Src1 A to Src2 A: knobs of the SRC pages; the machine decides what they do
-#   Src1 D and Src2 D are left out: they choose the sample or wavetable slot
+#   Src1 D (CC 19) is left out: it picks the sample or wavetable slot
+#   Src2 D (CC 27) is left out: it is the wavetable slot on Wavefinder, SHAP on Grainer,
+#   A.DTN on Waveswarmer
+#   Some Src knobs switch modes: Src1 B is PLAY MODE on Single Player and Stretcher
+#   Src2 A does nothing on machines with one SRC page
 #   Cutoff, Resonance: the Multimode filter, which Grainer and Stretcher also have
 #   Flt Attack to Flt Release: the filter envelope; on Grainer and Stretcher they are the
 #   shelving filter (LO.G, LO.F, HI.F, HI.G)

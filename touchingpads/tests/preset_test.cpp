@@ -400,7 +400,6 @@ void builtInFiles(const std::map<std::string, std::string> &files)
     const auto has = [&](const char *file, const char *text) {
         return files.contains(file) && files.at(file).find(text) != std::string::npos;
     };
-    const auto knobAt = [](const Preset &p, size_t i) { return i < p.knobs.size() ? p.knobs[i] : Knob{}; };
     const auto hasPair = [](const Preset &p) {  // a knob that is not one plain CC
         return std::any_of(p.knobs.begin(), p.knobs.end(), [](const Knob &k) { return k.cc2 != -1; });
     };
@@ -411,42 +410,70 @@ void builtInFiles(const std::map<std::string, std::string> &files)
         return std::any_of(p.knobs.begin(), p.knobs.end(), [](const Knob &k) { return k.nrpnMsb != -1; });
     };
 
+    // Each knob as the maker's own manual prints it: the name here, a CC, or an NRPN as MSB and LSB (cc = -1).
+    struct Row { const char *name; int cc, msb, lsb; };
+    const auto table = [&](const Preset &p, const std::vector<Row> &rows) {
+        CHECK(p.knobs.size() == rows.size());
+        for (size_t i = 0; i < rows.size() && i < p.knobs.size(); ++i) {
+            const Knob &k = p.knobs[i];
+            const bool ok = k.name == rows[i].name && k.cc == rows[i].cc && k.cc2 == -1 && k.nrpnMsb == rows[i].msb &&
+                            k.nrpnLsb == rows[i].lsb && k.min == 0 && k.max == 127 && k.values.empty();
+            if (!ok)
+                printf("  knob %zu is %s, not %s\n", i + 1, k.name.c_str(), rows[i].name);
+            CHECK(ok);
+        }
+    };
     const Preset typhon = preset("typhon.txt");
+    table(typhon, {  // Typhon manual 4.2, p.23-24, "CC messages 4.2"
+        {"Cutoff", 74, -1, -1}, {"Resonance", 71, -1, -1}, {"Filt EG Level", 6, -1, -1}, {"Filter FM", 4, -1, -1},
+        {"Filt KeyTrk", 75, -1, -1}, {"Wave", 70, -1, -1}, {"Osc2 Tune", 77, -1, -1}, {"VCO Level", 76, -1, -1},
+        {"Filt Attack", 8, -1, -1}, {"Filt Decay", 9, -1, -1}, {"Filt Sustain", 10, -1, -1}, {"Filt Release", 11, -1, -1},
+        {"Amp Attack", 73, -1, -1}, {"Amp Decay", 80, -1, -1}, {"Amp Sustain", 79, -1, -1}, {"Amp Release", 72, -1, -1},
+        {"Filt EG Time", 12, -1, -1}, {"Amp EG Time", 78, -1, -1}, {"HPF Cutoff", 81, -1, -1}, {"HPF Reso", 82, -1, -1},
+        {"FX1 Mix", 85, -1, -1}, {"FX2 Mix", 91, -1, -1}, {"FX2 Feedback", 90, -1, -1}, {"Glide", 5, -1, -1}});
     CHECK(typhon.pressure == Mode::Channel && typhon.bankKind == kBankDirect4 && !typhon.programSend);
     CHECK(typhon.knobs.size() == 24 && typhon.setup.empty() && !anyNrpn(typhon) && !hasPair(typhon));
-    CHECK(knobAt(typhon, 0).name == "Cutoff" && knobAt(typhon, 0).cc == 74);
-    CHECK(knobAt(typhon, 1).name == "Filt EG Level" && knobAt(typhon, 1).cc == 6);  // allowed without NRPN
-    for (const int cc : {71, 96, 97, 98, 99, 100, 101})  // 71 is printed as VCO RESONANCE: left out
+    CHECK(anyCc(typhon, 6));  // CC 6 is the filter envelope level here: allowed without NRPN
+    for (const int cc : {96, 97, 98, 99, 100, 101})
         CHECK(!anyCc(typhon, cc));
+    CHECK(has("typhon.txt", "'VCO RESONANCE'") && has("typhon.txt", "taken as the filter's"));
     CHECK(has("typhon.txt", "Firmware 4.2") && has("typhon.txt", "older firmware has other"));
     CHECK(has("typhon.txt", "third-party information"));
 
     const Preset digitone = preset("digitone-2.txt");
     CHECK(digitone.pressure == Mode::Channel && digitone.bankKind == kBankNone && !digitone.programSend);
     CHECK(digitone.knobs.size() == 24 && digitone.setup.empty());
-    for (size_t i = 0; i < 8; ++i) {  // SYN page 1, CC 40 to 47, whole and in order on page 3
-        const Knob knob = knobAt(digitone, 8 + i);
-        CHECK(knob.name == std::string("Syn ") + static_cast<char>('A' + i) && knob.cc == 40 + static_cast<int>(i));
-    }
-    // The manual prints CC 86 for Amp Decay and Amp Sustain: both are sent as NRPN 1/32 and 1/33.
-    CHECK(!anyCc(digitone, 86) && !anyCc(digitone, 87));
-    const Knob decay = knobAt(digitone, 20), sustain = knobAt(digitone, 21);
-    CHECK(decay.name == "Amp Decay" && decay.cc == -1 && decay.nrpnMsb == 1 && decay.nrpnLsb == 32);
-    CHECK(sustain.name == "Amp Sustain" && sustain.cc == -1 && sustain.nrpnMsb == 1 && sustain.nrpnLsb == 33);
-    CHECK(decay.min == 0 && decay.max == 127 && sustain.min == 0 && sustain.max == 127);
-    CHECK(!anyCc(digitone, 6));  // CC 6 would clash with the NRPN knobs
+    table(digitone, {  // Digitone II manual OS 1.12, Appendix C, p.112-115: SYN page 1 is CC 40-47
+        {"Cutoff", 16, -1, -1}, {"Flt F", 17, -1, -1}, {"Flt Env Depth", 24, -1, -1}, {"Overdrive", 81, -1, -1},
+        {"Amp Attack", 84, -1, -1}, {"Amp Release", 88, -1, -1}, {"Delay Send", 30, -1, -1}, {"Reverb Send", 31, -1, -1},
+        {"Syn A", 40, -1, -1}, {"Syn B", 41, -1, -1}, {"Syn C", 42, -1, -1}, {"Syn D", 43, -1, -1},
+        {"Syn E", 44, -1, -1}, {"Syn F", 45, -1, -1}, {"Syn G", 46, -1, -1}, {"Syn H", 47, -1, -1},
+        {"Flt Attack", 20, -1, -1}, {"Flt Decay", 21, -1, -1}, {"Flt Sustain", 22, -1, -1}, {"Flt Release", 23, -1, -1},
+        {"Amp Decay", 86, -1, -1}, {"Amp Sustain", -1, 1, 33}, {"LFO1 Speed", 102, -1, -1}, {"LFO1 Depth", 109, -1, -1}});
+    // The manual prints CC 86 for Amp Decay and Amp Sustain, and the run 84, 85, 86, _, 88 puts the misprint in the
+    // Sustain row: Decay keeps CC 86, and Sustain is sent as NRPN 1/33.
+    CHECK(!anyCc(digitone, 87));
+    CHECK(has("digitone-2.txt", "Amp Sustain is sent as NRPN"));
     CHECK(has("digitone-2.txt", "A program change selects a pattern, not a sound"));
+    CHECK(has("digitone-2.txt", "Users report that only channel pressure works"));
 
     const Preset tonverk = preset("tonverk.txt");
     CHECK(tonverk.pressure == Mode::Channel && tonverk.bankKind == kBankNone && !tonverk.programSend);
     CHECK(tonverk.knobs.size() == 24 && tonverk.setup.empty() && !anyNrpn(tonverk) && !hasPair(tonverk));
-    // SRC 1 knobs A, B, C, E, F, G, H and SRC 2 knob A, together and in order on page 3. CC 19 and 27 pick a sample slot.
-    const char *const srcNames[8] = {"Src1 A", "Src1 B", "Src1 C", "Src1 E", "Src1 F", "Src1 G", "Src1 H", "Src2 A"};
-    const int srcCcs[8] = {16, 17, 18, 20, 21, 22, 23, 24};
-    for (size_t i = 0; i < 8; ++i)
-        CHECK(knobAt(tonverk, 8 + i).name == srcNames[i] && knobAt(tonverk, 8 + i).cc == srcCcs[i]);
+    // SRC 1 knobs A, B, C, E, F, G, H and SRC 2 knob A, together and in order on page 3. CC 19 (SRC 1 D) is a slot
+    // on every machine, CC 27 (SRC 2 D) a slot on Wavefinder, SHAP on Grainer and A.DTN on Waveswarmer.
+    table(tonverk, {  // Tonverk manual OS 1.5.1, Appendix D.1, p.131-133, the Audio tracks column
+        {"Cutoff", 74, -1, -1}, {"Resonance", 75, -1, -1}, {"Flt Env Depth", 77, -1, -1}, {"Overdrive", 88, -1, -1},
+        {"Amp Attack", 83, -1, -1}, {"Amp Release", 87, -1, -1}, {"Send 1", 44, -1, -1}, {"Send 2", 45, -1, -1},
+        {"Src1 A", 16, -1, -1}, {"Src1 B", 17, -1, -1}, {"Src1 C", 18, -1, -1}, {"Src1 E", 20, -1, -1},
+        {"Src1 F", 21, -1, -1}, {"Src1 G", 22, -1, -1}, {"Src1 H", 23, -1, -1}, {"Src2 A", 24, -1, -1},
+        {"Flt Attack", 70, -1, -1}, {"Flt Decay", 71, -1, -1}, {"Flt Sustain", 72, -1, -1}, {"Flt Release", 73, -1, -1},
+        {"Amp Decay", 85, -1, -1}, {"Amp Sustain", 86, -1, -1}, {"Pan", 10, -1, -1}, {"Send 3", 46, -1, -1}});
     CHECK(!anyCc(tonverk, 19) && !anyCc(tonverk, 27));
+    CHECK(has("tonverk.txt", "Src2 D (CC 27)") && has("tonverk.txt", "SHAP on Grainer") &&
+          has("tonverk.txt", "A.DTN on Waveswarmer") && has("tonverk.txt", "Src1 B is PLAY MODE"));
     CHECK(has("tonverk.txt", "A program change selects a pattern, not a sound"));
+    CHECK(has("tonverk.txt", "Users report that only channel pressure works"));
     // Only the audio track's own knobs: no FX control channel, bus, send or mix track, and none on a channel of its own.
     for (const Preset *p : {&digitone, &tonverk})
         for (const Knob &knob : p->knobs)

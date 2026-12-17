@@ -17,8 +17,7 @@
 # Good to know:
 #   Filt EG Time, Amp EG Time: scale the envelope times, from 10 times slower to 6 times faster
 #   Osc2 Tune: the manual does not say where the middle is
-#   Preset Volume: not the front-panel Volume, which is global and cannot be stored
-#   Resonance is not here: the manual calls CC 71 'VCO RESONANCE', not the filter's RESON
+#   Resonance: the manual prints CC 71 as 'VCO RESONANCE'; taken as the filter's, so check it on the synth
 #   FX3 Mix is not here: its CC 97 is a part of NRPN messages, which a preset cannot send
 
 name = Typhon
@@ -28,13 +27,13 @@ bank = direct 4
 
 # Page 2
 knob = Cutoff | cc 74 | 0-127
+knob = Resonance | cc 71 | 0-127
 knob = Filt EG Level | cc 6 | 0-127
 knob = Filter FM | cc 4 | 0-127
 knob = Filt KeyTrk | cc 75 | 0-127
 knob = Wave | cc 70 | 0-127
 knob = Osc2 Tune | cc 77 | 0-127
 knob = VCO Level | cc 76 | 0-127
-knob = Glide | cc 5 | 0-127
 
 # Page 3
 knob = Filt Attack | cc 8 | 0-127
@@ -54,4 +53,4 @@ knob = HPF Reso | cc 82 | 0-127
 knob = FX1 Mix | cc 85 | 0-127
 knob = FX2 Mix | cc 91 | 0-127
 knob = FX2 Feedback | cc 90 | 0-127
-knob = Preset Volume | cc 7 | 0-127
+knob = Glide | cc 5 | 0-127
