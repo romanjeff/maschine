@@ -26,7 +26,7 @@ SavedPlace Hub::savedPlace(int instance)
     Slot &slot = slots_[instance];
     const std::lock_guard lock(textMutex_);
     // The Hub thread has not looked at the latest load yet: that is then the latest place.
-    return slot.loads != slot.publishedLoads ? slot.loaded : slot.published;
+    return unseen(slot) ? slot.loaded : slot.published;
 }
 
 /// Hub thread. Applies a loaded place, and keeps looking for its port until it is there or a note has been learned.
@@ -54,9 +54,12 @@ void Hub::takePlace(int instance, Engine &engine, Watched &w)
         if (find() < 0)
             engine.restore(instance, {});  // the old place is not the project's
     } else if (w.waiting) {
-        if (engine.destinations().destination(instance).known()) {  // a note was learned first: that wins
-            w.waiting = false;
-            w.textPending = true;
+        const DestinationLearner &learner = engine.destinations();
+        if (learner.destination(instance).known()) {  // a note was learned: it wins once it cannot be withdrawn
+            if (learner.settled(instance, nowNs())) {
+                w.waiting = false;
+                w.textPending = true;
+            }
         } else if (link_.scans() != w.placeScan)
             find();
     }
@@ -65,16 +68,20 @@ void Hub::takePlace(int instance, Engine &engine, Watched &w)
 /// Hub thread. Makes the place known to the Output knob and to savedPlace() if it has changed.
 void Hub::publish(int instance, Watched &w)
 {
+    const bool there = !w.destination.known() || link_.isThere(w.destination.port);
+    if (there != w.there) {  // its port was unplugged or came back
+        w.there = there;
+        w.textPending = true;
+    }
     if (!w.textPending)
         return;
     SavedPlace place;
-    bool connected = true;
-    if (w.destination.known())
+    bool connected = false;
+    if (w.destination.known()) {
         place = {link_.portName(w.destination.port), w.destination.channel};
-    else if (w.waiting) {
+        connected = w.there;
+    } else if (w.waiting)
         place = w.pending;
-        connected = false;
-    }
     std::string text = place.empty() ? "" : placeText(place, connected);
     if (const std::unique_lock lock(textMutex_, std::try_to_lock); lock) {  // else at the next wake
         Slot &slot = slots_[instance];

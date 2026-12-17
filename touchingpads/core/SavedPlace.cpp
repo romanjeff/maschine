@@ -63,7 +63,9 @@ bool decodeTail(std::span<const uint8_t> bytes, SavedTail &tail)
 std::string placeText(const SavedPlace &place, bool connected)
 {
     std::string text = place.port;
-    std::replace_if(text.begin(), text.end(), [](char c) { return c < 32 || c > 126; }, '?');
+    std::replace_if(text.begin(), text.end(), [](char c) { return c < 32 || c > 126; }, '?');  // all ASCII now
+    if (text.size() > kMaxShownPort)  // the end of the name goes, not the channel or the state of the port
+        text = text.substr(0, kMaxShownPort - 3) + "...";
     text += " ch " + std::to_string(place.channel + 1);
     return connected ? text : text + " (not connected)";
 }

@@ -30,6 +30,8 @@ struct SavedTail {
 constexpr size_t kMaxPortBytes = 256;
 constexpr size_t kMaxPresetBytes = 64 * 1024;
 constexpr size_t kMaxTailBytes = 4 + kMaxPortBytes + 1 + 4 + kMaxPresetBytes;
+/// The Output knob has room for 127 characters; the name may take 100 of them.
+constexpr size_t kMaxShownPort = 100;
 
 /// A port name or preset text that is too long is left out: the state must always be one that can be loaded.
 std::vector<uint8_t> encodeTail(const SavedTail &tail);
@@ -38,7 +40,7 @@ std::vector<uint8_t> encodeTail(const SavedTail &tail);
 /// Bytes after the end are ignored.
 bool decodeTail(std::span<const uint8_t> bytes, SavedTail &tail);
 
-/// What the Output knob shows. Anything but printable ASCII in the name is shown as '?'.
+/// What the Output knob shows. Anything but printable ASCII in the name is shown as '?', and a long name is shortened at its end.
 std::string placeText(const SavedPlace &place, bool connected);
 
 } // namespace touchingpads

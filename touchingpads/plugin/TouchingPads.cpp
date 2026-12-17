@@ -88,10 +88,11 @@ public:
     {
         if (const int instance = state && !joined_ ? Hub::get().add() : -1; instance >= 0) {
             joined_ = true;
-            for (ParamID i = 0; i < kNumParams; ++i)
-                Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
+            // The place first: a mode that the knobs bring must not meet the old one for a moment.
             if (!loaded_.empty())  // the place of a project that was loaded before the instance could join
                 Hub::get().loadPlace(instance, loaded_);
+            for (ParamID i = 0; i < kNumParams; ++i)
+                Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
             instance_ = instance;
         }
         refused_ = state && !joined_;  // no room; the next activation tries again
@@ -184,6 +185,10 @@ public:
         if (!state || !lab::vst::readState(state, kStateMagic, version, loaded) || version != kStateVersion
             || !readTail(state, tail))
             return kResultFalse;
+        loaded_ = std::move(tail.place);
+        preset_ = std::move(tail.preset);
+        if (joined_)  // before the knobs: a Hub wake between them must not send a new value to the old place
+            Hub::get().loadPlace(instance_, loaded_);
         loadingState_ = true;  // loading a project must not make the Preset knob move other knobs
         appliedPreset_ = stepOf(loaded[kPreset], specOf(kPreset).steps);
         for (ParamID i = 0; i < kNumParams; ++i) {
@@ -194,10 +199,6 @@ public:
             SingleComponentEffect::setParamNormalized(i, loaded[i]);
         }
         loadingState_ = false;
-        loaded_ = std::move(tail.place);
-        preset_ = std::move(tail.preset);
-        if (joined_)
-            Hub::get().loadPlace(instance_, loaded_);
         return kResultOk;
     }
 

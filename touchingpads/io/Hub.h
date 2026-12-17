@@ -87,6 +87,7 @@ private:
         uint32_t loadsSeen = 0;   // of Slot::loads
         SavedPlace pending;       // the loaded place, as long as its port has not been found
         bool applyLoaded = false;
+        bool there = true;        // the port of the destination exists
         bool waiting = false;     // pending is not empty and its port was not there
         uint32_t placeScan = 0;   // MidiLink::scans() when the port was last looked for
         int lastCcValue = -1;
@@ -99,6 +100,8 @@ private:
 
     Hub() = default;
     static bool valid(int instance, int param = 0);
+    /// The Hub thread has not looked at the latest loadPlace yet. With textMutex_.
+    static bool unseen(const Slot &slot) { return slot.loads != slot.publishedLoads; }
     void main();
     void deliver(std::vector<MidiMsg> &messages, Engine &engine);
     void finish(Engine &engine);

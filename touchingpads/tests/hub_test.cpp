@@ -323,6 +323,24 @@ void loadsPlace()
     CHECK(takeSent()[0].status == 0xB2);
     hub.remove(a);
 
+    // A match that is withdrawn within its window does not take the project's place with it.
+    fake::portIsThere = false;
+    a = hub.add();
+    hub.loadPlace(a, {"Fake Synth", 2});
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
+    hub.pushNote(note(a, 80));
+    leavesMaschine(1, 80);
+    sleepMs(7);
+    leavesMaschine(2, 80);  // two places for one note: unclear
+    sleepMs(100);
+    CHECK(hub.outputText(a) == "Fake Synth ch 3 (not connected)");
+    CHECK(hub.savedPlace(a) == placeOf(2));
+    fake::portIsThere = true;
+    fake::rescan = true;
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3"; }));
+    CHECK(hub.savedPlace(a) == placeOf(2));
+    hub.remove(a);
+
     // A note that is learned before the port appears wins over the place of the project.
     fake::portIsThere = false;
     a = hub.add();
@@ -330,12 +348,18 @@ void loadsPlace()
     CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 3 (not connected)"; }));
     hub.pushNote(note(a, 90));
     leavesMaschine(9, 90);
-    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10 (not connected)"; }));  // its port is not there
+    CHECK(hub.savedPlace(a) == placeOf(9));
     fake::portIsThere = true;
     fake::rescan = true;
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
     sleepMs(50);
     CHECK(hub.outputText(a) == "Fake Synth ch 10");
     CHECK(hub.savedPlace(a) == placeOf(9));
+    fake::portIsThere = false;  // unplugged: still the place to save
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10 (not connected)"; }));
+    CHECK(hub.savedPlace(a) == placeOf(9));
+    fake::portIsThere = true;
     hub.remove(a);
 
     // Whoever gets the number of a removed instance starts without a place.

@@ -195,8 +195,10 @@ std::string Hub::outputText(int instance)
     if (!valid(instance) || noMidi_)
         return "no MIDI";
     const std::lock_guard lock(textMutex_);
-    const std::string &text = slots_[instance].text;
-    return text.empty() ? "play a note" : text;
+    const Slot &slot = slots_[instance];
+    if (unseen(slot))  // what was loaded is the latest, whatever the Hub thread last published
+        return slot.loaded.empty() ? "play a note" : placeText(slot.loaded, false);
+    return slot.text.empty() ? "play a note" : slot.text;
 }
 
 // ------------------------------------------------------------------------------------ Hub thread

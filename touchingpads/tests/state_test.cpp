@@ -129,6 +129,9 @@ void shownText()
     CHECK(placeText({"Fake Synth", 7}, true) == "Fake Synth ch 8");
     CHECK(placeText({"Fake Synth", 7}, false) == "Fake Synth ch 8 (not connected)");
     CHECK(placeText({"Synth \xC3\xA9\n", 15}, true) == "Synth ??? ch 16");
+    const std::string longest = placeText({std::string(256, 'p'), 15}, false);  // fits the Output knob, ending kept
+    CHECK(longest.size() <= 127 && longest.ends_with("... ch 16 (not connected)"));
+    CHECK(placeText({std::string(100, 'p'), 0}, true) == std::string(100, 'p') + " ch 1");
 }
 
 } // namespace

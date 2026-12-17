@@ -233,6 +233,27 @@ void denseBeat()
         CHECK(l.transpose(i) == 0);
 }
 
+/// A match can be withdrawn by a note that comes within the window; after it, the place is final.
+void settledAfterTheWindow()
+{
+    DestinationLearner l;
+    CHECK(l.settled(0, 0));  // nothing to withdraw
+    l.onHostNote(host(0, 0, 60, 80));
+    l.onOutNote(out(1, 1, 2, 60, 80));
+    CHECK(at(l, 0, 1, 2));
+    CHECK(!l.settled(0, 10 * kMs));
+    CHECK(l.settled(0, 30 * kMs));
+    CHECK(l.settled(1, 10 * kMs));  // another instance
+
+    DestinationLearner w;
+    w.onHostNote(host(0, 0, 60, 80));
+    w.onOutNote(out(1, 1, 2, 60, 80));
+    CHECK(at(w, 0, 1, 2) && !w.settled(0, 7 * kMs));
+    w.onOutNote(out(8, 1, 3, 60, 80));  // two places for one note
+    CHECK(!w.destination(0).known());
+    CHECK(w.settled(0, 8 * kMs));
+}
+
 void restoreAndRemove()
 {
     DestinationLearner l;
@@ -270,6 +291,7 @@ int main()
     chord();
     inStepThenAlone();
     denseBeat();
+    settledAfterTheWindow();
     restoreAndRemove();
     printf("destination_test: %d failed\n", checkFailures);
     return checkExit();

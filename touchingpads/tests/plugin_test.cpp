@@ -169,6 +169,16 @@ tresult load(Instance &i, const std::vector<uint8_t> &bytes)
     return i.component->setState(&stream);
 }
 
+/// A host that hands over a long read in pieces.
+class Trickle : public MemoryStream {
+public:
+    using MemoryStream::MemoryStream;
+    tresult PLUGIN_API read(void *data, int32 numBytes, int32 *numBytesRead) override
+    {
+        return MemoryStream::read(data, numBytes > 100 ? 7 : numBytes, numBytesRead);
+    }
+};
+
 constexpr size_t kKnobBytes = 12 + 33 * 12;  // magic, version, count, and an entry for each knob
 
 /// The state of this plug-in with the given bytes after the knobs.
@@ -237,6 +247,12 @@ void savesPlace()
     CHECK(load(c, withTail(state, {0, 0, 0, 0, 16, 0, 0, 0, 0})) == kResultFalse);  // not a channel
     CHECK(save(c) == before);
     CHECK(c.controller->getParamNormalized(kProgramId) == 90.0 / 127);
+
+    // A stream that gives the rest in small pieces is as good.
+    const std::vector<uint8_t> small = withTail(state, {3, 0, 0, 0, 'x', 'y', 'z', 1, 1, 0, 0, 0, 't'});
+    Trickle trickle(const_cast<uint8_t *>(small.data()), static_cast<TSize>(small.size()));
+    CHECK(c.component->setState(&trickle) == kResultOk);
+    CHECK(save(c) == small);
 
     // What comes after the end does not matter.
     std::vector<uint8_t> longer = state;
