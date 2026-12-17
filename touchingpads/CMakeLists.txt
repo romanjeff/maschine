@@ -54,6 +54,9 @@ tp_add_test(soak ${engine_sources})
 tp_add_test(queue)
 # What a project keeps besides the knobs; no SDK in it.
 tp_add_test(state core/SavedPlace.cpp)
+# The preset format, and every file in presets/.
+tp_add_test(preset core/Preset.cpp)
+target_compile_definitions(preset_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 tp_add_test(porttable)
 tp_add_test(log io/Log.cpp io/PinLibrary.cpp)
 tp_add_test(padreport core/PadReport.cpp)

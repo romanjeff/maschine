@@ -1,0 +1,46 @@
+# Elektron Analog Four MKII. Made by tools/make_presets.py from docs/synths/elektron-analog-four.json.
+#
+# On the synth:
+#   MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use,
+#   RECEIVE NOTES = on, RECEIVE CC/NRPN = on
+#   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
+#   In each Sound: give AFTERTOUCH destinations, or pressure does nothing.
+#   For chords: KIT > POLY CONFIG gives the track several voices
+#   Perf A to Perf H go to channel 8, which should be the PERF CHANNEL: check it on
+#   the synth and change 'ch 8' here if it is another. Nothing else on the same MIDI
+#   output may listen to that channel. They do nothing until set up in the kit.
+
+name = Analog Four MKII
+pressure = channel
+program send = no
+bank = none
+
+# Page 2
+knob = F1 Cutoff | cc 18 50 | 0-255
+knob = F1 Reso | cc 89 | 0-127
+knob = F1 Env Depth | cc 102 | 0-127
+knob = Overdrive | cc 86 | 0-127
+knob = FiltEnv Decay | cc 109 | 0-127
+knob = Amp Release | cc 107 | 0-127
+knob = Delay Send | cc 92 | 0-127
+knob = Reverb Send | cc 93 | 0-127
+
+# Page 3
+knob = Perf A | cc 3 | 0-127 | ch 8
+knob = Perf B | cc 4 | 0-127 | ch 8
+knob = Perf C | cc 8 | 0-127 | ch 8
+knob = Perf D | cc 9 | 0-127 | ch 8
+knob = Perf E | cc 11 | 0-127 | ch 8
+knob = Perf F | cc 64 | 0-127 | ch 8
+knob = Perf G | cc 65 | 0-127 | ch 8
+knob = Perf H | cc 66 | 0-127 | ch 8
+
+# Page 4
+knob = Amp Attack | cc 104 | 0-127
+knob = Amp Decay | cc 105 | 0-127
+knob = Amp Sustain | cc 106 | 0-127
+knob = Osc1 Level | cc 69 | 0-127
+knob = FiltEnv Attack | cc 108 | 0-127
+knob = Osc1 PulseW | cc 72 | 0-127
+knob = FiltEnv Sust | cc 110 | 0-127
+knob = FiltEnv Rel | cc 111 | 0-127

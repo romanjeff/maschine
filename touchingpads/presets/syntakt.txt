@@ -1,0 +1,45 @@
+# Elektron Syntakt. Made by tools/make_presets.py from docs/synths/elektron-syntakt.json.
+#
+# On the synth:
+#   MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use,
+#   RECEIVE NOTES = on, RECEIVE CC/NRPN = on
+#   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
+#   In each Sound: SETUP > AFTERTOUCH needs targets, or pressure does nothing.
+#   OS 1.40A or later
+#   Syn A to Syn H are the knobs A-H of the SYN page; what they do depends on the
+#   machine. Amp Sustain and Amp Release need AMP MODE = ADSR.
+
+name = Syntakt
+pressure = channel
+program send = no
+bank = none
+
+# Page 2
+knob = Cutoff | cc 74 | 0-127
+knob = Resonance | cc 75 | 0-127
+knob = Flt Env Depth | cc 77 | 0-127
+knob = Flt Decay | cc 71 | 0-127
+knob = Syn D | cc 20 | 0-127
+knob = Syn H | cc 24 | 0-127
+knob = Delay Send | cc 84 | 0-127
+knob = Reverb Send | cc 85 | 0-127
+
+# Page 3
+knob = Syn A | cc 17 | 0-127
+knob = Syn B | cc 18 | 0-127
+knob = Syn C | cc 19 | 0-127
+knob = LFO1 Speed | cc 102 | 0-127
+knob = Syn E | cc 21 | 0-127
+knob = Syn F | cc 22 | 0-127
+knob = Syn G | cc 23 | 0-127
+knob = LFO1 Depth | cc 109 | 0-127
+
+# Page 4
+knob = Flt Attack | cc 70 | 0-127
+knob = Pan | cc 10 | 0-127
+knob = Flt Sustain | cc 72 | 0-127
+knob = Flt Release | cc 73 | 0-127
+knob = Amp Attack | cc 79 | 0-127
+knob = Amp Decay | cc 81 | 0-127
+knob = Amp Sustain | cc 82 | 0-127
+knob = Amp Release | cc 83 | 0-127

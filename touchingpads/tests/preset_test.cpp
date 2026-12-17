@@ -1,0 +1,379 @@
+// The preset format: what is read, what is refused and with which message, and what the knobs then send.
+// No plug-in and no SDK here, so the program also builds natively with an address sanitizer.
+#include "core/Preset.h"
+#include "core/SavedPlace.h"
+#include "tests/Check.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace touchingpads;
+
+namespace {
+
+constexpr Destination kPlace{2, 9};
+
+const std::string kExample = R"(name = Peak
+pressure = poly            # poly, channel, or cc 74
+program send = no
+bank = none                # none, spread 8 (CC 0 = bank * 16 + 8), direct 4 (CC 0 = bank)
+setup = cc 31 6            # optional, repeatable, sent when the preset loads
+knob = Cutoff | cc 29 61 | 0-255
+knob = Wave | cc 70 | 0-127
+knob = Name | nrpn 1 20 | 0-127 | ch 14 | off, on
+)";
+
+/// The preset, or an empty one after a failed check.
+Preset parsed(const std::string &text)
+{
+    std::string error;
+    const std::optional<Preset> preset = parsePreset(text, error);
+    CHECK(preset.has_value());
+    if (!preset)
+        printf("  %s\n", error.c_str());
+    return preset.value_or(Preset{});
+}
+
+/// The text is refused, and the message begins with `start` and contains `word`.
+void refused(const std::string &text, const std::string &start, const std::string &word)
+{
+    std::string error;
+    const bool ok = !parsePreset(text, error) && error.starts_with(start) && error.find(word) != std::string::npos;
+    CHECK(ok);
+    if (!ok)
+        printf("  expected '%s...%s', got '%s' for: %.60s\n", start.c_str(), word.c_str(), error.c_str(), text.c_str());
+}
+
+/// One line after the name, so it is line 2.
+void lineRefused(const std::string &line, const std::string &word) { refused("name = X\n" + line + "\n", "line 2: ", word); }
+
+Knob knobOf(const std::string &value)
+{
+    const Preset preset = parsed("name = X\nknob = " + value + "\n");
+    CHECK(preset.knobs.size() == 1);
+    return preset.knobs.empty() ? Knob{} : preset.knobs[0];
+}
+
+bool sends(const Knob &knob, double normalized, int channel, std::initializer_list<std::pair<int, int>> expected)
+{
+    std::vector<MidiMsg> out;
+    knobMessages(knob, normalized, kPlace, out);
+    return std::equal(out.begin(), out.end(), expected.begin(), expected.end(), [&](const MidiMsg &m, const auto &e) {
+        return m.port == kPlace.port && m.status == (0xB0 | channel) && m.d1 == e.first && m.d2 == e.second;
+    });
+}
+
+void readsTheExample()
+{
+    const Preset p = parsed(kExample);
+    CHECK(p.name == "Peak" && p.pressure == Mode::Poly && !p.programSend && p.bankKind == kBankNone);
+    CHECK(p.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
+    CHECK(p.text == kExample);
+    CHECK(p.knobs.size() == 3);
+    if (p.knobs.size() != 3)
+        return;
+    const Knob &cutoff = p.knobs[0], &wave = p.knobs[1], &last = p.knobs[2];
+    CHECK(cutoff.name == "Cutoff" && cutoff.cc == 29 && cutoff.cc2 == 61 && cutoff.min == 0 && cutoff.max == 255);
+    CHECK(cutoff.nrpnMsb == -1 && cutoff.nrpnLsb == -1 && cutoff.channel == -1 && cutoff.values.empty());
+    CHECK(wave.name == "Wave" && wave.cc == 70 && wave.cc2 == -1 && wave.max == 127);
+    CHECK(last.name == "Name" && last.cc == -1 && last.cc2 == -1 && last.nrpnMsb == 1 && last.nrpnLsb == 20);
+    CHECK(last.channel == 13);  // written from 1, kept from 0
+    CHECK(last.values == (std::vector<std::string>{"off", "on"}));
+}
+
+void otherKeys()
+{
+    const Preset least = parsed("name = X");  // no line end, and nothing else
+    CHECK(least.pressure == Mode::Channel && least.pressureCc == 74 && !least.programSend);
+    CHECK(least.bankKind == kBankNone && least.setup.empty() && least.knobs.empty());
+
+    // Any order, capitals, tabs, and more or fewer spaces.
+    const Preset p = parsed("\n  # a comment\nKNOB=A|CC 7|1 - 20\nBank\t=\tDirect  4\nsetup = cc 0 3\nsetup = cc 99 127\n"
+                            "pressure = CC 11\nProgram Send = YES\n\nname = F# = | ok #1\n");
+    CHECK(p.name == "F# = | ok");  // a # inside a word is part of the name
+    CHECK(p.pressure == Mode::Cc && p.pressureCc == 11 && p.programSend && p.bankKind == kBankDirect4);
+    CHECK(p.setup == (std::vector<std::array<uint8_t, 2>>{{0, 3}, {99, 127}}));
+    CHECK(p.knobs.size() == 1 && p.knobs[0].name == "A" && p.knobs[0].min == 1 && p.knobs[0].max == 20);
+    CHECK(parsed("name = X\nbank = spread 8\npressure = channel").bankKind == kBankSpread8);
+
+    // Two knobs may send the same CC.
+    CHECK(parsed("name = X\nknob = A | cc 70 | 0-63\nknob = B | cc 70 | 64-127\n").knobs.size() == 2);
+}
+
+void lineEndsAndMarks()
+{
+    std::string windows = "\xEF\xBB\xBF";  // the mark that Notepad may put in front
+    for (const char c : kExample)
+        windows += c == '\n' ? std::string("\r\n") : std::string(1, c);
+    const Preset p = parsed(windows);
+    CHECK(p.name == "Peak" && p.knobs.size() == 3 && p.text == windows);
+    CHECK(p.knobs.size() == 3 && p.knobs[2].values == (std::vector<std::string>{"off", "on"}));
+    CHECK(parsed("# f\xC3\xBCr mich\nname = X # sch\xC3\xB6n\n").name == "X");  // comments may be in any language
+    refused(std::string("\xFF\xFEn\0a\0", 6), "", "UTF-8");  // saved as "Unicode"
+}
+
+void whatKnobsSend()
+{
+    const Knob cutoff = knobOf("Cutoff | cc 29 61 | 0-255");
+    CHECK(sends(cutoff, 1.0, 9, {{29, 127}, {61, 64}}));
+    CHECK(sends(cutoff, 0.0, 9, {{29, 0}, {61, 0}}));
+    CHECK(sends(cutoff, 100.0 / 255, 9, {{29, 50}, {61, 0}}));
+    CHECK(sends(cutoff, 101.0 / 255, 9, {{29, 50}, {61, 64}}));
+
+    CHECK(sends(knobOf("N | nrpn 1 20 | 0-127"), 0.5, 9, {{99, 1}, {98, 20}, {6, 64}}));  // and never 38
+    CHECK(sends(knobOf("N | nrpn 1 20 | 0-127 | ch 14"), 1.0, 13, {{99, 1}, {98, 20}, {6, 127}}));
+    CHECK(sends(knobOf("N | cc 8 | 0-127 | ch 1"), 1.0, 0, {{8, 127}}));
+    CHECK(sends(knobOf("N | cc 8 | 0-127 | ch 16"), 1.0, 15, {{8, 127}}));
+
+    // Rounded, from min to max, and never outside.
+    const Knob part = knobOf("N | cc 70 | 10-20");
+    CHECK(sends(part, 0.0, 9, {{70, 10}}) && sends(part, 0.14, 9, {{70, 11}}) && sends(part, 0.16, 9, {{70, 12}}));
+    CHECK(sends(part, 1.0, 9, {{70, 20}}) && sends(part, 7.0, 9, {{70, 20}}) && sends(part, -7.0, 9, {{70, 10}}));
+    CHECK(sends(part, std::numeric_limits<double>::quiet_NaN(), 9, {{70, 10}}));
+
+    std::vector<MidiMsg> out;
+    knobMessages(part, 1.0, Destination{}, out);
+    CHECK(out.empty());
+    knobMessages(knobOf("N | cc 8 | 0-127 | ch 1"), 1.0, Destination{}, out);  // the port is unknown all the same
+    CHECK(out.empty());
+    knobMessages(part, 1.0, kPlace, out);
+    knobMessages(part, 0.0, kPlace, out);
+    CHECK(out.size() == 2);  // added to what is there
+}
+
+void namedValues()
+{
+    const Knob range = knobOf("Range | cc 37 | 63-66 | 16', 8', 4', 2'");
+    CHECK(knobValue(range, 0.0) == 63 && knobText(range, 0.0) == "16'");
+    CHECK(knobValue(range, 0.24) == 63 && knobText(range, 0.24) == "16'");
+    CHECK(knobValue(range, 0.26) == 64 && knobText(range, 0.26) == "8'");
+    CHECK(knobValue(range, 0.74) == 65 && knobText(range, 0.74) == "4'");
+    CHECK(knobValue(range, 1.0) == 66 && knobText(range, 1.0) == "2'");
+    CHECK(sends(range, 0.3, 9, {{37, 64}}));
+
+    const Knob three = knobOf("Type | cc 5 | 0-127 | ch 2 | low, band, high");
+    for (int i = 0; i <= 1000; ++i) {  // three equal steps, and text and value always change together
+        const int step = std::min(2, i * 3 / 1000);
+        CHECK(knobValue(three, i / 1000.0) == (step == 0 ? 0 : step == 1 ? 64 : 127));
+        CHECK(knobText(three, i / 1000.0) == three.values[static_cast<size_t>(step)]);
+    }
+    // Names that look like channels.
+    const Knob outputs = knobOf("Out | cc 5 | 0-1 | ch 1, ch 2");
+    CHECK(outputs.channel == -1 && outputs.values.size() == 2 && knobText(outputs, 1.0) == "ch 2");
+
+    const Knob plain = knobOf("N | cc 29 61 | 1-255");
+    CHECK(knobText(plain, 0.0) == "1" && knobText(plain, 1.0) == "255");
+}
+
+void refusesWithTheLine()
+{
+    refused("", "", "name =");
+    refused("pressure = poly\n", "", "name =");
+    lineRefused("volume = 3", "'volume'");
+    lineRefused("just some words", "=");
+    lineRefused("name = Y", "twice");
+    refused("name = X\nbank = none\n\nbank = none\n", "line 4: ", "twice");
+    refused("name =\n", "line 1: ", "name");
+    refused("name = " + std::string(25, 'n'), "line 1: ", "24");
+    CHECK(parsed("name = " + std::string(24, 'n')).name.size() == 24);
+    refused("name = Caf\xC3\xA9\n", "line 1: ", "letters");
+    lineRefused("pressure = loud", "poly");
+    lineRefused("pressure = cc", "poly");
+    lineRefused("pressure = cc 128", "127");
+    lineRefused("program send = maybe", "yes");
+    lineRefused("bank = spread 4", "spread 8");
+    lineRefused("bank = direct", "direct 4");
+    lineRefused("setup = cc 31", "cc 31 6");
+    lineRefused("setup = cc 31 128", "127");
+    lineRefused("setup = cc 120 0", "120");
+    CHECK(parsed("name = X\nsetup = cc 119 0\nsetup = cc 38 0\nsetup = cc 6 0").setup.size() == 3);
+
+    lineRefused("knob = | cc 70 | 0-127", "name");
+    lineRefused("knob = cc 70 | 0-127", "range");
+    lineRefused("knob = Wave", "|");
+    lineRefused("knob = Wave | cc 70", "range");
+    lineRefused("knob = Wave | cc 70 |", "range");
+    lineRefused("knob = Wave | cc | 0-127", "cc 70");
+    lineRefused("knob = Wave | cc 1 2 3 | 0-127", "cc 70");
+    lineRefused("knob = Wave | note 5 | 0-127", "cc 70");
+    lineRefused("knob = Wave | nrpn 1 | 0-127", "nrpn 1 20");
+    lineRefused("knob = Wave | nrpn 1 128 | 0-127", "127");
+    lineRefused("knob = Wave | cc 128 | 0-127", "128");
+    lineRefused("knob = Wave | cc 99999999999999999999 | 0-127", "127");
+    lineRefused("knob = Wave | cc -5 | 0-127", "-5");
+    lineRefused("knob = Wave | cc 29 29 | 0-127", "different");
+    lineRefused("knob = Wave | cc 70 | 0-128", "127");
+    lineRefused("knob = Wave | nrpn 1 2 | 0-255", "127");
+    lineRefused("knob = Wave | cc 29 61 | 0-256", "255");
+    lineRefused("knob = Wave | cc 70 | 127-0", "smaller");
+    lineRefused("knob = Wave | cc 70 | 5-5", "smaller");
+    lineRefused("knob = Wave | cc 70 | -5-5", "range");
+    lineRefused("knob = Wave | cc 70 | 0-127 | ch 0", "16");
+    lineRefused("knob = Wave | cc 70 | 0-127 | ch 17", "16");
+    lineRefused("knob = Wave | cc 70 | 0-127 | on", "two");
+    lineRefused("knob = Wave | cc 70 | 0-127 |", "two");
+    lineRefused("knob = Wave | cc 70 | 0-127 | off,, on", "name");
+    lineRefused("knob = Wave | cc 70 | 0-1 | a, b, c", "more names");
+    lineRefused("knob = Wave | cc 70 | 0-127 | off, on | ch 3", "order");
+    lineRefused("knob = Wave | cc 70 | 0-127 | ch 3 | off, on | x", "order");
+    lineRefused("knob = Fifteen letters | cc 70 | 0-127", "14");
+    lineRefused("knob = W\xC3\xA4rme | cc 70 | 0-127", "letters");
+    lineRefused("knob = A\tB | cc 70 | 0-127", "letters");
+    lineRefused("knob = Wave | cc 70 | 0-127 | off, fifteen letters", "14");
+    CHECK(knobOf("Fourteen chars | cc 70 | 0-127").name.size() == 14);
+
+    for (const int cc : {0, 6, 32, 38, 96, 97, 98, 99, 100, 101, 120, 123, 127}) {
+        const std::string n = std::to_string(cc);
+        lineRefused("knob = Wave | cc " + n + " | 0-127", "CC " + n);
+        lineRefused("knob = Wave | cc 29 " + n + " | 0-255", "CC " + n);
+        lineRefused("pressure = cc " + n, "CC " + n);
+    }
+    for (const int cc : {1, 5, 7, 31, 33, 37, 39, 95, 102, 119})
+        CHECK(knobOf("N | cc " + std::to_string(cc) + " | 0-127").cc == cc);
+
+    std::string many = "name = X\n";
+    for (int i = 0; i < 24; ++i)
+        many += "knob = K | cc 70 | 0-127\n";
+    CHECK(parsed(many).knobs.size() == 24);
+    refused(many + "knob = K | cc 70 | 0-127\n", "line 26: ", "24");
+
+    std::string big = "name = X\n#";
+    big.resize(kMaxPresetBytes, 'x');
+    CHECK(parsed(big).name == "X");
+    refused(big + "x", "", "64");
+}
+
+/// A file that stops anywhere. What is left of the last line may be a valid line by itself, such as 0-12 for 0-127;
+/// everything else is refused with that line's number.
+void cutOff()
+{
+    refused("name = Peak\nknob = Cutoff | cc 29 6", "line 2: ", "range");
+    const std::string line = "knob = Name | nrpn 1 20 | 0-127 | ch 14 | off, on";
+    for (size_t n = 1; n < line.size(); ++n) {
+        const std::string cut = line.substr(0, n);
+        const bool valid = cut.ends_with("| 0-1") || cut.ends_with("| 0-12") || cut.ends_with("| 0-127")
+                           || cut.ends_with("| 0-127 ") || cut.ends_with("ch 1") || cut.ends_with("ch 14")
+                           || cut.ends_with("ch 14 ") || cut.ends_with("off, o");
+        std::string error;
+        const bool read = parsePreset("name = X\n" + cut, error).has_value();
+        CHECK(read == valid);
+        CHECK(read || error.starts_with("line 2: "));
+        if (read != valid)
+            printf("  %s\n", cut.c_str());
+    }
+}
+
+std::map<std::string, std::string> builtIn()
+{
+    std::map<std::string, std::string> files;
+    for (const auto &entry : std::filesystem::directory_iterator(PRESETS)) {
+        std::ifstream in(entry.path(), std::ios::binary);
+        files[entry.path().filename().string()] = {std::istreambuf_iterator<char>(in), {}};
+    }
+    return files;
+}
+
+void builtInFiles(const std::map<std::string, std::string> &files)
+{
+    for (const char *name : {"peak.txt", "artemis.txt", "analog-four-mk2.txt", "syntakt.txt"})
+        CHECK(files.contains(name));
+    for (const auto &[file, text] : files) {
+        printf("  %s\n", file.c_str());
+        CHECK(text.find('\r') == std::string::npos);
+        const Preset p = parsed(text);
+        CHECK(p.knobs.size() == 24 && !p.programSend);
+        std::vector<MidiMsg> out;
+        for (const Knob &knob : p.knobs)
+            for (int i = 0; i <= 255; ++i)
+                knobMessages(knob, i / 255.0, kPlace, out);
+        const bool noNrpn = file == "artemis.txt" || file == "typhon.txt";  // it would turn other knobs of the synth
+        for (const MidiMsg &m : out) {
+            CHECK(m.d1 < 120 && m.d2 < 128 && m.d1 != 38);
+            CHECK(!noNrpn || (m.d1 != 6 && (m.d1 < 96 || m.d1 > 101)));
+        }
+        // No knob twice.
+        for (size_t a = 0; a < p.knobs.size(); ++a)
+            for (size_t b = a + 1; b < p.knobs.size(); ++b)
+                CHECK(p.knobs[a].name != p.knobs[b].name);
+    }
+    const auto preset = [&](const char *file) { return files.contains(file) ? parsed(files.at(file)) : Preset{}; };
+    const Preset artemis = preset("artemis.txt"), peak = preset("peak.txt");
+    CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankSpread8);
+    CHECK(artemis.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
+    CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankNone && peak.setup.empty());
+    CHECK(!peak.knobs.empty() && sends(peak.knobs[0], 1.0, 9, {{29, 127}, {61, 64}}));
+    CHECK(preset("analog-four-mk2.txt").pressure == Mode::Channel);
+    CHECK(preset("syntakt.txt").pressure == Mode::Channel);
+}
+
+/// Damaged files in any way: no crash, and either a message or a preset within the limits.
+void noMatterWhat(const std::map<std::string, std::string> &files)
+{
+    uint32_t seed = 12345;
+    const auto next = [&] { return (seed = seed * 1664525u + 1013904223u) >> 8; };
+    int read = 0, refusals = 0;
+    for (int round = 0; round < 8000; ++round)
+        for (const auto &[file, good] : files) {
+            std::string text = good;
+            for (int changes = 1 + static_cast<int>(next() % 4); changes > 0 && !text.empty(); --changes) {
+                const size_t at = next() % text.size();
+                switch (next() % 4) {
+                case 0: text[at] = static_cast<char>(next()); break;
+                case 1: text.erase(at, next() % 20); break;
+                case 2: text.insert(at, text.substr(next() % text.size(), next() % 60)); break;
+                default: text[at] = "|=#-, \n0"[next() % 8]; break;
+                }
+            }
+            if (next() % 4 == 0)
+                text.resize(next() % (text.size() + 1));
+            std::string error;
+            const std::optional<Preset> p = parsePreset(text, error);
+            CHECK(p.has_value() == error.empty());
+            CHECK(error.size() <= 170);  // with the file's name in front it still fits a log line of 199
+            if (!p) {
+                ++refusals;
+                continue;
+            }
+            ++read;
+            CHECK(!p->name.empty() && p->name.size() <= kMaxPresetName && p->knobs.size() <= kMaxKnobs);
+            for (const Knob &k : p->knobs) {
+                CHECK(!k.name.empty() && k.name.size() <= kMaxKnobName && k.min < k.max && k.channel < 16);
+                std::vector<MidiMsg> out;
+                for (const double v : {0.0, 0.3, 1.0}) {
+                    knobMessages(k, v, kPlace, out);
+                    CHECK(!knobText(k, v).empty());
+                }
+                for (const MidiMsg &m : out)
+                    CHECK(m.d1 < 120 && m.d2 < 128);
+            }
+        }
+    printf("  damaged files: %d read, %d refused\n", read, refusals);
+    CHECK(read > 100 && refusals > 100);
+}
+
+} // namespace
+
+int main()
+{
+    readsTheExample();
+    otherKeys();
+    lineEndsAndMarks();
+    whatKnobsSend();
+    namedValues();
+    refusesWithTheLine();
+    cutOff();
+    const std::map<std::string, std::string> files = builtIn();
+    builtInFiles(files);
+    noMatterWhat(files);
+    printf("preset_test: %d failed\n", checkFailures);
+    return checkExit();
+}

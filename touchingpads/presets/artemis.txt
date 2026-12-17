@@ -1,0 +1,45 @@
+# Dreadbox Artemis. Made by tools/make_presets.py from docs/synths/dreadbox-artemis.json.
+#
+# On the synth:
+#   Firmware 1.2.0 or later
+#   Menu > CHANNEL = the channel of the Sound, not MPE
+#   Menu > CC IN = ON
+#   Menu > PC IN = ON, for program changes
+#   Menu > MOD MATRIX > AFTERTOUCH: at least one destination with an amount.
+#   Without it, pressure does nothing.
+
+name = Artemis
+pressure = poly
+program send = no
+bank = spread 8
+setup = cc 31 6    # BASE: the knobs move the sound, not a modulation amount
+
+# Page 2
+knob = LPF Cutoff | cc 75 | 0-127
+knob = LPF Reso | cc 71 | 0-127
+knob = LFO1>LPF | cc 20 | 0-127
+knob = Wave | cc 70 | 0-127
+knob = Detune | cc 79 | 0-127
+knob = VCA Release | cc 72 | 0-127
+knob = Delay Mix | cc 49 | 0-127
+knob = Reverb Mix | cc 55 | 0-127
+
+# Page 3
+knob = LFO1 Rate | cc 23 | 0-127
+knob = VCO Mix | cc 8 | 0-127
+knob = Sub/Noise | cc 76 | 0-127
+knob = VCO2 Tune | cc 78 | 0-127
+knob = LFO1>Pitch | cc 19 | 0-127
+knob = Pulse Width | cc 85 | 0-127
+knob = VCO FM | cc 84 | 0-127
+knob = Glide | cc 5 | 0-127
+
+# Page 4
+knob = EG Attack | cc 12 | 0-127
+knob = EG Decay | cc 13 | 0-127
+knob = EG Sustain | cc 14 | 0-127
+knob = EG Release | cc 15 | 0-127
+knob = VCA Attack | cc 73 | 0-127
+knob = VCA Decay | cc 9 | 0-127
+knob = VCA Sustain | cc 11 | 0-127
+knob = HPF Cutoff | cc 16 | 0-127
