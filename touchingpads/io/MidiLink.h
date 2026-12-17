@@ -36,6 +36,8 @@ public:
     /// Goes up whenever ports or connections may have changed: a failed send is then worth another try.
     uint32_t scans() const { return scans_; }
 
+    /// Whether the port exists, as of the last poll().
+    bool isThere(int port) const;
     int portByName(const std::string &name);  // -1 if absent
     std::string portName(int port) const;
 

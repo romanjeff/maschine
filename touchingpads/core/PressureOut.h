@@ -24,24 +24,25 @@ struct Wanted {
 class PressureOut {
 public:
     // At most 400 messages in any second on a port: these together. A burst of 4 gives a chord of four its zeros
-    // at once; on DIN it takes 4 ms, which is the longest that pressure can hold up a note.
+    // at once; on DIN it takes 4 ms, which is the longest that pressure can hold up a note. Zeros of ended notes
+    // count too, but go before everything else: one of them waits two ticks at most, n of them n * 2.5 ms.
     static constexpr int kBurst = 4, kPerSecond = 396;
 
     /// Adds at most one message for each value.
     void update(int64_t now, const std::vector<Wanted> &wanted, std::vector<MidiMsg> &out);
 
-    /// The message from the last update did not go out. Nothing more goes to its port until retryNs, or retryNow().
-    void sendFailed(const MidiMsg &message, int64_t retryNs);
+    /// The message from the last update did not go out. Nothing more goes to its port for a while, or until retryNow().
+    void sendFailed(const MidiMsg &message, int64_t now);
     void retryNow();
 
-    /// Something still has to go out, to a port that works.
-    bool pending() const;
+    /// The ports that have been sent a value other than 0 and no 0 since, each once.
+    std::vector<int> raisedPorts() const;
 
 private:
     struct Sent {
         int value = 0;
         bool zeroFirst = false;  // the note of this value is over: 0 must go out, whatever comes next
-        int64_t due = kNotDue;   // since when the newest value differs
+        int64_t ns = INT64_MIN;  // when it was sent
     };
     struct Value {
         int port = 0;
@@ -61,9 +62,11 @@ private:
     struct Port {
         int64_t credit = kBurst * kCost;
         int64_t ns = 0;
-        int64_t retryNs = INT64_MIN;  // after a failure
+        int64_t retryNs = INT64_MIN;     // after a failure
+        int64_t waitNs = kFirstRetryNs;  // after the next one; doubles until something gets through
+        bool tried = false, failed = false;  // in the last update
     };
-    static constexpr int64_t kNotDue = INT64_MAX;
+    static constexpr int64_t kFirstRetryNs = 50'000'000;
     static constexpr int64_t kCost = 1'000'000'000 / kPerSecond + 1;  // ns of waiting that one message takes
 
     static uint64_t keyOf(int port, uint8_t status, uint8_t number);

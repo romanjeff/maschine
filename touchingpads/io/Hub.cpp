@@ -20,6 +20,7 @@ namespace {
 constexpr int kWakeMs = 2;
 constexpr int64_t kRetryNs = 1'000'000'000;
 constexpr int64_t kFinishNs = 500'000'000;  // enough for 200 zeros on one port
+constexpr int64_t kFinishRetryNs = 30'000'000;
 constexpr int kPriority = 5;  // modest real-time priority, far below audio
 constexpr int kMaxNotesPerWake = 1024;  // the whole queue, as for pressures
 constexpr int kMaxPadEventsPerWake = 4096;
@@ -323,25 +324,36 @@ void Hub::deliver(std::vector<MidiMsg> &messages, Engine &engine)
     for (const MidiMsg &m : messages)
         if (std::find(failed.begin(), failed.end(), m.port) != failed.end() || !link_.send(m)) {
             failed.push_back(m.port);
-            engine.sendFailed(m, nowNs() + kRetryNs);
+            engine.sendFailed(m, nowNs());
         }
     messages.clear();
 }
 
-/// All instances are gone: sends the zeros that still wait for their turn, so that no synth keeps its pressure.
+/// All instances are gone: sends the zeros that still wait, so that no synth keeps its pressure.
 void Hub::finish(Engine &engine)
 {
-    engine.retryNow();  // one more try for ports that failed
     std::vector<MidiMsg> messages;
-    const int64_t end = nowNs() + kFinishNs;
-    do {
-        engine.tick(nowNs(), messages);
+    std::vector<OutNote> ignored;
+    std::vector<int> left;
+    int64_t retryNs = 0;
+    for (const int64_t end = nowNs() + kFinishNs;;) {
+        const int64_t now = nowNs();
+        if (now >= retryNs) {
+            engine.retryNow();
+            retryNs = now + kFinishRetryNs;
+        }
+        engine.tick(now, messages);
         deliver(messages, engine);
-        if (!engine.pending())
-            return;
+        left = engine.raisedPorts();
+        const bool hope = std::any_of(left.begin(), left.end(), [this](int port) { return link_.isThere(port); });
+        if (!hope || now >= end)
+            break;
         std::this_thread::sleep_for(std::chrono::milliseconds(kWakeMs));
-    } while (nowNs() < end);
-    log_.line("some pressure could not be set back to 0");
+        link_.poll(ignored, now);  // a port may go or return
+        ignored.clear();
+    }
+    for (const int port : left)
+        log_.line("pressure is left on '%s': it could not be set back to 0", link_.portName(port).c_str());
 }
 
 /// Publishes a changed destination for the Output knob, and logs it.

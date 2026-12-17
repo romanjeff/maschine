@@ -1,123 +1,12 @@
-// From pads and notes to pressure messages: case by case, then thousands of random events.
-#include "core/Engine.h"
+// From pads and notes to pressure messages, case by case.
 #include "tests/Check.h"
+#include "tests/Rig.h"
 
-#include <algorithm>
 #include <array>
-#include <chrono>
-#include <cmath>
 #include <cstdio>
-#include <functional>
-#include <map>
-#include <random>
-#include <set>
-#include <tuple>
-#include <utility>
-#include <vector>
-
-using namespace touchingpads;
+#include <ctime>
 
 namespace {
-
-int64_t ns(double ms) { return static_cast<int64_t>(std::llround(ms * 1e6)); }
-
-using Key = std::tuple<int, int, int>;  // port, status, and the note or CC; 0 for channel pressure
-Key keyOf(const MidiMsg &m) { return {m.port, m.status, (m.status & 0xF0) == 0xD0 ? 0 : m.d1}; }
-int valueOf(const MidiMsg &m) { return (m.status & 0xF0) == 0xD0 ? m.d1 : m.d2; }
-
-struct Place {
-    int port = 1;
-    uint8_t channel = 7;
-    int transpose = 0;
-};
-
-/// An Engine with a clock, a Maschine that sends each note out 1 ms after the plug-in gets it, and ports that can break.
-struct Rig {
-    static constexpr int kVelocity = 78, kPress = 651;  // they belong together in the velocity map
-    Engine engine;
-    double ms = 1000;
-    std::set<int> broken;
-    int attempts = 0;
-    std::vector<MidiMsg> sent;    // since take()
-    std::map<Key, int> synth;     // the last value of everything that was ever sent
-    std::vector<std::pair<double, MidiMsg>> all;
-
-    explicit Rig(int instances = 1, Settings s = {Mode::Poly, 3, 0.0, 0, 74})
-    {
-        for (int i = 0; i < instances; ++i) {
-            engine.add(i);
-            engine.set(i, s);
-        }
-    }
-    void deliver(const std::vector<MidiMsg> &out)
-    {
-        for (const MidiMsg &m : out) {
-            ++attempts;
-            if (broken.count(m.port)) {
-                engine.sendFailed(m, ns(ms + 1000));
-                continue;
-            }
-            sent.push_back(m);
-            all.push_back({ms, m});
-            synth[keyOf(m)] = valueOf(m);
-        }
-    }
-    void tick()
-    {
-        std::vector<MidiMsg> out;
-        engine.tick(ns(ms), out);
-        deliver(out);
-    }
-    void run(double duration)
-    {
-        for (const double end = ms + duration; ms < end;) {
-            ms += 2;
-            tick();
-        }
-    }
-    void remove(int instance)
-    {
-        std::vector<MidiMsg> out;
-        engine.remove(instance, out);
-        deliver(out);
-    }
-    std::vector<MidiMsg> take() { return std::exchange(sent, {}); }
-
-    void press(int pad, int value = kPress) { engine.onPad({ns(ms), static_cast<uint8_t>(pad), 1, static_cast<uint16_t>(value)}); }
-    void lift(int pad) { engine.onPad({ns(ms), static_cast<uint8_t>(pad), 3, 0}); }
-    void pressure(int pad, int value) { engine.onPad({ns(ms), static_cast<uint8_t>(pad), 4, static_cast<uint16_t>(value)}); }
-    void host(bool on, int pitch, int instance = 0, bool playing = false)
-    {
-        engine.onHostNote({ns(ms), instance, on, static_cast<uint8_t>(pitch), static_cast<uint8_t>(on ? kVelocity : 0), playing});
-    }
-    void out(bool on, int pitch, Place p = {})
-    {
-        engine.onOutNote({ns(ms), p.port, p.channel, on, static_cast<uint8_t>(pitch + p.transpose),
-                          static_cast<uint8_t>(on ? kVelocity : 0)});
-    }
-    /// A pad is pressed and held; its note sounds.
-    void play(int pad, int pitch, Place p = {}, int instance = 0)
-    {
-        press(pad);
-        ms += 1;
-        host(true, pitch, instance);
-        ms += 1;
-        out(true, pitch, p);
-        run(30);  // all have one velocity: sooner, the next note could not be told from this one
-    }
-    void stop(int pad, int pitch, Place p = {}, int instance = 0)
-    {
-        lift(pad);
-        host(false, pitch, instance);
-        out(false, pitch, p);
-        run(4);
-    }
-};
-
-bool is(const MidiMsg &m, int port, int status, int d1, int d2)
-{
-    return m.port == port && m.status == status && m.d1 == d1 && m.d2 == d2;
-}
 
 constexpr int kFull = 4095;
 
@@ -378,19 +267,6 @@ void knobs()
     CHECK(settings().mode == Mode::Poly);
 }
 
-int mostInOneSecond(const std::vector<std::pair<double, MidiMsg>> &all, int port)
-{
-    size_t from = 0;
-    int count = 0, most = 0;
-    for (const auto &[ms, m] : all) {
-        for (; all[from].first <= ms - 1000; ++from)
-            count -= all[from].second.port == port;
-        count += m.port == port;
-        most = std::max(most, count);
-    }
-    return most;
-}
-
 void limited()
 {
     Rig r;
@@ -453,9 +329,9 @@ void removed()
     many.run(100);
     many.take();
     many.remove(0);
-    CHECK(many.engine.pending());
+    CHECK(many.engine.raisedPorts() == std::vector<int>{1});
     many.run(60);
-    CHECK(!many.engine.pending() && many.take().size() == 16);
+    CHECK(many.engine.raisedPorts().empty() && many.take().size() == 16);
     for (const auto &[key, value] : many.synth)
         CHECK(value == 0);
 }
@@ -464,30 +340,57 @@ void failedSends()
 {
     Rig r;
     r.play(10, 64);
-    r.take();
     r.broken.insert(1);
     r.attempts = 0;
-    for (int i = 0; i < 100; ++i) {
-        r.pressure(10, 1000 + 10 * i);
-        r.run(2);
-    }
-    CHECK(r.attempts == 1);
-    r.broken.clear();
-    r.run(200);
+    const auto waitUntilTried = [&] {  // changing all the time
+        const double start = r.ms;
+        for (const int before = r.attempts; r.attempts == before && r.ms < start + 3000;) {
+            r.pressure(10, 1000 + static_cast<int>(r.ms) % 1000);
+            r.run(2);
+        }
+        return r.ms - start;
+    };
+    CHECK(waitUntilTried() == 2);
+    for (const double wait : {50, 100, 200, 400, 800, 1000, 1000})  // soon at first, then without flooding
+        CHECK(waitUntilTried() == wait);
     CHECK(r.take().empty());
-    r.engine.retryNow();
+    r.broken.clear();
+    r.pressure(10, 2000);
+    r.run(20);
+    CHECK(r.take().empty());
+    r.engine.retryNow();  // something has changed
     r.run(2);
     std::vector<MidiMsg> sent = r.take();
     CHECK(sent.size() == 1 && is(sent[0], 1, 0xA7, 64, 62));  // the newest value
+    r.run(10);
+    r.broken.insert(1);
+    CHECK(waitUntilTried() == 2);
+    CHECK(waitUntilTried() == 50);  // it has worked since: soon again
+    r.broken.clear();
+    r.run(200);
+    r.take();
 
-    // The 0 of a note that ended is retried too, after a second, even if its instance is gone.
+    // Several messages that fail together are one failure.
+    Rig many;
+    for (int pad = 0; pad < 4; ++pad)
+        many.play(pad, 40 + pad);
+    for (int pad = 0; pad < 4; ++pad)
+        many.pressure(pad, kFull);
+    many.broken.insert(1);
+    many.attempts = 0;
+    many.run(2);
+    CHECK(many.attempts == 4);
+    many.run(48);
+    CHECK(many.attempts == 4);
+    many.run(2);
+    CHECK(many.attempts > 4);
+
+    // The 0 of a note that ended is retried too, even if its instance is gone.
     r.broken.insert(1);
     r.stop(10, 64);
     r.remove(0);
     r.broken.clear();
-    r.run(900);
-    CHECK(r.take().empty());
-    r.run(200);
+    r.run(60);
     sent = r.take();
     CHECK(sent.size() == 1 && is(sent[0], 1, 0xA7, 64, 0));
 }
@@ -575,6 +478,138 @@ void twoEnds()
     }
 }
 
+/// The Sound's output is off now, but another Sound without this plug-in plays the same pitch at its old place.
+void notAnotherSoundsNote()
+{
+    Rig r;
+    r.play(8, 60);
+    r.stop(8, 60);
+    r.press(8);
+    r.ms += 1;
+    r.host(true, 60);
+    r.engine.onOutNote({ns(r.ms), 1, 7, true, 60, 50});  // not this note's velocity
+    r.pressure(8, kFull);
+    r.run(50);
+    CHECK(r.take().empty());
+}
+
+/// How far a synth's values are behind pads that are pressed harder and softer all the time, in ms.
+struct Lag {
+    double mean = 0;    // of the note that is worst off
+    double worst = 0;
+    double spread = 0;  // between the notes of one pad, on average
+};
+Lag lagOf(int pads, int notesEach, int smoothingMs)
+{
+    Rig r(1, {Mode::Poly, 3, 0.0, smoothingMs, 74});
+    for (int pad = 0; pad < pads; ++pad) {
+        r.press(pad);
+        r.ms += 1;
+        for (int n = 0; n < notesEach; ++n) {
+            r.host(true, 40 + 10 * pad + n);
+            r.out(true, 40 + 10 * pad + n);
+        }
+        r.run(30);
+    }
+    constexpr double kRamp = 500;  // ms from 0 to 127
+    constexpr double kPerMs = 127 / kRamp;
+    const double start = r.ms;
+    const auto pressed = [&](double ms) { return 1 - std::abs(std::fmod((ms - start) / kRamp, 2.0) - 1); };
+    std::vector<double> sums(static_cast<size_t>(pads * notesEach));
+    Lag lag;
+    int ticks = 0;
+    for (double next = start; r.ms < start + 10 * kRamp; ++ticks) {
+        if (r.ms >= next) {  // a report every 25 ms, as from the real pads
+            for (int pad = 0; pad < pads; ++pad)
+                r.pressure(pad, static_cast<int>(pressed(r.ms) * 4095));
+            next += 25;
+        }
+        r.run(2);
+        for (int pad = 0; pad < pads; ++pad) {
+            double low = 1000, high = 0;
+            for (int n = 0; n < notesEach; ++n) {
+                const double value = r.synth[Key(1, 0xA7, 40 + 10 * pad + n)];
+                const double late = std::abs(value - 127 * pressed(r.ms)) / kPerMs;
+                sums[static_cast<size_t>(pad * notesEach + n)] += late;
+                lag.worst = std::max(lag.worst, late);
+                low = std::min(low, value);
+                high = std::max(high, value);
+            }
+            lag.spread += (high - low) / kPerMs / pads;
+        }
+    }
+    lag.mean = *std::max_element(sums.begin(), sums.end()) / ticks;
+    lag.spread /= ticks;
+    printf("%d pads with %d notes each, smoothing %d ms: %.0f ms behind (at most %.0f), notes of a pad %.0f ms apart\n", pads,
+           notesEach, smoothingMs, lag.mean, lag.worst, lag.spread);
+    return lag;
+}
+
+void keepsUp()
+{
+    for (const auto &[pads, notesEach, smoothingMs, mean, spread] :
+         {std::tuple(3, 3, 25, 40, 10), std::tuple(3, 4, 25, 43, 17), std::tuple(2, 5, 50, 62, 20)}) {
+        const Lag lag = lagOf(pads, notesEach, smoothingMs);
+        CHECK(lag.mean < mean);
+        CHECK(lag.spread < spread);
+    }
+}
+
+/// However much is moving, the 0 of an ended note does not wait behind it.
+void zerosFirst()
+{
+    Rig r(1, {Mode::Poly, 3, 0.0, 25, 74});
+    for (int pad = 0; pad < 16; ++pad)
+        r.play(pad, 40 + pad);
+    for (int i = 0; i < 500; ++i) {
+        for (int pad = 0; pad < 16; ++pad)
+            r.pressure(pad, 1000 + (i * 97 + pad * 331) % 3000);
+        r.run(2);
+        if (i < 100 || i % 20 != 0)
+            continue;
+        const int pitch = 40 + i / 20 % 16;
+        CHECK(r.synth[Key(1, 0xA7, pitch)] != 0);
+        r.host(false, pitch);
+        r.out(false, pitch);
+        r.run(4);
+        CHECK(r.synth[Key(1, 0xA7, pitch)] == 0);
+        r.host(true, pitch);
+        r.out(true, pitch);
+    }
+}
+
+/// Two notes ask for the same value: the one that wants it at once is heard.
+void shorterSmoothing()
+{
+    Rig r(2, {Mode::Channel, 3, 0.0, 100, 74});
+    r.play(8, 60, {}, 0);
+    r.play(9, 64, {}, 1);
+    r.engine.set(1, {Mode::Channel, 3, 0.0, 0, 74});
+    r.pressure(8, kFull);
+    r.pressure(9, kFull);
+    r.run(2);
+    CHECK(r.synth[Key(1, 0xD7, 0)] == 127);
+}
+
+/// The first steps of a glide have not been sent yet when the note is played again: that one starts from 0 too.
+void retriggerBeforeTheFirstStep()
+{
+    Rig r(1, {Mode::Poly, 3, 0.0, 25, 74});
+    r.play(8, 60);
+    r.broken.insert(1);
+    r.pressure(8, kFull);
+    r.run(24);  // the glide is nearly over, unheard
+    r.broken.clear();
+    r.engine.retryNow();
+    r.host(false, 60);
+    r.out(false, 60);
+    r.host(true, 60);
+    r.out(true, 60);
+    r.run(2);
+    const int first = r.synth[Key(1, 0xA7, 60)];
+    CHECK(first > 0 && first < 20);
+}
+
 /// Two Sounds on one port share its limit, and nothing else.
 void twoInstances()
 {
@@ -635,163 +670,11 @@ void sharedPlace()
     CHECK(r.synth[Key(1, 0xA7, 60)] == 0);
 }
 
-// ------------------------------------------------------------------------------------ random
-
-/// Everything at once, with both streams of notes delayed against each other. Judged by the messages alone.
-void soak(unsigned seed)
+double cpuUs()
 {
-    std::mt19937 random(seed);
-    const auto upTo = [&](int n) { return static_cast<int>(random() % static_cast<unsigned>(n)); };
-    constexpr int kInstances = 4;
-    struct Sound {
-        Place place;
-        bool output = true, there = true, playing = false;
-    };
-    struct Note {
-        int instance, pitch, pad;  // pad -1: a pattern's
-        Place place;
-        bool out;
-    };
-    Rig r(kInstances);
-    std::vector<Sound> sounds(kInstances);
-    std::vector<Note> notes;
-    std::array<bool, 16> held{};
-    std::multimap<double, std::function<void()>> coming;  // events on their way to the Engine
-    double hostUntil = 0, outUntil = 0;                   // when the last one of each stream arrives: no overtaking
-    std::map<Key, int> sounding;                          // started minus ended, as the Engine was told
-    int raised = 0, misplaced = 0;
-    size_t checked = 0;
-    for (int i = 0; i < kInstances; ++i)
-        sounds[static_cast<size_t>(i)].place = {1 + i % 2, static_cast<uint8_t>(i), 12 * (i % 3)};
-
-    const auto hostNote = [&](const Note &n, bool on, int velocity) {
-        const HostNote note{ns(r.ms), n.instance, on, static_cast<uint8_t>(n.pitch), static_cast<uint8_t>(velocity),
-                            sounds[static_cast<size_t>(n.instance)].playing};
-        hostUntil = std::max(hostUntil, r.ms + upTo(8));
-        coming.emplace(hostUntil, [&, note] { r.engine.onHostNote(note); });
-    };
-    const auto outNote = [&](const Note &n, bool on, int velocity) {
-        if (!n.out)
-            return;
-        const OutNote note{ns(r.ms), n.place.port, n.place.channel, on, static_cast<uint8_t>(n.pitch + n.place.transpose),
-                           static_cast<uint8_t>(velocity)};
-        outUntil = std::max(outUntil, r.ms + upTo(8));
-        coming.emplace(outUntil, [&, note] {
-            r.engine.onOutNote(note);
-            sounding[{note.port, 0xA0 | note.channel, note.pitch}] += note.on ? 1 : -1;
-            sounding[{note.port, 0xD0 | note.channel, 0}] += note.on ? 1 : -1;
-        });
-    };
-    const auto start = [&](int pad) {
-        const int i = upTo(kInstances);
-        const Sound &s = sounds[static_cast<size_t>(i)];
-        if (!s.there)
-            return;
-        const int velocity = pad >= 0 ? Rig::kVelocity : 1 + upTo(127);
-        notes.push_back({i, 40 + (pad >= 0 ? pad + upTo(2) : upTo(20)), pad, s.place, s.output});
-        hostNote(notes.back(), true, velocity);
-        outNote(notes.back(), true, velocity);
-    };
-    const auto stop = [&](size_t index) {
-        hostNote(notes[index], false, 0);
-        outNote(notes[index], false, 0);
-        notes.erase(notes.begin() + static_cast<std::ptrdiff_t>(index));
-    };
-    const auto lift = [&](int pad) {
-        held[static_cast<size_t>(pad)] = false;
-        r.lift(pad);
-        for (size_t n = notes.size(); n-- > 0;)
-            if (notes[n].pad == pad)
-                stop(n);
-    };
-    const auto step = [&] {
-        r.ms += 2;
-        while (!coming.empty() && coming.begin()->first <= r.ms) {
-            coming.begin()->second();
-            coming.erase(coming.begin());
-        }
-        r.tick();
-        for (; checked < r.all.size(); ++checked) {
-            const MidiMsg &m = r.all[checked].second;
-            if (valueOf(m) == 0)
-                continue;
-            ++raised;
-            const int kind = m.status & 0xF0, channel = m.status & 15;
-            misplaced += sounding[kind == 0xA0 ? keyOf(m) : Key(m.port, 0xD0 | channel, 0)] <= 0;
-        }
-    };
-
-    for (int i = 0; i < 20'000; ++i) {
-        const int pad = upTo(16);
-        const auto p = static_cast<size_t>(pad);
-        const int any = upTo(kInstances);
-        Sound &s = sounds[static_cast<size_t>(any)];
-        switch (const int what = upTo(400); what) {
-        case 0: s.place = {1 + upTo(2), static_cast<uint8_t>(upTo(16)), 12 * upTo(3)}; break;
-        case 1: s.output = !s.output; break;
-        case 2:
-        case 3:
-            if (s.there)
-                r.engine.set(any, {static_cast<Mode>(upTo(3)), upTo(7), upTo(51) / 100.0, upTo(2) * upTo(101), 74});
-            break;
-        case 4:
-            for (size_t n = notes.size(); n-- > 0;)
-                if (notes[n].instance == any) {  // Maschine ends its notes, but the plug-in does not hear that
-                    outNote(notes[n], false, 0);
-                    notes.erase(notes.begin() + static_cast<std::ptrdiff_t>(n));
-                }
-            if (s.there)
-                r.remove(any);
-            else
-                r.engine.add(any);
-            s.there = !s.there;
-            break;
-        case 5: r.broken.count(1) ? r.broken.erase(1) : r.broken.insert(1).second; break;
-        case 6: r.engine.retryNow(); break;
-        case 7:
-            s.playing = !s.playing;
-            if (s.there)
-                r.engine.setPlaying(any, s.playing);
-            break;
-        case 8: r.engine.releaseAll(ns(r.ms)); break;
-        default:
-            if (what < 60 && !held[p]) {
-                held[p] = true;
-                r.press(pad);
-                start(pad);
-            } else if (what < 60)
-                lift(pad);
-            else if (what < 80)
-                start(-1);
-            else if (what < 110 && !notes.empty())
-                stop(static_cast<size_t>(upTo(static_cast<int>(notes.size()))));
-            else if (what < 120 && s.there)
-                r.engine.onHostPressure(any, 40 + upTo(20), upTo(128));
-            else if (held[p])
-                r.pressure(pad, upTo(4096));
-        }
-        step();
-    }
-    for (int pad = 0; pad < 16; ++pad)
-        if (held[static_cast<size_t>(pad)])
-            lift(pad);
-    while (!notes.empty())
-        stop(0);
-    r.broken.clear();
-    r.engine.retryNow();
-    for (int i = 0; i < 1500; ++i)
-        step();
-    CHECK(coming.empty());
-    CHECK(raised > 500);
-    CHECK(misplaced == 0);
-    CHECK(!r.engine.pending());
-    int hanging = 0;
-    for (const auto &[key, value] : r.synth)
-        hanging += value != 0;
-    CHECK(hanging == 0);
-    CHECK(mostInOneSecond(r.all, 1) <= 400 && mostInOneSecond(r.all, 2) <= 400);
-    if (raised <= 500 || misplaced || hanging)
-        printf("seed %u: %d raised, %d misplaced, %d hanging\n", seed, raised, misplaced, hanging);
+    timespec t{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return static_cast<double>(t.tv_sec) * 1e6 + static_cast<double>(t.tv_nsec) / 1e3;
 }
 
 void cost()
@@ -809,18 +692,18 @@ void cost()
     constexpr int kTicks = 20'000;
     double worst = 0, sum = 0;
     for (int i = 0; i < kTicks; ++i) {
-        const auto start = std::chrono::steady_clock::now();
+        const double start = cpuUs();
         if (i % 12 == 0)
             for (int pad = 0; pad < 16; ++pad)
                 r.pressure(pad, 1000 + (i * 97 + pad * 331) % 3000);
         std::vector<MidiMsg> out;
         r.ms += 2;
         r.engine.tick(ns(r.ms), out);
-        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        const double us = cpuUs() - start;
         worst = std::max(worst, us);
         sum += us;
     }
-    printf("one tick with 16 pads and 32 notes: %.1f us on average, %.0f us at worst\n", sum / kTicks, worst);
+    printf("one tick with 16 pads and 32 notes: %.1f us of CPU time on average, %.0f us at worst\n", sum / kTicks, worst);
 }
 
 } // namespace
@@ -843,10 +726,13 @@ int main()
     hostPressure();
     releasedPad();
     twoEnds();
+    notAnotherSoundsNote();
+    keepsUp();
+    zerosFirst();
+    shorterSmoothing();
+    retriggerBeforeTheFirstStep();
     twoInstances();
     sharedPlace();
-    for (unsigned seed = 1; seed <= 20; ++seed)
-        soak(seed);
     cost();
     printf("engine_test: %d failed\n", checkFailures);
     return checkExit();

@@ -36,11 +36,11 @@ public:
     /// Also sends what can go out at once of the zeros for the instance's notes; tick sends the rest.
     void remove(int instance, std::vector<MidiMsg> &out);
 
-    /// The value counts as unsent. Nothing more is sent to this port until retryNs, or retryNow().
-    void sendFailed(const MidiMsg &message, int64_t retryNs) { out_.sendFailed(message, retryNs); }
+    /// The value counts as unsent. The next try for this port comes after a while, or after retryNow().
+    void sendFailed(const MidiMsg &message, int64_t now) { out_.sendFailed(message, now); }
     void retryNow() { out_.retryNow(); }
-    /// Messages still wait, for a port that works.
-    bool pending() const { return out_.pending(); }
+    /// Ports where a synth still has pressure, as far as known.
+    std::vector<int> raisedPorts() const { return out_.raisedPorts(); }
 
     const DestinationLearner &destinations() const { return learner_; }
     std::vector<PadMatcher::Decided> takeDecided(int64_t ns) { return matcher_.takeDecided(ns); }

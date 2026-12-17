@@ -5,6 +5,7 @@
 #include "tests/FakeMidiLink.h"
 #include "tests/LogFolder.h"
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <string>
@@ -368,7 +369,7 @@ void matchesNotesToPads(const LogFolder &logs)
 }
 
 /// From a pad to the MIDI port, with the settings of the knobs.
-void sendsPressure()
+void sendsPressure(const LogFolder &logs)
 {
     Hub &hub = Hub::get();
     const auto set = [&](int instance, Param id, int step) { hub.loadKnob(instance, id, normalizedOf(step, specOf(id).steps)); };
@@ -425,7 +426,7 @@ void sendsPressure()
         pad(5, 4, value);
         sleepMs(3);
     }
-    CHECK(fake::sendAttempts == 1);
+    CHECK(fake::sendAttempts >= 1 && fake::sendAttempts <= 3);  // after 50 ms, then 100
     fake::sendWorks = true;
     fake::rescan = true;
     CHECK(eventually([] { return sentCount() > 0; }));
@@ -462,19 +463,75 @@ void sendsPressure()
     for (const int number : {5, 6, 7})
         pad(number, 3, 0);
     sleepMs(20);
-    for (int i = 0; i < 12; ++i) {
-        press(a, i, 70 + i);
-        pad(i, 4, 4095);
-    }
-    sleepMs(100);
-    CHECK(takeSent().size() == 12);
+    const auto holdTwelve = [&](int instance) {
+        takeSent();
+        for (int i = 0; i < 12; ++i) {
+            press(instance, i, 70 + i);
+            pad(i, 4, 4095);
+        }
+        CHECK(eventually([] { return sentCount() >= 12; }));
+        sleepMs(100);
+        takeSent();
+    };
+    const auto release = [&] {
+        for (int i = 0; i < 12; ++i)
+            pad(i, 3, 0);
+    };
+    const auto allZero = [](const std::vector<MidiMsg> &messages) {
+        return messages.size() == 12 && std::all_of(messages.begin(), messages.end(), [](const MidiMsg &m) {
+                   return m.status == 0xA5 && m.d1 >= 70 && m.d1 < 82 && m.d2 == 0;
+               });
+    };
+    const auto msToRemove = [&](int instance) {
+        const int64_t start = nowNs();
+        hub.remove(instance);
+        return static_cast<double>(nowNs() - start) / 1e6;
+    };
+    constexpr const char *kLeft = "pressure is left";
+    holdTwelve(a);
     hub.remove(a);
-    sent = takeSent();
-    CHECK(sent.size() == 12);
-    for (const MidiMsg &m : sent)
-        CHECK(m.status == 0xA5 && m.d1 >= 70 && m.d1 < 82 && m.d2 == 0);
-    for (int i = 0; i < 12; ++i)
-        pad(i, 3, 0);
+    CHECK(allZero(takeSent()));
+    release();
+
+    // Sending fails just then, for a short time.
+    int b = hub.add();
+    sleepMs(50);
+    holdTwelve(b);
+    fake::sendWorks = false;
+    std::thread repair([] {
+        sleepMs(200);
+        fake::sendWorks = true;
+    });
+    const double waited = msToRemove(b);
+    CHECK(waited >= 200 && waited < 400);
+    repair.join();
+    CHECK(allZero(takeSent()));
+    CHECK(logs.count(kLeft) == 0);
+    release();
+
+    // It goes on failing: given up after half a second, and the log says so.
+    b = hub.add();
+    sleepMs(50);
+    holdTwelve(b);
+    fake::sendWorks = false;
+    fake::sendAttempts = 0;
+    CHECK(msToRemove(b) < 700);
+    CHECK(fake::sendAttempts >= 8 && fake::sendAttempts <= 30);
+    CHECK(logs.count(kLeft) == 1);
+    fake::sendWorks = true;
+    release();
+
+    // The port is gone: nothing to wait for, but still worth a line.
+    b = hub.add();
+    sleepMs(50);
+    holdTwelve(b);
+    fake::sendWorks = false;
+    fake::portIsThere = false;
+    CHECK(msToRemove(b) < 100);
+    CHECK(logs.count(kLeft) == 2);
+    fake::sendWorks = true;
+    fake::portIsThere = true;
+    release();
 }
 
 } // namespace
@@ -491,7 +548,7 @@ int main()
     withoutMidi();
     padTrouble(logs);
     matchesNotesToPads(logs);
-    sendsPressure();
+    sendsPressure(logs);
     printf("hub_test: %d failed\n", checkFailures);
     return checkExit();
 }

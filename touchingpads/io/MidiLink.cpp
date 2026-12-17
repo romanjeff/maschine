@@ -175,6 +175,7 @@ bool MidiLink::send(const MidiMsg &message)
     return true;
 }
 
+bool MidiLink::isThere(int port) const { return seq_ && ports_.address(port).has_value(); }
 int MidiLink::portByName(const std::string &name) { return ports_.byName(name); }
 std::string MidiLink::portName(int port) const { return ports_.name(port); }
 

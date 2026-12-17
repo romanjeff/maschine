@@ -49,6 +49,7 @@ tp_add_test(matcher core/PadMatcher.cpp core/PadRules.cpp core/PressMatcher.cpp 
 target_compile_definitions(matcher_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 tp_add_test(curve core/Curve.cpp)
 tp_add_test(engine ${engine_sources})
+tp_add_test(soak ${engine_sources})
 tp_add_test(queue)
 tp_add_test(porttable)
 tp_add_test(log io/Log.cpp io/PinLibrary.cpp)
