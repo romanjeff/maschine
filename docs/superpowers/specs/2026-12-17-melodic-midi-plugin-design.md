@@ -78,6 +78,14 @@ Pad events carry a type: 0 soft press, 1 hit, 2 and 3 their releases, 4 pressure
 
 *Arp.* The arp sends notes on its own beat, so a pad added to a running arp gets no note near its press. Such a note goes to the held pad that remembers it, or remembers it whole octaves lower. If held pads are still unknown, the plug-in waits for one arp cycle and pairs the new notes with the unknown pads in ascending order. Only then does each note follow its own pad.
 
+*Velocity as evidence* [added after the PC tests with the user's recording, 2026-12-17]. An arp note carries the velocity of its pad's *current* pressure (228 of 237 certain arp notes within 1), not of the press; an arpeggiated Harmonizer's added notes carry that of the press. This is used in two ways, both only while the learned velocity function is trusted:
+- A note whose velocity clearly does not fit a pad (more than 4 off) is not given to that pad, even if the pad remembers the pitch.
+- A note that fits exactly one held pad goes to that pad, but only while an arp is seen running on it (its own pitch sounded again within 2 s). Otherwise a pattern with a constant velocity in the same Sound would take the pad.
+
+Two pads that land in one block with equal velocity are paired low to high. After a change of the velocity setting the function is learned afresh; in simulations 3 to 9 of the next 200 presses get no pressure. The exact rules are in `touchingpads/core/PadRules.h`.
+
+Known limit: a pattern in the same Sound that plays the held pad's own pitch looks like an arp.
+
 *Anything else.* While the transport is stopped, an unmatched note follows the hardest-pressed held pad. While it plays, an unmatched note gets no pad pressure, because it is probably from the pattern. [call] A pattern note with the same pitch as a held pad does share its pressure: to the synth they are the same note.
 
 *Several instances.* Only the instance that receives the notes of a press may use pad pressure, until all pads are released. The others ignore the pads. Pads used for other things, such as choosing patterns, give no note and so no pressure.
