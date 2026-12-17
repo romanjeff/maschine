@@ -1,0 +1,54 @@
+// The connection to ALSA: hears what Maschine sends to its MIDI ports and sends messages to the same ports.
+#pragma once
+
+#include "core/Events.h"
+#include "io/PortTable.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct _snd_seq;  // ALSA's handle; its header stays out of here so that tests can do without ALSA
+
+namespace touchingpads {
+
+class Log;
+
+/// Hub thread only. Port numbers are PortTable's: they outlive close() and a replug.
+class MidiLink {
+public:
+    explicit MidiLink(Log &log) : log_(log) {}
+
+    /// Own ALSA client, subscribed to every readable port of Maschine. False if ALSA cannot be used.
+    bool open();
+    void close();
+
+    /// Returns when MIDI has come in, or after the timeout.
+    void wait(int timeoutMs);
+
+    /// Adds the notes Maschine has sent since the last call. Also follows ports that come and go.
+    void poll(std::vector<OutNote> &out, int64_t now);
+
+    /// False if the port is gone, or for a message this plug-in has no business sending.
+    bool send(const MidiMsg &message);
+
+    int portByName(const std::string &name);  // -1 if absent
+    std::string portName(int port) const;
+
+private:
+    struct Source {  // one of Maschine's output ports
+        PortAddress address;
+        int target;  // the hardware port it is connected to, or -1
+        bool operator==(const Source &) const = default;
+    };
+    void rescan();
+
+    Log &log_;
+    _snd_seq *seq_ = nullptr;
+    int in_ = -1, out_ = -1;
+    PortTable ports_;
+    std::vector<Source> sources_;
+    bool rescanWanted_ = false;
+};
+
+} // namespace touchingpads

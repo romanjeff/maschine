@@ -8,7 +8,15 @@
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
 
+#include "pluginterfaces/vst/ivstevents.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
 #include <dlfcn.h>
+#include <string>
+#include <thread>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -42,10 +50,72 @@ bool make(Instance &i)
     return i.component->queryInterface(IEditController::iid, reinterpret_cast<void **>(&i.controller)) == kResultOk;
 }
 
+std::string outputText(IEditController *c)
+{
+    String128 text{};
+    CHECK(c->getParamStringByValue(kOutputId, 0.0, text) == kResultOk);
+    std::string s;
+    for (const char16 *p = text; *p; ++p)
+        s += static_cast<char>(*p);
+    return s;
+}
+
+/// The host's list of events, with one note-on.
+class OneNote : public IEventList {
+public:
+    int32 PLUGIN_API getEventCount() override { return 1; }
+    tresult PLUGIN_API getEvent(int32, Event &e) override
+    {
+        e = {};
+        e.type = Event::kNoteOnEvent;
+        e.noteOn.pitch = 60;
+        e.noteOn.velocity = 0.5f;
+        return kResultOk;
+    }
+    tresult PLUGIN_API addEvent(Event &) override { return kResultFalse; }
+    tresult PLUGIN_API queryInterface(const TUID, void **) override { return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+};
+
+/// The build PC has no ALSA sequencer: the plug-in must run all the same, and say so.
+void playWithoutSequencer(Instance &i)
+{
+    IAudioProcessor *processor = nullptr;
+    CHECK(i.component->queryInterface(IAudioProcessor::iid, reinterpret_cast<void **>(&processor)) == kResultOk);
+    ProcessSetup setup{kRealtime, kSample32, 64, 48000.0};
+    processor->setupProcessing(setup);
+    for (int round = 0; round < 3; ++round) {
+        CHECK(i.component->setActive(true) == kResultOk);
+        std::array<float, 64> left, right;
+        left.fill(1.f);
+        right.fill(1.f);
+        float *channels[] = {left.data(), right.data()};
+        AudioBusBuffers bus;
+        bus.numChannels = 2;
+        bus.channelBuffers32 = channels;
+        OneNote notes;
+        ProcessData data;
+        data.numSamples = 64;
+        data.numOutputs = 1;
+        data.outputs = &bus;
+        data.inputEvents = &notes;
+        CHECK(processor->process(data) == kResultOk);
+        const auto silent = [](float v) { return v == 0.f; };
+        CHECK(std::all_of(left.begin(), left.end(), silent) && std::all_of(right.begin(), right.end(), silent));
+        for (int wait = 0; wait < 500 && outputText(i.controller) != "no MIDI"; ++wait)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(outputText(i.controller) == "no MIDI");
+        CHECK(i.component->setActive(false) == kResultOk);
+    }
+    processor->release();
+}
+
 } // namespace
 
 int main(int, char **argv)
 {
+    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
     void *lib = dlopen(argv[1], RTLD_NOW);
     if (!lib) { printf("%s\n", dlerror()); return 2; }
     reinterpret_cast<bool (*)(void *)>(dlsym(lib, "ModuleEntry"))(lib);
@@ -83,6 +153,8 @@ int main(int, char **argv)
     CHECK(b.controller->getParamStringByValue(kModeId, 7.0, text) == kResultOk);
     CHECK(b.controller->getParamStringByValue(kModeId, 0.0 / 0.0, text) == kResultOk);
     CHECK(b.controller->getParamStringByValue(kOutputId, 0.3, text) == kResultOk && text[0] == 'p');
+
+    playWithoutSequencer(b);
 
     printf("plugin_test: %d failed\n", checkFailures);
     return checkExit();

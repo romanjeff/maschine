@@ -1,0 +1,216 @@
+// The Hub with a pretend MIDI connection: learning, knobs, and instances coming and going.
+#include "io/Hub.h"
+#include "tests/Check.h"
+#include "tests/FakeMidiLink.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace touchingpads;
+
+namespace {
+
+constexpr int kCc = 8;  // the first CC knob
+
+void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+bool eventually(const std::function<bool()> &condition)
+{
+    for (int i = 0; i < 1000; ++i) {
+        if (condition())
+            return true;
+        sleepMs(2);
+    }
+    return false;
+}
+
+std::vector<MidiMsg> takeSent()
+{
+    const std::lock_guard lock(fake::mutex);
+    std::vector<MidiMsg> sent;
+    sent.swap(fake::sent);
+    return sent;
+}
+size_t sentCount()
+{
+    const std::lock_guard lock(fake::mutex);
+    return fake::sent.size();
+}
+
+HostNote note(int instance, int velocity) { return {nowNs(), instance, true, 60, static_cast<uint8_t>(velocity), false}; }
+
+void leavesMaschine(int channel, int velocity)
+{
+    const std::lock_guard lock(fake::mutex);
+    fake::incoming.push_back({nowNs(), 0, static_cast<uint8_t>(channel), true, 60, static_cast<uint8_t>(velocity)});
+}
+
+void learnsAndSends()
+{
+    Hub &hub = Hub::get();
+    const int a = hub.add(), b = hub.add();
+    CHECK(a >= 0 && b >= 0 && a != b);
+    CHECK(hub.outputText(a) == "play a note");
+
+    hub.loadKnob(a, kCc, 0.25);
+    hub.setKnob(a, kCc, 0.5);  // no destination yet: nothing can be sent, now or later
+    sleepMs(20);
+    CHECK(hub.pushNote(note(a, 80)));
+    leavesMaschine(7, 80);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 8"; }));
+    CHECK(hub.outputText(b) == "play a note");
+    sleepMs(20);
+    CHECK(takeSent().empty());
+
+    hub.setKnob(a, kCc, 1.0);
+    CHECK(eventually([&] { return sentCount() > 0; }));
+    hub.setKnob(a, kCc, 1.0);
+    hub.setKnob(a, kCc, 0.9999);  // the same 7-bit value
+    hub.setKnob(a, kCc + 1, 1.0); // not a knob that sends
+    sleepMs(20);
+    std::vector<MidiMsg> sent = takeSent();
+    CHECK(sent.size() == 1 && sent[0].port == 0 && sent[0].status == 0xB7 && sent[0].d1 == 79 && sent[0].d2 == 127);
+
+    // Loading a project sends nothing, not even when the host repeats the loaded value, slightly rounded.
+    const double loaded = 63.0 / 127;
+    hub.loadKnob(a, kCc, loaded);
+    hub.setKnob(a, kCc, static_cast<float>(loaded));
+    sleepMs(20);
+    CHECK(takeSent().empty());
+    hub.setKnob(a, kCc, 1.0);  // the last value sent, but a change from the loaded one
+    CHECK(eventually([&] { return sentCount() == 1; }));
+    takeSent();
+
+    hub.pushNote(note(a, 90));
+    leavesMaschine(9, 90);
+    CHECK(eventually([&] { return hub.outputText(a) == "Fake Synth ch 10"; }));
+
+    // Whoever gets the place of a removed instance starts empty.
+    hub.remove(a);
+    int c = -1;
+    CHECK(eventually([&] {
+        c = hub.add();
+        if (c == a)
+            return true;
+        hub.remove(c);
+        return false;
+    }));
+    CHECK(hub.outputText(c) == "play a note");
+    hub.setKnob(c, kCc, 0.7);
+    sleepMs(20);
+    CHECK(takeSent().empty());
+    hub.remove(c);
+    hub.remove(b);
+    CHECK(fake::opened == 1 && fake::closed == 1);
+}
+
+void comesAndGoes()
+{
+    Hub &hub = Hub::get();
+    const int before = fake::opened;
+    for (int i = 0; i < 200; ++i) {
+        const int a = hub.add();
+        CHECK(a >= 0);
+        hub.pushNote(note(a, 1 + i % 127));
+        if (i % 2) {
+            const int b = hub.add();
+            hub.remove(a);
+            hub.remove(b);
+        } else
+            hub.remove(a);
+    }
+    CHECK(fake::opened - before == 200);
+    CHECK(fake::opened == fake::closed);
+    hub.remove(-1);
+    CHECK(!hub.pushNote(note(-1, 80)));
+    hub.setKnob(-1, kCc, 1.0);
+    hub.loadKnob(-1, kCc, 1.0);
+    CHECK(fake::opened == fake::closed);
+}
+
+void removedWhilePlaying()
+{
+    Hub &hub = Hub::get();
+    const int stays = hub.add();
+    std::atomic<bool> playing{true};
+    std::atomic<int> accepted{0};
+    std::thread audio([&] {  // plays the instance that stays, at any moment of the others' lives
+        for (int i = 0; playing; ++i) {
+            accepted += hub.pushNote(note(stays, 1 + i % 127));
+            hub.setKnob(stays, kCc, (i % 128) / 127.0);
+            if (i % 50 == 0)
+                std::this_thread::yield();
+        }
+    });
+    for (int i = 0; i < 300; ++i) {
+        const int other = hub.add();
+        CHECK(other >= 0 && other != stays);
+        std::thread itsAudio([&] {
+            for (int n = 0; n < 100; ++n)
+                hub.pushNote(note(other, 1 + n));
+        });
+        itsAudio.join();
+        hub.remove(other);  // its notes are still queued
+    }
+    playing = false;
+    audio.join();
+    CHECK(accepted > 0);
+    hub.remove(stays);
+    CHECK(fake::opened == fake::closed);
+    takeSent();
+}
+
+void limits()
+{
+    Hub &hub = Hub::get();
+    std::vector<int> all;
+    for (int i = 0; i < Hub::kMaxInstances; ++i)
+        all.push_back(hub.add());
+    CHECK(all.back() >= 0);
+    CHECK(hub.add() == -1);
+    for (const int i : all)
+        hub.remove(i);
+
+    const int a = hub.add();
+    fake::stall = true;
+    sleepMs(20);
+    int accepted = 0;
+    while (accepted < 100'000 && hub.pushNote(note(a, 80)))
+        ++accepted;
+    CHECK(accepted > 100 && accepted < 100'000);  // full: refused at once, without waiting
+    fake::stall = false;
+    CHECK(eventually([&] { return hub.pushNote(note(a, 80)); }));
+    hub.remove(a);
+}
+
+void withoutMidi()
+{
+    Hub &hub = Hub::get();
+    fake::openWorks = false;
+    const int a = hub.add();
+    CHECK(eventually([&] { return hub.outputText(a) == "no MIDI"; }));
+    CHECK(hub.pushNote(note(a, 80)));
+    hub.setKnob(a, kCc, 1.0);
+    sleepMs(20);
+    CHECK(takeSent().empty());
+    hub.remove(a);
+    fake::openWorks = true;
+}
+
+} // namespace
+
+int main()
+{
+    setenv("TOUCHINGPADS_LOG_DIR", "/tmp", 1);
+    learnsAndSends();
+    comesAndGoes();
+    removedWhilePlaying();
+    limits();
+    withoutMidi();
+    printf("hub_test: %d failed\n", checkFailures);
+    return checkExit();
+}

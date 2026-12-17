@@ -1,17 +1,22 @@
 // TouchingPads: a silent VST3 instrument. It makes no sound: it sends pad pressure and CCs to hardware synths.
-// This file holds the plug-in shell and its 33 knobs; the work happens in core/ and io/ as later tasks add them.
+// This file holds the plug-in shell and its 33 knobs; the work happens in core/ and io/.
+#include "io/Hub.h"
+
 #include "vst/State.h"
 
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <string>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -34,6 +39,7 @@ enum Param : ParamID {
     kOutput,
     kNumParams
 };
+static_assert(kNumParams == Hub::kNumParams);
 
 enum PressureMode { kPoly, kChannel, kCc };
 
@@ -60,9 +66,10 @@ constexpr std::array<PresetEntry, 2> kPlaceholderPresets{{{"Poly synth", kPoly},
 constexpr std::array<const char *, 3> kModeNames{{"Poly", "Channel", "CC"}};
 constexpr std::array<const char *, 7> kCurveNames{{"Soft 3", "Soft 2", "Soft 1", "Linear", "Hard 1", "Hard 2", "Hard 3"}};
 
-/// A normalized value as a step number, the way VST3 maps discrete parameters.
 /// Limits a value to 0..1; NaN becomes 0.
 double clampUnit(double v) { return v >= 0.0 ? std::min(v, 1.0) : 0.0; }
+int to7bit(float v) { return static_cast<int>(std::lround(clampUnit(v) * 127.0)); }
+/// A normalized value as a step number, the way VST3 maps discrete parameters.
 int stepOf(double normalized, int steps) { return std::min(steps, static_cast<int>(clampUnit(normalized) * (steps + 1))); }
 double normalizedOf(int step, int steps) { return steps > 0 ? static_cast<double>(step) / steps : 0.0; }
 
@@ -74,6 +81,7 @@ public:
         for (ParamID i = 0; i < kNumParams; ++i)
             values_[i] = normalizedOf(specOf(i).def, specOf(i).steps);
     }
+    ~Plugin() override { leaveHub(); }
     static FUnknown *createInstance(void *) { return static_cast<IAudioProcessor *>(new Plugin); }
 
     tresult PLUGIN_API initialize(FUnknown *context) override
@@ -94,6 +102,26 @@ public:
         return kResultOk;
     }
 
+    tresult PLUGIN_API terminate() override
+    {
+        leaveHub();
+        return SingleComponentEffect::terminate();
+    }
+
+    /// Joins the Hub at the first activation, not in initialize: a plug-in scan gets that far too.
+    /// Stays in it when switched off, so that the learned destination is kept.
+    tresult PLUGIN_API setActive(TBool state) override
+    {
+        if (state && !joined_) {
+            joined_ = true;
+            const int instance = Hub::get().add();
+            for (ParamID i = 0; i < kNumParams; ++i)
+                Hub::get().loadKnob(instance, static_cast<int>(i), values_[i]);
+            instance_ = instance;
+        }
+        return SingleComponentEffect::setActive(state);
+    }
+
     tresult PLUGIN_API setBusArrangements(SpeakerArrangement *, int32 numIns, SpeakerArrangement *outputs,
                                           int32 numOuts) override
     {
@@ -107,6 +135,7 @@ public:
     tresult PLUGIN_API process(ProcessData &data) override
     {
         readParameters(data.inputParameterChanges);
+        readNotes(data);
         for (int32 b = 0; b < data.numOutputs; ++b) {
             AudioBusBuffers &bus = data.outputs[b];
             for (int32 c = 0; c < bus.numChannels; ++c)
@@ -139,7 +168,7 @@ public:
         if (id >= kNumParams)
             return kResultFalse;
         const int n = stepOf(value, specOf(id).steps);
-        char text[48];
+        char text[128];
         switch (id) {
         case kPreset: snprintf(text, sizeof(text), "%s", kPlaceholderPresets[n].name); break;
         case kPressureMode: snprintf(text, sizeof(text), "%s", kModeNames[n]); break;
@@ -154,7 +183,9 @@ public:
         case kBank: snprintf(text, sizeof(text), "%d", n + 1); break;
         case kProgram: snprintf(text, sizeof(text), "%d", n + 1); break;
         case kProgramSend: snprintf(text, sizeof(text), "%s", n ? "Yes" : "No"); break;
-        case kOutput: snprintf(text, sizeof(text), "play a note"); break;  // later: the learned port and channel
+        case kOutput:
+            snprintf(text, sizeof(text), "%s", joined_ ? Hub::get().outputText(instance_).c_str() : "play a note");
+            break;
         default:
             if (specOf(id).title[0] == '-')
                 snprintf(text, sizeof(text), "-");
@@ -180,6 +211,8 @@ public:
         for (ParamID i = 0; i < kNumParams; ++i) {
             loaded[i] = clampUnit(loaded[i]);
             values_[i] = loaded[i];
+            if (joined_)
+                Hub::get().loadKnob(instance_, static_cast<int>(i), loaded[i]);
             SingleComponentEffect::setParamNormalized(i, loaded[i]);
         }
         loadingState_ = false;
@@ -209,9 +242,51 @@ private:
                 continue;
             int32 offset = 0;
             ParamValue value = 0.0;
-            if (queue->getPoint(points - 1, offset, value) == kResultOk)
+            if (queue->getPoint(points - 1, offset, value) == kResultOk) {
                 values_[queue->getParameterId()] = value;
+                if (instance_ >= 0)  // the Hub exists then: the audio thread must not be the one to create it
+                    Hub::get().setKnob(instance_, static_cast<int>(queue->getParameterId()), value);
+            }
         }
+    }
+
+    void readNotes(const ProcessData &data)
+    {
+        const int32 n = data.inputEvents ? data.inputEvents->getEventCount() : 0;
+        if (n == 0 || instance_ < 0)
+            return;
+        HostNote note{};
+        note.ns = nowNs();  // one time for the whole block
+        note.instance = instance_;
+        note.playing = data.processContext && (data.processContext->state & ProcessContext::kPlaying);
+        for (int32 i = 0; i < n; ++i) {
+            Event e{};
+            if (data.inputEvents->getEvent(i, e) != kResultOk)
+                continue;
+            int pitch = 0;
+            if (e.type == Event::kNoteOnEvent) {
+                pitch = e.noteOn.pitch;
+                note.velocity = static_cast<uint8_t>(to7bit(e.noteOn.velocity));
+                note.on = note.velocity > 0;
+            } else if (e.type == Event::kNoteOffEvent) {
+                pitch = e.noteOff.pitch;
+                note.velocity = static_cast<uint8_t>(to7bit(e.noteOff.velocity));
+                note.on = false;
+            } else
+                continue;
+            if (pitch < 0 || pitch > 127)
+                continue;
+            note.pitch = static_cast<uint8_t>(pitch);
+            Hub::get().pushNote(note);
+        }
+    }
+
+    void leaveHub()
+    {
+        if (!joined_)
+            return;
+        Hub::get().remove(instance_.exchange(-1));
+        joined_ = false;
     }
 
     /// Sets the Pressure mode knob the way a user turning it would.
@@ -228,6 +303,8 @@ private:
     }
 
     std::array<std::atomic<double>, kNumParams> values_{};
+    std::atomic<int> instance_{-1};  // the Hub's number for this instance
+    bool joined_ = false;            // UI thread: asked the Hub for a number, even if it had none
     bool loadingState_ = false;  // UI thread
     int appliedPreset_ = 0;      // UI thread: the preset whose Pressure mode was last set
 };

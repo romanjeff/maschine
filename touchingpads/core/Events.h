@@ -1,9 +1,17 @@
 // What the parts of TouchingPads pass to each other. No VST3, ALSA or Linux headers in core/.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 
 namespace touchingpads {
+
+/// The clock of every ns field here.
+inline int64_t nowNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 /// One report from a pad. type: 0 soft press, 1 hit, 2 and 3 release, 4 pressure.
 struct PadEvent {
