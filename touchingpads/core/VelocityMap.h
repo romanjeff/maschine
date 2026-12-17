@@ -10,10 +10,12 @@ namespace touchingpads {
 /// settings; the map then notices that it is wrong and learns the new one from single presses.
 class VelocityMap {
 public:
+    static constexpr int kTolerance = 4;  // a velocity this far off still agrees
+
     VelocityMap();
     double expected(int pressValue) const;  // linear between points
     void learn(int pressValue, int velocity);
-    /// False after 3 misses in a row of more than 4; true again after 8 learned points in a row agree.
+    /// False after 3 misses in a row of more than kTolerance; true again after 8 learned points in a row agree.
     bool trusted() const { return trusted_; }
 
 private:

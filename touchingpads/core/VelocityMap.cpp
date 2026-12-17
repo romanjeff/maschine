@@ -8,7 +8,6 @@ namespace touchingpads {
 
 namespace {
 
-constexpr int kTolerance = 4;
 constexpr size_t kMissesToDoubt = 3;
 constexpr int kAgreedToTrust = 8;
 

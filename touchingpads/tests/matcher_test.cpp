@@ -44,14 +44,25 @@ struct Player : PadMatcher {
         on(ms + 1, pitch, 78, instance);
     }
     /// One note of an arp: the pad it gets while it sounds.
-    int tick(double ms, int pitch, bool playing = false)
+    int tick(double ms, int pitch, bool playing = false, int velocity = 50)
     {
-        on(ms, pitch, 50, 0, playing);
+        on(ms, pitch, velocity, 0, playing);
         const int pad = padFor(0, pitch);
         off(ms + 10, pitch);
         return pad;
     }
 };
+
+/// Whether velocity still counts: of two presses, the later one fits the note. Needs pads 0 and 1.
+bool trustsVelocity(Player m, double ms)
+{
+    m.press(ms, 0, 651);
+    m.press(ms + 1, 1, 164);
+    m.on(ms + 2, 20, 41);
+    const int pad = m.padFor(0, 20);
+    CHECK(pad == 0 || pad == 1);
+    return pad == 1;
+}
 
 // -------------------------------------------------------------------------------- velocity map
 
@@ -160,12 +171,12 @@ void chords()
         m.on(106.1, 74, 78, 0, true);
         CHECK(m.padFor(0, 74) == kNoPad);
     }
-    {  // Maschine's velocity setting changes: after three single presses, order decides
+    {  // Maschine's velocity setting changes: three single presses get no pad, then order decides
         Player m;
         for (int i = 0; i < 3; ++i) {
             m.press(i * 100, 12, 651);
             m.on(i * 100 + 1, 60, 30);
-            CHECK(m.padFor(0, 60) == 12);
+            CHECK(m.padFor(0, 60) == kNoPad);
             m.release(i * 100 + 50, 12);
             m.off(i * 100 + 51, 60);
         }
@@ -174,6 +185,146 @@ void chords()
         m.on(402, 64, 35);  // the old function says pad 9
         m.on(403, 65, 10);
         CHECK(m.padFor(0, 64) == 8 && m.padFor(0, 65) == 9);
+    }
+}
+
+/// Notes that are not the press's own, though they come right after it.
+void notesBesidePresses()
+{
+    {  // the arp plays pad 9's note just when pad 10 joins
+        Player m;
+        m.play(0, 9, 65);
+        m.off(100, 65);
+        m.pressure(110, 9, 1700);
+        m.press(124, 10, 300);
+        CHECK(m.tick(126, 65, false, 110) == 9);
+        CHECK(m.tick(250, 66, true, 60) == kNoPad && m.tick(375, 65, true, 110) == 9 && m.tick(500, 66, true, 60) == 10);
+    }
+    {  // another instance's pattern
+        Player m;
+        m.press(0, 9, 651);
+        m.on(1, 50, 110, 1, true);
+        m.on(2, 65, 78, 0, true);
+        CHECK(m.padFor(1, 50) == kNoPad && !m.owns(1) && m.padFor(0, 65) == 9);
+    }
+    {  // 4 off is still taken, 5 is not
+        Player m;
+        m.press(0, 9, 651);
+        m.on(1, 50, 83, 0, true);
+        m.on(2, 65, 82, 0, true);
+        CHECK(m.padFor(0, 50) == kNoPad && m.padFor(0, 65) == 9);
+    }
+    const int others[] = {10, 11, 4, 5, 6};
+    {  // arp ticks beside five presses that get no note of their own
+        Player m;
+        m.play(0, 9, 65);
+        m.off(50, 65);
+        m.pressure(60, 9, 1700);
+        for (int i = 0; i < 5; ++i) {
+            m.press(100 + 20 * i, others[i], 300);
+            CHECK(m.tick(102 + 20 * i, 65, false, 110) == 9);
+        }
+        CHECK(trustsVelocity(m, 300));
+    }
+    {  // another Sound's pattern beside five such presses
+        Player m;
+        m.play(0, 9, 65);
+        for (int i = 0; i < 5; ++i) {
+            m.press(100 + 20 * i, others[i], 300);
+            m.on(102 + 20 * i, 36, 110, 1, true);
+        }
+        CHECK(trustsVelocity(m, 300));
+    }
+    {  // beside presses with a note of their own
+        Player m;
+        for (int i = 0; i < 5; ++i) {
+            m.press(20 * i, others[i], 651);
+            m.on(20 * i + 1, 36, 110, 0, true);
+            m.on(20 * i + 2, 60 + i, 78, 0, true);
+            CHECK(m.padFor(0, 60 + i) == others[i]);
+        }
+        CHECK(trustsVelocity(m, 300));
+    }
+    {  // several misfits beside one press are one miss
+        Player m;
+        m.press(0, 10, 300);
+        for (int i = 1; i < 6; ++i)
+            m.on(i, 36 + i, 110, 0, true);
+        CHECK(trustsVelocity(m, 300));
+    }
+    {  // another velocity setting: noticed, whether the pads are known or new, and beside a pattern
+        for (const bool known : {false, true}) {
+            Player m;
+            if (known) {
+                m.play(0, 12, 60);
+                m.release(50, 12);
+                m.off(51, 60);
+            }
+            for (int i = 0; i < 3; ++i) {
+                CHECK(trustsVelocity(m, 190 + 100 * i));
+                m.press(100 + 100 * i, 12, 651);
+                m.on(101 + 100 * i, 60, 30);
+                m.on(150 + 100 * i, 36, 110, 1, true);
+                m.release(160 + 100 * i, 12);
+                m.off(161 + 100 * i, 60);
+            }
+            CHECK(!trustsVelocity(m, 500));
+        }
+    }
+}
+
+/// Pads hit equally hard, all in one block: one note for each press.
+void equalVelocities()
+{
+    {
+        Player m;
+        m.press(0, 9, 1279);
+        m.press(1, 8, 1279);
+        m.on(2, 65, 101);
+        m.on(2, 64, 101);
+        CHECK(m.padFor(0, 65) == 9 && m.padFor(0, 64) == 8);
+    }
+    {  // and asked after every note: the answer changes once the block is complete
+        Player m;
+        m.press(0, 10, 640);
+        m.press(1, 4, 660);
+        m.press(2, 12, 651);
+        m.on(3, 66, 78);
+        CHECK(m.padFor(0, 66) == 10);
+        m.on(3, 60, 78);
+        m.on(3, 68, 78);
+        CHECK(m.padFor(0, 60) == 12 && m.padFor(0, 66) == 10 && m.padFor(0, 68) == 4);
+    }
+    for (const int size : {2, 3}) {  // Fixed Velocity, not learned yet
+        Player m;
+        const int pads[] = {9, 12, 4}, pitches[] = {65, 60, 68};
+        for (int i = 0; i < 3; ++i) {
+            m.press(100 * i, 3, 100);
+            m.on(100 * i + 1, 75, 127);
+            m.release(100 * i + 50, 3);
+            m.off(100 * i + 51, 75);
+        }
+        for (int i = 0; i < size; ++i)
+            m.press(400 + i, pads[i], 100 + 300 * i);
+        for (int i = size - 1; i >= 0; --i)
+            m.on(403, pitches[i], 127);
+        for (int i = 0; i < size; ++i)
+            CHECK(m.padFor(0, pitches[i]) == pads[i]);
+    }
+    {  // a Harmonizer chord from one pad
+        Player m;
+        m.press(0, 12, 651);
+        for (const int pitch : {60, 64, 67})
+            m.on(1, pitch, 78);
+        CHECK(m.padFor(0, 60) == 12 && m.padFor(0, 64) == 12 && m.padFor(0, 67) == 12);
+    }
+    {  // a press that does not fit is not counted
+        Player m;
+        m.press(0, 12, 651);
+        m.press(1, 9, 100);
+        m.on(2, 60, 78);
+        m.on(2, 67, 78);
+        CHECK(m.padFor(0, 60) == 12 && m.padFor(0, 67) == 12);
     }
 }
 
@@ -281,6 +432,62 @@ void arp()
             for (int i = 0; i < 2; ++i)
                 CHECK(m.tick(250 + 250 * cycle + 125 * i, 65 + i, true) == kNoPad);
     }
+}
+
+/// As recorded at 1439570 ms: the scale has changed, but pad 12 plays the same note in both scales.
+void outdatedMemory()
+{
+    Player m;
+    m.play(0, 4, 92);
+    m.release(50, 4);
+    m.off(51, 92);
+    m.play(100, 12, 84);
+    m.off(120, 84);
+    m.press(140, 4, 300);
+    Player other = m;
+    CHECK(m.tick(225, 98, true) == kNoPad);
+    CHECK(m.tick(350, 84, true) == 12);
+    CHECK(m.tick(475, 98, true) == 4 && m.tick(600, 84, true) == 12 && m.tick(725, 98, true) == 4);
+    CHECK(m.tick(850, 92, true) == kNoPad);  // replaced
+
+    // Once its old note sounds, also octaves up, the pad is known, and a strange note is strange.
+    CHECK(other.tick(225, 104, true) == 4);
+    for (int i = 0; i < 3; ++i)
+        CHECK(other.tick(350 + 125 * i, 98, true) == kNoPad);
+    CHECK(other.tick(850, 92, true) == 4);
+}
+
+/// As recorded at 1567451 ms: pad 12 plays an arpeggiated Harmonizer chord, whose added notes keep the
+/// velocity of its press. One of them is what pad 10 played in an earlier scale.
+void contradictedByVelocity()
+{
+    Player m;
+    m.play(0, 10, 94);
+    m.release(50, 10);
+    m.off(51, 94);
+    m.press(100, 12, 1172);
+    m.on(102, 84, 98);
+    m.off(120, 84);
+    m.pressure(125, 12, 3700);
+    for (int cycle = 0; cycle < 3; ++cycle)  // no pad is certain for these
+        for (int i = 0; i < 3; ++i)
+            CHECK(m.tick(200 + 100 * cycle + 25 * i, (const int[]){92, 94, 99}[i], true, 98) == kNoPad);
+    m.press(600, 10, 418);
+    CHECK(m.tick(610, 94, true, 98) == 10);  // no pressure yet, so nothing to compare with
+    m.pressure(625, 10, 3250);
+    m.pressure(650, 10, 3300);
+    CHECK(m.tick(700, 94, true, 98) == kNoPad && m.tick(800, 94, false, 98) == kNoPad);
+    CHECK(m.tick(900, 94, true, 126) == 10);  // an arp's note has the velocity of the pressure
+    CHECK(m.tick(1000, 94, true, 64) == 10);  // or of the press
+    CHECK(m.tick(1100, 84, true, 126) == 12);
+    CHECK(m.tick(1200, 50, true, 98) == kNoPad);  // a pattern note that happens to have pad 12's velocity
+
+    // As recorded at 1548663 ms: the pressure has just changed, and the arp still used the one before.
+    m.pressure(1275, 12, 1541);
+    m.pressure(1299.9, 12, 1824);
+    CHECK(m.tick(1300, 84, true, 107) == 12);
+    m.pressure(1325, 12, 2134);
+    CHECK(m.tick(1330, 84, true, 107) == kNoPad);
 }
 
 void keyboardModeChanges()
@@ -459,7 +666,7 @@ void samePitchTwice()
         m.off(40, 67);
         CHECK(m.tick(50, 67) == 9);
         m.pressure(70, 12, 500);
-        CHECK(m.tick(80, 67) == 12);
+        CHECK(m.tick(80, 67, false, 70) == 12);
     }
     {  // a pattern note on the pitch of a held pad comes and goes
         Player m;
@@ -542,7 +749,7 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
 
     const auto judge = [&](int64_t now) {
         size_t i = 0;
-        for (; i < open.size() && open[i].note.ns + lateNs <= now; ++i) {
+        for (; i < open.size() && open[i].note.ns + lateNs < now; ++i) {  // the whole block is in
             const auto &[note, pad] = open[i];
             const int got = m.padFor(0, note.pitch);
             if (pad != kNoPad) {
@@ -582,7 +789,7 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
             continue;
         int pad = kNoPad;
         for (const PadEvent &p : presses)
-            if (note.ns - p.ns <= PadMatcher::kPressWindowNs && chromatic(p.pad, note.pitch))
+            if (note.ns - p.ns <= PressMatcher::kWindowNs && chromatic(p.pad, note.pitch))
                 pad = p.pad;
         if (pad != kNoPad) {
             root = note;
@@ -590,14 +797,12 @@ void replay(const std::filesystem::path &path, int64_t lateNs, int atLeast)
         } else if (rootPad != kNoPad && note.ns == root.ns && note.velocity == root.velocity)
             pad = rootPad;
         open.push_back({note, pad});
-        judge(now);
     }
     readPads(INT64_MAX / 2);
     judge(INT64_MAX / 2);
     printf("  %s, pads read %.0f ms late: %d notes checked: %d right, %d wrong, %d undecided\n", path.filename().c_str(),
            static_cast<double>(lateNs) / 1e6, roots.checked(), roots.right, roots.wrong, roots.undecided);
-    // Not proof for the other notes: in taps.csv, from 1567451 ms on, 7 notes 94 go to pad 10, which played 94
-    // in the scale before; by their velocity they are the arpeggiated Harmonizer notes of pad 12.
+    // "Can play" is no proof that the pad did play it.
     printf("    their Harmonizer notes: %d right, %d wrong, %d undecided; other notes: %d with a pad (%d of a pitch it cannot play), %d without\n",
            others.right, others.wrong, others.undecided, arpWithPad, arpWrong, arpWithout);
     CHECK(roots.right == roots.checked() && others.right == others.checked() && arpWrong == 0);
@@ -624,8 +829,12 @@ int main()
 {
     velocityMap();
     chords();
+    notesBesidePresses();
+    equalVelocities();
     readLate();
     arp();
+    outdatedMemory();
+    contradictedByVelocity();
     keyboardModeChanges();
     otherNotes();
     instances();
