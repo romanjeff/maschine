@@ -128,8 +128,10 @@ void PressureOut::sendFailed(const MidiMsg &m, int64_t now)
 
 void PressureOut::retryNow()
 {
-    for (auto &[number, port] : ports_)
+    for (auto &[number, port] : ports_) {
         port.retryNs = INT64_MIN;
+        port.waitNs = kFirstRetryNs;  // something changed: the doubling starts again
+    }
 }
 
 std::vector<int> PressureOut::raisedPorts() const

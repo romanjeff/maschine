@@ -381,6 +381,9 @@ void failedSends()
     CHECK(waitUntilTried() == 2);
     for (const double wait : {50, 100, 200, 400, 800, 1000, 1000})  // soon at first, then without flooding
         CHECK(waitUntilTried() == wait);
+    r.engine.retryNow();  // something changed, but the port is still broken: the waits start again
+    CHECK(waitUntilTried() == 2);
+    CHECK(waitUntilTried() == 50);
     CHECK(r.take().empty());
     r.broken.clear();
     r.pressure(10, 2000);
@@ -680,6 +683,26 @@ void twoInstances()
     CHECK(std::abs(perChannel[0xA7] - perChannel[0xA9]) < 50);
 }
 
+/// A new instance with the number of a removed one does not inherit its pads.
+void reusedNumber()
+{
+    Rig r;
+    const Place p{1, 7, 0};
+    r.play(8, 60, p);  // pad 8 is held, and instance 0 owns the pads
+    r.engine.takeDecided(INT64_MAX);
+    r.remove(0);
+    r.engine.add(0);
+    r.engine.set(0, {Mode::Poly, 3, 0.0, 0, 74});
+    r.host(true, 52);  // a note that no pad explains: the new instance has no pads yet
+    r.ms += 1;
+    r.out(true, 52, p);
+    r.pressure(8, kFull);
+    r.run(30);
+    CHECK(r.take().empty());
+    const auto decided = r.engine.takeDecided(INT64_MAX);
+    CHECK(decided.size() == 1 && decided[0].pad == PadMatcher::kNoPad);
+}
+
 /// Two Sounds on the same port and channel: the synth has one value for a note, the higher one.
 void sharedPlace()
 {
@@ -762,6 +785,7 @@ int main()
     retriggerBeforeTheFirstStep();
     twoInstances();
     sharedPlace();
+    reusedNumber();
     cost();
     printf("engine_test: %d failed\n", checkFailures);
     return checkExit();
