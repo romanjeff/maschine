@@ -6,12 +6,18 @@ unset LD_LIBRARY_PATH
 . ~/maschine-plus-sdk/environment-setup-goldmont-64-poky-linux
 HERE=$(cd "$(dirname "$0")" && pwd)
 B=~/maschine-build/touchingpads
-mkdir -p $B/logs
+S=~/maschine-build/touchingpads-src
+mkdir -p $B/logs $S
 fail() { echo "FAILED: $1"; exit 1; }
 # Runs a program built for the device with the SDK's own loader and libraries.
 R() { $SDKTARGETSYSROOT/lib/ld-linux-x86-64.so.2 --library-path "$SDKTARGETSYSROOT/lib:$SDKTARGETSYSROOT/usr/lib" "$@"; }
 
-cmake -S "$HERE" -B $B -G Ninja -DCMAKE_BUILD_TYPE=Release \
+# Build from a WSL-side copy: file times on /mnt/c are unreliable, so ninja could miss an edit.
+# Compare contents; do not keep times, so a changed file gets a new time and an unchanged one keeps its old one.
+rsync -rlD --checksum --delete "$HERE/" $S/ || fail "copying sources"
+VENDOR=$(cd "$HERE/../vendor/maschine-plus-sdk-examples" && pwd)
+
+cmake -S $S -B $B -DLAB_DIR=$VENDOR -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=$OECORE_NATIVE_SYSROOT/usr/share/cmake/OEToolchainConfig.cmake \
     -DFETCHCONTENT_SOURCE_DIR_VST3SDK=$HOME/maschine-build/examples/build/maschine-plus/_deps/vst3sdk-src \
     > $B/logs/configure.log 2>&1 || { tail -30 $B/logs/configure.log; fail configure; }
