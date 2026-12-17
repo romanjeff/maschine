@@ -187,6 +187,34 @@ void destinationMoves()
     }
 }
 
+/// The first note is let go after the Sound has moved: it ends at its old place, and the second one goes on.
+void oldNoteEndsAfterTheMove()
+{
+    for (const Mode mode : {Mode::Poly, Mode::Channel}) {
+        const bool poly = mode == Mode::Poly;
+        const Place before{1, 7, 0}, after{1, 9, 12};
+        const Key first(1, poly ? 0xA7 : 0xD7, poly ? 60 : 0), second(1, poly ? 0xA9 : 0xD9, poly ? 76 : 0);
+        Rig r(1, {mode, 3, 0.0, 0, 74});
+        r.play(8, 60, before);
+        r.pressure(8, kFull);
+        r.run(4);
+        CHECK(r.synth[first] == 127);
+        r.play(9, 64, after);
+        r.pressure(9, 2048);
+        r.run(4);
+        CHECK(r.synth[first] == 0 && r.synth[second] == 64);
+        r.take();
+        r.stop(8, 60, before);
+        r.run(50);
+        CHECK(r.take().empty());  // no 0 in between
+        r.pressure(9, kFull);
+        r.run(4);
+        CHECK(r.synth[first] == 0 && r.synth[second] == 127);
+        r.stop(9, 64, after);
+        CHECK(r.synth[second] == 0);
+    }
+}
+
 void modeChanges()
 {
     Rig r;
@@ -717,6 +745,7 @@ int main()
     endsOnce();
     onePitchFromTwoPads();
     destinationMoves();
+    oldNoteEndsAfterTheMove();
     modeChanges();
     smoothing();
     limited();

@@ -42,10 +42,32 @@ void oneInstance()
     l.onHostNote(host(200, 0, 60, 82));  // Transpose +12
     l.onOutNote(out(201, 1, 9, 72, 82));
     CHECK(at(l, 0, 1, 9) && l.transpose(0) == 12);
+}
 
-    l.onHostNote(host(300, 0, 60, 0, false));  // a note-off teaches as well
-    l.onOutNote(out(301, 2, 3, 72, 0, false));
-    CHECK(at(l, 0, 2, 3) && l.transpose(0) == 12);
+/// A note that is held while the CHANNEL page changes still ends at its old place. That is no news.
+void noteOffsTeachNothing()
+{
+    for (const bool outFirst : {false, true})
+        for (const int offVelocity : {0, 64}) {
+            DestinationLearner l;
+            l.onHostNote(host(0, 0, 60, 80));
+            l.onOutNote(out(1, 1, 7, 60, 80));
+            l.onHostNote(host(1000, 0, 64, 90));
+            l.onOutNote(out(1001, 1, 9, 76, 90));  // channel 8 to 10, and Transpose +12
+            CHECK(at(l, 0, 1, 9) && l.transpose(0) == 12);
+            if (outFirst)
+                l.onOutNote(out(2000, 1, 7, 60, offVelocity, false));
+            l.onHostNote(host(2001, 0, 60, offVelocity, false));
+            if (!outFirst)
+                l.onOutNote(out(2002, 1, 7, 60, offVelocity, false));
+            CHECK(at(l, 0, 1, 9) && l.transpose(0) == 12);
+            l.onHostNote(host(3000, 0, 30, 20));  // nor once that moment is over
+            CHECK(at(l, 0, 1, 9) && l.transpose(0) == 12);
+        }
+    DestinationLearner l;  // nor if nothing is known yet
+    l.onHostNote(host(0, 0, 60, 0, false));
+    l.onOutNote(out(1, 1, 7, 60, 0, false));
+    CHECK(!l.destination(0).known());
 }
 
 void outBeforeHost()
@@ -239,6 +261,7 @@ void restoreAndRemove()
 int main()
 {
     oneInstance();
+    noteOffsTeachNothing();
     outBeforeHost();
     noMatch();
     severalInstances();

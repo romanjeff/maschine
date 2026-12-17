@@ -24,7 +24,7 @@ bool DestinationLearner::Places::otherThan(const OutNote &note) const
 
 void DestinationLearner::onHostNote(const HostNote &note)
 {
-    if (note.instance < 0)
+    if (note.instance < 0 || !note.on)
         return;
     advance(note.ns);
     if (hosts_.size() >= kMaxOpen) {  // half at once, so that a flood does not cost a resolve per note
@@ -43,6 +43,8 @@ void DestinationLearner::onHostNote(const HostNote &note)
 
 void DestinationLearner::onOutNote(const OutNote &note)
 {
+    if (!note.on)
+        return;
     advance(note.ns);
     if (outs_.size() >= kMaxOpen)
         settle(kMaxOpen / 2);
@@ -132,7 +134,7 @@ void DestinationLearner::settleAll()
 
 bool DestinationLearner::same(const Host &host, const Out &out)
 {
-    return !host.taken && host.note.on == out.note.on && host.note.velocity == out.note.velocity
+    return !host.taken && host.note.velocity == out.note.velocity
            && std::llabs(out.note.ns - host.note.ns) <= kWindowNs;
 }
 

@@ -15,6 +15,7 @@ namespace touchingpads {
 class DestinationLearner {
 public:
     // Both only take the note in. The work is done once, at the next question, however many came.
+    // Note-offs are ignored: a note that was held while the CHANNEL page changed still ends at its old place.
     void onHostNote(const HostNote &note);
     void onOutNote(const OutNote &note);
 

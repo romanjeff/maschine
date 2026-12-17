@@ -1,5 +1,5 @@
 // Thousands of random pads, notes, changes and failures. What was sent is judged by the test's own knowledge of
-// what was played, never by asking the Engine (but for where the notes go, which destination_test covers).
+// what was played, never by asking the Engine.
 #include "tests/Check.h"
 #include "tests/Rig.h"
 
@@ -77,7 +77,8 @@ public:
 
 private:
     struct Sound {
-        Place place;
+        Place place;       // as set on the CHANNEL page, at any time
+        Place learned{-1}; // where the last note went that came out: the notes there get pressure
         Settings settings;
         bool output = true, there = true, playing = false;
         std::map<int, int> hostPressure;  // by pitch
@@ -96,12 +97,7 @@ private:
     };
 
     int upTo(int n) { return static_cast<int>(random_() % static_cast<unsigned>(n)); }
-    /// Orderly: one transpose for each place. If only the transpose changes while notes sound, the learner goes back
-    /// to the old one when an old note ends, and a note played just then can stay without pressure.
-    Place placeOf(int port, int channel)
-    {
-        return {port, static_cast<uint8_t>(channel), 12 * (orderly_ ? (port + channel) % 3 : upTo(3))};
-    }
+    Place placeOf(int port, int channel) { return {port, static_cast<uint8_t>(channel), 12 * upTo(3)}; }
     Sound &soundOf(const Note &n) { return sounds_[static_cast<size_t>(n.instance)]; }
 
     // Events of one stream arrive up to 8 ms late, but never overtake each other.
@@ -153,6 +149,8 @@ private:
     void begin(const Note &n)
     {
         notes_.push_back(n);
+        if (n.out)
+            soundOf(n).learned = n.place;
         hostNote(n, true);
         outNote(n, true);
     }
@@ -227,6 +225,7 @@ private:
             rig_.engine.add(instance);
         s.there = !s.there;
         s.settings = {};
+        s.learned = {-1};
         s.hostPressure.clear();
         s.hostNotes.clear();
         s.playing = false;
@@ -322,8 +321,7 @@ private:
             expected[key];
         for (const Note &n : notes_) {
             const Sound &s = soundOf(n);
-            const Destination d = rig_.engine.destinations().destination(n.instance);
-            if (!n.out || d.port != n.place.port || d.channel != n.place.channel)
+            if (!n.out || s.learned.port != n.place.port || s.learned.channel != n.place.channel)
                 continue;
             const auto byPad = [&](const Pad &p) {
                 return p.down && !p.lost ? curved(s.settings.curve, s.settings.start, p.value) : 0;
