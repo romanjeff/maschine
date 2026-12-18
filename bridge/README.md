@@ -3,6 +3,8 @@
 `bridged` (root program on the Maschine+) and, later, VST3 plug-ins that bring USB audio devices into Maschine as Sounds.
 
 - `core/`: code shared by the daemon and the plug-ins. No third-party code, no I/O.
+- `shm/`: shared memory between `bridged` and the plug-ins (device segments, the clock share, the plug-in side
+  client); library `bridge_shm`, which links `bridge_core` only.
 - `daemon/`: `bridged`. GPLv3 (see `daemon/LICENSE-GPLv3`): the only place Overwitch-derived code may go.
 - `third_party/samplerate/config.h`: our own config for libsamplerate; none of its build system is run.
 - `tests/`: one program per `*_test.cpp`; `build.sh` runs them with the SDK loader, `sanitize.sh` with gcc's sanitizers.

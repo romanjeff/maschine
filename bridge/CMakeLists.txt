@@ -14,7 +14,7 @@ if(NOT EXISTS ${SAMPLERATE_DIR}/src/samplerate.c)
 endif()
 
 # Our own sources build with -Werror; the vendored ones do not.
-file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp daemon/*.cpp tests/*.cpp)
+file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp shm/*.cpp daemon/*.cpp tests/*.cpp)
 set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 
 # libsamplerate: only src/*.c, with the config in third_party/samplerate/config.h; none of its build system runs.
@@ -40,6 +40,13 @@ target_compile_options(bridge_dsp PRIVATE -Wall -Wextra)
 target_link_libraries(bridge_dsp PUBLIC bridge_core PRIVATE samplerate_static)
 set_target_properties(bridge_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Shared memory between bridged and the plug-ins: device segments, the clock share, the plug-in side client.
+# Links bridge_core only: never libsamplerate, libusb or ALSA, so the plug-ins can link it.
+add_library(bridge_shm STATIC shm/Segment.cpp shm/ClockShare.cpp shm/BridgeClient.cpp)
+target_compile_options(bridge_shm PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_shm PUBLIC bridge_core)
+set_target_properties(bridge_shm PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # The daemon (GPLv3, see daemon/LICENSE-GPLv3).
 add_executable(bridged daemon/main.cpp)
 target_compile_options(bridged PRIVATE -Wall -Wextra)
@@ -60,3 +67,7 @@ bridge_add_test(dll)
 bridge_add_test(driftloop)
 bridge_add_test(resampler_bench)
 target_link_libraries(resampler_bench_test PRIVATE bridge_dsp)
+bridge_add_test(segment)
+target_link_libraries(segment_test PRIVATE bridge_shm)
+bridge_add_test(client)
+target_link_libraries(client_test PRIVATE bridge_shm)
