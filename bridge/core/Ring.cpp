@@ -45,12 +45,17 @@ void RingView::write(FrameIndex at, const float* frames, int count) {
     }
     const int guard = int(guardFrames(h_->capacity));
     const FrameIndex written = h_->written_to.load(std::memory_order_relaxed);
-    // Silence for the frames skipped. Only the last capacity frames before `at` can ever be read, so a longer gap
-    // costs no more than one ring of zeros: the fill starts capacity frames before `at` (its first publish is the jump).
-    for (FrameIndex f = std::max(written, at - FrameIndex(h_->capacity)); f < at;) {
-        const int n = int(std::min<FrameIndex>(at - f, guard));
+    // Silence for the frames skipped, in time bounded by one ring: zero-fill forward from written_to for at most
+    // capacity frames, which leaves every slot zero.
+    const FrameIndex fillEnd = std::min(at, written + FrameIndex(h_->capacity));
+    for (FrameIndex f = written; f < fillEnd;) {
+        const int n = int(std::min<FrameIndex>(fillEnd - f, guard));
         storeChunk(f, nullptr, n);
         f += n;
+    }
+    if (at > fillEnd) {  // jump: no samples to store, so only the publish; it must come before the data chunks
+        std::atomic_thread_fence(std::memory_order_release);
+        h_->written_to.store(at, std::memory_order_release);
     }
     for (int done = 0; done < count;) {
         const int n = std::min(count - done, guard);

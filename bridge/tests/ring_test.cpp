@@ -138,6 +138,35 @@ static void hugeGapIsFastAndSilent() {
     CHECK(isSilent(out, 0, 100));
 }
 
+// After a write with a gap, every frame of the gap reads as zero with complete set, and nothing older than the
+// window is reported complete: no stale samples, for a gap inside one ring and for one that needs the jump.
+static void gapFramesNeverReadStale() {
+    const int cap = 1000, guard = int(RingView::guardFrames(cap));
+    for (FrameIndex at : {FrameIndex(100 + 400), FrameIndex(100 + cap), FrameIndex(100 + cap + 1), FrameIndex(100 + 3 * cap + 7)}) {
+        TestRing r(cap, 2);
+        writeRamp(r, 0, 100);
+        for (float& s : r.samples) if (s == 0.0f) s = 7.0f;  // slots the writer never touched hold garbage
+        writeRamp(r, at, 10);
+        std::vector<float> out(2 * cap);
+        for (FrameIndex from = std::max<FrameIndex>(0, at + 10 - cap - 50); from < at; from += 13) {
+            bool complete = false;
+            const int n = int(std::min<FrameIndex>(37, at - from));
+            r.view.read(from, out.data(), n, &complete);
+            bool bad = false;
+            for (int i = 0; i < n; ++i) {
+                const FrameIndex f = from + i;
+                const bool zero = out[size_t(i) * 2] == 0.0f && out[size_t(i) * 2 + 1] == 0.0f;
+                const bool old = f < 100 && out[size_t(i) * 2] == ramp(f, 0);
+                if (complete && !zero && !old) bad = true;                    // complete implies a true value
+                if (complete && f >= 100 && !zero) bad = true;                // gap frames are zero
+                if (!complete && !zero) bad = true;                           // incomplete frames read as zero
+            }
+            if (complete && from < at + 10 - cap + guard) bad = true;         // below the window: not complete
+            CHECK(!bad);
+        }
+    }
+}
+
 static void negativeStartIsSafe() {
     TestRing r(64, 2);
     std::vector<float> in(2 * 20);
@@ -222,6 +251,7 @@ int main() {
     wrapAround();
     gapIsSilent();
     hugeGapIsFastAndSilent();
+    gapFramesNeverReadStale();
     negativeStartIsSafe();
     concurrentReaderNeverSeesTornFrame();
     layout();
