@@ -1,0 +1,161 @@
+// The Overbridge back end: one Elektron box in Overbridge mode as a Backend (core/Backend.h).
+//
+// Derived from Overwitch's engine (https://github.com/dagargo/overwitch, commit
+// 2412fe69497d0ded49c1536dc434df18d21be65d, src/engine.c: Copyright (C) 2019 Stefan Rehm, (C) 2021 David García
+// Goñi, (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton), GPLv3 as all of bridge/daemon/.
+//
+// What is kept from Overwitch: the transfer layout and sizes (ObCodec.h), blocks per transfer, one interrupt transfer
+// in flight per direction for v2 / 2.1 (resubmitted from its own completion) and three isochronous ones for v3, the
+// order (IN submitted before OUT), the v3 clock reflection. What is not (R36): its DLL, resampler and ring buffers.
+// Every IN transfer goes to captured() as raw 48 kHz device frames with `now` = its completion time, and every OUT
+// transfer is filled by wantPlayback() (silence without one); DeviceEngine does DLL, drift and resampling.
+//
+// Threads. start() starts one USB thread (SCHED_FIFO kUsbPriority, R42); it opens the device, submits the transfers
+// and handles libusb's events, so every callback (captured, wantPlayback, connection) runs on it. Buffers are made
+// when the stream opens, never in a callback.
+//
+// Failures (spec 7.6, R41). Opening, claiming, an alt setting or a submit can fail. Then the stream is closed,
+// connection(false) is called once (DeviceEngine shows "not connected"), one log line says why, and the next attempt
+// is 30 s later at the earliest, never sooner: "USB bandwidth refused" (ENOSPC, LIBUSB_ERROR_NO_MEM), "device gone"
+// (LIBUSB_ERROR_NO_DEVICE), else "cannot start the stream: <why>". Retries that fail the same way log nothing more;
+// the attempt that works logs one line and calls connection(true).
+//
+// The USB side is an ObUsb: the libusb one (ObUsbLibusb.h) in bridged, a fake in the tests.
+#pragma once
+
+#include "core/Backend.h"
+#include "daemon/ObCodec.h"
+#include "daemon/ObDevices.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace bridge {
+
+class ObUsb {
+public:
+    enum class Status { Ok, Bandwidth, NoDevice, Failed, Cancelled };
+
+    // What the stream needs: the transfers of each direction and their sizes.
+    struct Plan {
+        ObVersion version = ObVersion::V2;
+        int in_transfers = 1, out_transfers = 1;   // in flight per direction
+        int in_length = 0, out_length = 0;         // bytes per transfer
+        int in_packets = 0, out_packets = 0;       // isochronous packets per transfer; 0 = interrupt transfers
+        unsigned timeout_ms = 0;                   // interrupt transfers only
+    };
+
+    // A finished transfer. data is the transfer's buffer (buffer(in, slot)). Isochronous: packet_length[i] is what
+    // packet i (at data + i * length / packets) received, < 0 if it failed.
+    struct Completion {
+        bool in;
+        int slot;
+        Status status;            // Ok, Failed (error, stall, timeout, overflow), NoDevice or Cancelled
+        const uint8_t* data;
+        int actual_length;
+        const int* packet_length;
+        double now;               // completion time, seconds of CLOCK_MONOTONIC
+    };
+
+    class Sink {
+    public:
+        virtual ~Sink() = default;
+        virtual void completed(const Completion&) = 0;   // called from pump() (and close(), with Cancelled)
+    };
+
+    virtual ~ObUsb() = default;
+    // Opens and claims the device's Overbridge interfaces for `plan` and makes the transfers and their buffers.
+    virtual Status open(const ObDevice&, const Plan&, Sink*, std::string& why) = 0;
+    virtual uint8_t* buffer(bool in, int slot) = 0;   // valid from open() to close()
+    virtual Status submit(bool in, int slot) = 0;
+    // Handles USB events for up to timeout_ms; completions call the sink on this thread.
+    virtual Status pump(int timeout_ms) = 0;
+    virtual void wake() = 0;    // any thread: makes a running pump() return soon
+    // Cancels what is in flight, waits for it (completions come as Cancelled or are ignored), releases what open()
+    // claimed. Idempotent.
+    virtual void close() = 0;
+};
+
+// libusb's submit or alt-setting error (and errno right after it) as an ObUsb status. The values are libusb's
+// (ObUsbLibusb.cpp checks them against libusb.h): -11 NO_MEM -> Bandwidth, -4 NO_DEVICE -> NoDevice, any error with
+// errno ENOSPC (the kernel's "no bandwidth", which libusb reports as IO or OTHER) -> Bandwidth.
+ObUsb::Status obClassifyUsbError(int libusb_error, int err_no);
+
+// OverbridgeBackend::Hooks (outside the class: gcc refuses a nested struct with member initializers as a default
+// argument of its own class).
+struct ObHooks {
+    std::function<double()> clock;              // seconds; default CLOCK_MONOTONIC
+    std::function<void(const char*)> log;       // one line; default Log::global()->rt()
+    bool manual = false;                        // tests: no thread; the caller runs poll()
+};
+
+class OverbridgeBackend : public Backend, private ObUsb::Sink {
+public:
+    using Hooks = ObHooks;
+    static constexpr double kRetrySeconds = 30.0;
+
+    OverbridgeBackend(const ObDevice&, const UsbDeviceInfo&, Profile, std::unique_ptr<ObUsb>, Hooks = {});
+    ~OverbridgeBackend() override;
+
+    DeviceDescription describe() const override { return desc_; }
+    bool start(Callbacks, std::string& why) override;
+    void stop() override;
+
+    // Manual mode: one step of the USB thread without waiting (an attempt if one is due, else pump(0)).
+    void poll();
+
+    ObUsb::Plan plan() const { return plan_; }
+    int attempts() const { return attempts_.load(std::memory_order_relaxed); }
+    bool streaming() const { return running_.load(std::memory_order_relaxed); }
+
+private:
+    void threadMain();
+    void step(bool may_wait);
+    void attempt();
+    void fail(ObUsb::Status, const std::string& why);
+    void completed(const ObUsb::Completion&) override;
+    void inV2(const ObUsb::Completion&);
+    void inV3(const ObUsb::Completion&);
+    void fillOut(int slot, int frames, double now);
+    void resubmit(bool in, int slot);
+    void logf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+
+    const ObDevice& dev_;
+    DeviceDescription desc_;
+    ObUsb::Plan plan_;
+    std::unique_ptr<ObUsb> usb_;
+    Hooks hooks_;
+    int blocks_ = 0, framesPerTransfer_ = 0;
+
+    // Callbacks and the USB thread's state.
+    Callbacks cb_;
+    std::vector<float> inFrames_, outFrames_;   // made in the constructor
+    bool connected_ = true;                     // as DeviceEngine assumes before the first connection()
+    ObUsb::Status failure_ = ObUsb::Status::Ok; // set by a completion, handled after pump()
+    std::string failureWhy_;
+    int lastLogged_ = -1;                       // the failure kind already logged in this episode
+    double nextAttempt_ = 0.0;
+    uint16_t outCounter_ = 0;
+    bool v3Synchronized_ = false;
+    ob::ObV3Clock v3Clock_;
+    uint64_t transferErrors_ = 0;
+
+    std::atomic<bool> running_{false}, stopping_{false}, started_{false};
+    std::atomic<int> attempts_{0};
+    std::mutex waitMutex_;
+    std::condition_variable wake_;
+    std::thread thread_;
+};
+
+// The back end for a device and profile, or nullptr (logged through `log`, default Log::global()) if obDeviceFor()
+// refuses it.
+std::unique_ptr<Backend> makeOverbridgeBackend(const UsbDeviceInfo&, Profile, std::unique_ptr<ObUsb>,
+                                               OverbridgeBackend::Hooks = {});
+
+} // namespace bridge

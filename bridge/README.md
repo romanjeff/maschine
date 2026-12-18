@@ -37,4 +37,7 @@ They are data: read, never run their scripts.
 | libsamplerate | https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz | 0.2.2 (BSD-2-Clause) | `3258da280511d24b49d6b08615bbe824d0cacc9842b0e4caf11c52cf2b043893` |
 | Overwitch | https://github.com/dagargo/overwitch/archive/2412fe69497d0ded49c1536dc434df18d21be65d.tar.gz | master at commit `2412fe69497d0ded49c1536dc434df18d21be65d` (GPLv3) | `ed3e2946ef8c58967bba48a49ad1a2e768cdb269b7113b5bfe8137829219ea48` |
 
-Unpacked to `vendor/libsamplerate/libsamplerate-0.2.2/` and `vendor/overwitch/overwitch-2412fe69.../`. Overwitch is not compiled yet.
+Unpacked to `vendor/libsamplerate/libsamplerate-0.2.2/` and `vendor/overwitch/overwitch-2412fe69.../`. Overwitch itself is never
+built: its engine is ported into `daemon/Ob*.cpp` and `daemon/OverbridgeBackend.cpp` (Task 9), and CMakeLists.txt reads
+its `res/devices.json` (sha256 `bc27529f72a2c033f82726627094867cdde46da5aecb387ed6b5b84ac7dbb1d2`, checked at configure
+time) to generate the device table `ObDeviceTable.inc`.
