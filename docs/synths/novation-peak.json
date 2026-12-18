@@ -22,7 +22,7 @@
  "programChange": {
   "supported": true,
   "range": "0-127 within each of 4 banks (A-D), 512 patches",
-  "bankSelect": "Supported (manual: \"Program/Bank Change messages\"); the bank-select CC number(s) and bank values are not documented",
+  "bankSelect": "CC 0 = 0, then CC 32 = bank counted from 1 (A = 1, B = 2, C = 3, D = 4), then the program change. CC 0 = 1 alone is ignored. Not documented in the manual (it only says \"Program/Bank Change messages\"). Tested on hardware 2026-12-17 via TouchingPads.",
   "source": "User Guide pp. 11, 35"
  },
  "polyAftertouch": {

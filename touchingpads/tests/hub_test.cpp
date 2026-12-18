@@ -516,7 +516,7 @@ void scrollsPresets()
     Hub &hub = Hub::get();
     const int a = hub.add();
     const PresetPtr first = presetOf("setup = cc 31 1\nprogram send = yes\nknob = A | cc 70 | 0-127\n");
-    const PresetPtr last = presetOf("setup = cc 31 9\nsetup = cc 32 8\nprogram send = yes\nbank = spread 8\nknob = B | cc 71 | 5-50\n");
+    const PresetPtr last = presetOf("setup = cc 31 9\nsetup = cc 32 8\nprogram send = yes\nbank = direct 8\nknob = B | cc 71 | 5-50\n");
     hub.load(a, {"Fake Synth", 4}, presetOf(""));
     for (const int id : {static_cast<int>(kProgram), kCc, kCc + 1})
         hub.loadKnob(a, id, 0.6);
@@ -542,7 +542,7 @@ void loadsProject()
     Hub &hub = Hub::get();
     fake::portIsThere = false;
     const int a = hub.add();
-    hub.load(a, {"Fake Synth", 4}, presetOf("setup = cc 31 6\nbank = spread 8\nknob = A | cc 70 | 0-127\n"));
+    hub.load(a, {"Fake Synth", 4}, presetOf("setup = cc 31 6\nbank = direct 8\nknob = A | cc 70 | 0-127\n"));
     const auto all = [&](const auto &set) {
         for (const int id : {static_cast<int>(kBank), static_cast<int>(kProgram), static_cast<int>(kProgramSend), kCc, kCc + 1})
             set(id);
@@ -601,7 +601,7 @@ void twoSynths()
     Hub &hub = Hub::get();
     const int a = hub.add(), b = hub.add();
     hub.load(a, {"Fake Synth", 9}, presetOf("knob = A | cc 29 61 | 0-255\n"));
-    hub.load(b, {"Fake Synth", 7}, presetOf("setup = cc 31 6\nbank = spread 8\nknob = B | cc 75 | 0-127\n"));
+    hub.load(b, {"Fake Synth", 7}, presetOf("setup = cc 31 6\nbank = direct 8\nknob = B | cc 75 | 0-127\n"));
     sleepMs(200);
     CHECK(same(takeSent(), {{0xB7, 31, 6}}));
     hub.setKnob(a, kCc, 1.0);
@@ -617,7 +617,7 @@ void twoSynths()
     CHECK(sentCount() == 0);
     hub.setKnob(b, kProgramSend, kYes);
     sleepMs(700);
-    CHECK(same(takeSent(), {{0xB7, 0, 8}, {0xC7, 3, 0}}));
+    CHECK(same(takeSent(), {{0xB7, 0, 0}, {0xC7, 3, 0}}));
     hub.setKnob(b, kBank, normalizedOf(1, 15));
     for (const int program : {4, 5, 6}) {
         hub.setKnob(b, kProgram, programAt(program));
@@ -625,7 +625,7 @@ void twoSynths()
     }
     hub.setKnob(a, kProgram, programAt(50));  // a's Program send is still No
     sleepMs(700);
-    CHECK(same(takeSent(), {{0xB7, 0, 24}, {0xC7, 6, 0}}));
+    CHECK(same(takeSent(), {{0xB7, 0, 1}, {0xC7, 6, 0}}));
     hub.remove(a);
     hub.remove(b);
 }

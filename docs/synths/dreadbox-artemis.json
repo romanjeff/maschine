@@ -22,7 +22,7 @@
   "programChange": {
     "supported": true,
     "range": "64 presets per bank, 8 banks, 512 slots (p.11). PC 0-63 is the implied range; numbering not documented.",
-    "bankSelect": "CC 0, BANK A-H, values split across 0-127 (p.70), so about 16 values per bank. CC 32 not listed."
+    "bankSelect": "CC 0 = bank number: A = 0 ... H = 7; values of 7 and above all select H. The manual says the values are split across 0-127 (p.70), but on firmware 1.2.x 8, 24, 40 ... all gave H. A program change alone selects within the current bank. CC 32 not listed. Tested on hardware 2026-12-17 via TouchingPads."
   },
   "polyAftertouch": {
     "receives": true,
@@ -1842,7 +1842,7 @@
         "BANK G",
         "BANK H"
       ],
-      "note": "64 presets per bank (p.11).",
+      "note": "64 presets per bank (p.11). On hardware (firmware 1.2.x, 2026-12-17, via TouchingPads) the value is the bank number, A = 0 ... H = 7, and 7 and above select H; the computedValueCentres below follow the manual's even split and all select H.",
       "displayRange": null,
       "computedValueCentres": [
         8,

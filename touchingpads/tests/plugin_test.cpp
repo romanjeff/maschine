@@ -351,7 +351,8 @@ void presetsOnScreen()
     CHECK(textOf(a.controller, kPresetId, position(4)) == "Typhon" && textOf(a.controller, kPresetId, position(6)) == "Tonverk");
     CHECK(textOf(a.controller, kPresetId, position(7)) == "Mono" && textOf(a.controller, kPresetId, 1.0) == "Mono");
     CHECK(titleOf(a.controller, kKnobId) == "Cutoff" && titleOf(a.controller, kKnobId + 23) == "ModEnv1 Rel");
-    CHECK(textOf(a.controller, kKnobId, 1.0) == "255" && textOf(a.controller, kBankId, 0.0) == "-");
+    CHECK(textOf(a.controller, kKnobId, 1.0) == "255" && textOf(a.controller, kBankId, 0.0) == "A");
+    CHECK(textOf(a.controller, kBankId, 1.0) == "D");  // Peak: banks A to D
 
     a.controller->setParamNormalized(kKnobId, 0.75);
     a.controller->setParamNormalized(kPresetId, position(7));
@@ -363,7 +364,8 @@ void presetsOnScreen()
     CHECK(textOf(a.controller, kKnobId, 0.75) == "high" && titleOf(a.controller, kKnobId + 1) == "Cut");
     for (ParamID id = kKnobId + 2; id < kOutputId; ++id)
         CHECK(titleOf(a.controller, id) == "-" && textOf(a.controller, id, 0.5) == "-");
-    CHECK(textOf(a.controller, kBankId, 0.0) == "1" && textOf(a.controller, kBankId, 1.0) == "4");
+    CHECK(textOf(a.controller, kBankId, 0.0) == "A" && textOf(a.controller, kBankId, 2.0 / 15) == "C");
+    CHECK(textOf(a.controller, kBankId, 1.0) == "D");  // past the last bank it stays there
     a.controller->setParamNormalized(kPresetId, position(20));  // still the last one
     CHECK(handler.restarts == 1 && handler.edits.size() == 2);
     CHECK(textIn(save(a)).starts_with("name = Mono\n"));
@@ -373,6 +375,7 @@ void presetsOnScreen()
     Instance b;
     CHECK(make(b));
     CHECK(titleOf(b.controller, kKnobId) == "Mine" && b.controller->getParamNormalized(kModeId) == kChannel);
+    CHECK(textOf(b.controller, kBankId, 0.0) == "-");  // a preset without banks
     a.controller->setComponentHandler(nullptr);
 }
 

@@ -5,7 +5,7 @@
 //     name = Peak
 //     pressure = poly            # poly, channel (if the line is missing) or a CC, as in: cc 74
 //     program send = no          # yes or no (if the line is missing)
-//     bank = none                # none (if the line is missing), spread 8 or direct 4
+//     bank = cc32 4              # none (if the line is missing), direct N or cc32 N, for N banks (1-16)
 //     setup = cc 31 6            # sent when the preset loads; up to 32 such lines
 //     knob = Cutoff | cc 29 61 | 0-255
 //     knob = Wave | cc 70 | 0-127
@@ -46,15 +46,11 @@ struct Knob {
     std::vector<std::string> values;  // empty, or the names of 2 or more equal steps from min to max
 };
 
-/// Preset::bankKind: how a bank is chosen before a program change. Banks count from 0.
-constexpr int kBankNone = 0;     // "none": the synth has no known way
-constexpr int kBankSpread8 = 1;  // "spread 8": 8 banks, CC 0 = bank * 16 + 8
-constexpr int kBankDirect4 = 2;  // "direct 4": 4 banks, CC 0 = bank
-/// The bank that the Bank knob chooses at this step; past the last one it stays there. -1 if there are no banks.
-inline int bankAt(int bankKind, int step)
-{
-    return bankKind == kBankSpread8 ? std::min(step, 7) : bankKind == kBankDirect4 ? std::min(step, 3) : -1;
-}
+/// Preset::bankKind: how a bank is chosen before a program change. Banks count from 0, Preset::bankCount of them.
+constexpr int kBankNone = 0;    // "none": the synth has no known way
+constexpr int kBankDirect = 1;  // "direct N": CC 0 = bank (Dreadbox Artemis)
+constexpr int kBankCc32 = 2;    // "cc32 N": CC 0 = 0, then CC 32 = bank + 1 (Novation Peak)
+constexpr int kMaxBanks = 16;   // the Bank knob has 16 steps
 
 struct Preset {
     std::string name;
@@ -62,10 +58,16 @@ struct Preset {
     int pressureCc = 74;  // for Mode::Cc; 74 if the preset names none
     bool programSend = false;
     int bankKind = kBankNone;
+    int bankCount = 0;  // 1 to kMaxBanks, 0 for kBankNone
     std::vector<std::array<uint8_t, 2>> setup;  // CC number and value, for the Sound's own channel
     std::vector<Knob> knobs;
     std::string text;  // the whole file, for the project to keep
 };
+/// The bank that the Bank knob chooses at this step; past the last one it stays there. -1 if there are no banks.
+inline int bankAt(const Preset &preset, int step)
+{
+    return preset.bankKind == kBankNone || preset.bankCount < 1 ? -1 : std::clamp(step, 0, preset.bankCount - 1);
+}
 /// Shared between the UI thread and the Hub thread, and never changed.
 using PresetPtr = std::shared_ptr<const Preset>;
 

@@ -216,14 +216,16 @@ std::string readProgramSend(std::string_view text, Preset &preset)
 std::string readBank(std::string_view text, Preset &preset)
 {
     const std::vector<std::string> words = wordsOf(text);
-    if (words == std::vector<std::string>{"none"})
+    if (words == std::vector<std::string>{"none"}) {
         preset.bankKind = kBankNone;
-    else if (words == std::vector<std::string>{"spread", "8"})
-        preset.bankKind = kBankSpread8;
-    else if (words == std::vector<std::string>{"direct", "4"})
-        preset.bankKind = kBankDirect4;
-    else
-        return "bank must be none, spread 8 or direct 4";
+        preset.bankCount = 0;
+        return "";
+    }
+    const int count = words.size() == 2 ? numberOf(words[1]) : -1;
+    if (count < 1 || count > kMaxBanks || (words[0] != "direct" && words[0] != "cc32"))
+        return "bank must be none, direct N or cc32 N, with N from 1 to 16 banks";
+    preset.bankKind = words[0] == "direct" ? kBankDirect : kBankCc32;
+    preset.bankCount = count;
     return "";
 }
 

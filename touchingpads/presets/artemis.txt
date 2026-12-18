@@ -4,7 +4,8 @@
 #   Firmware 1.2.0 or later
 #   Menu > CHANNEL = the channel of the Sound, not MPE
 #   Menu > CC IN = ON
-#   Menu > PC IN = ON, for program changes
+#   Menu > PC IN = ON, for program changes. Bank: CC 0 = bank number, A = 0 to H = 7,
+#   and 7 or more is H. A program change alone stays in the current bank.
 #   Menu > MOD MATRIX > AFTERTOUCH: at least one destination with an amount.
 #   Without it, pressure does nothing.
 #
@@ -17,7 +18,7 @@
 name = Artemis
 pressure = poly
 program send = no
-bank = spread 8
+bank = direct 8    # CC 0 = 0 to 7 for banks A to H; tested on hardware 2026-12-17
 setup = cc 31 6    # BASE: the knobs move the sound, not a modulation amount
 
 # Page 2

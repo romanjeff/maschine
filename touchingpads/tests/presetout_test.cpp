@@ -52,9 +52,9 @@ struct Rig {
     void turn(int id, double value) { positions[static_cast<size_t>(id)] = {static_cast<float>(value), 0}; }
     void turnTo(int id, int step) { turn(id, normalizedOf(step, specOf(static_cast<uint32_t>(id)).steps)); }
     void load(int id, double value) { positions[static_cast<size_t>(id)] = {static_cast<float>(value), 1}; }
-    void tick()
+    PresetOut::Send sender()
     {
-        const PresetOut::Send send = [this](const MidiMsg &m) {
+        return [this](const MidiMsg &m) {
             ++attempts;
             if (!works || failFrom == 0)
                 return false;
@@ -62,6 +62,10 @@ struct Rig {
             sent.push_back({ms, m.status, m.d1, m.d2});
             return true;
         };
+    }
+    void tick()
+    {
+        const PresetOut::Send send = sender();
         out.setPlace(place, there && place.known(), ns());
         out.read(positions, ns());
         out.sendSetup(ns(), limit, send);
@@ -266,7 +270,7 @@ void programs()
 {
     Rig r;
     r.place = kPeak;
-    r.preset(presetOf("bank = spread 8\nsetup = cc 31 6\nknob = A | cc 70 | 0-127\n"), false);
+    r.preset(presetOf("bank = direct 8\nsetup = cc 31 6\nknob = A | cc 70 | 0-127\n"), false);
     r.run(1000);
     r.sent.clear();
     for (int i = 1; i <= 3; ++i)
@@ -279,7 +283,7 @@ void programs()
     double last = r.ms;
     r.run(2000);
     CHECK(r.sent.size() == 2 && r.sent[0].ms == last + 400);
-    CHECK(r.took({{0, 0xB9, 0, 40}, {0, 0xC9, 3, 0}}));
+    CHECK(r.took({{0, 0xB9, 0, 2}, {0, 0xC9, 3, 0}}));
 
     for (int i = 10; i <= 12; ++i) {
         r.turnTo(kProgram, i);
@@ -288,10 +292,10 @@ void programs()
     }
     r.run(1000);
     CHECK(r.sent.size() == 2 && r.sent[0].ms == last + 400);
-    CHECK(r.took({{0, 0xB9, 0, 40}, {0, 0xC9, 12, 0}}));
+    CHECK(r.took({{0, 0xB9, 0, 2}, {0, 0xC9, 12, 0}}));
     r.turnTo(kBank, 15);  // past the last bank
     r.run(1000);
-    CHECK(r.took({{0, 0xB9, 0, 120}, {0, 0xC9, 12, 0}}));
+    CHECK(r.took({{0, 0xB9, 0, 7}, {0, 0xC9, 12, 0}}));
     r.turnTo(kBank, 9);  // still the last bank
     r.run(1000);
     CHECK(r.took({}));
@@ -346,6 +350,79 @@ void programs()
     CHECK(f.took({{0, 0xB9, 0, 0}, {0, 0xC9, 5, 0}}));
 }
 
+/// The bank messages as the synths took them on 2026-12-17: Artemis CC 0 = bank, Peak CC 0 = 0 and CC 32 = bank + 1.
+void bankMessages()
+{
+    Rig artemis;
+    artemis.place = kArtemis;
+    artemis.preset(presetOf("program send = yes\nbank = direct 8\n"), false);
+    artemis.load(kProgramSend, 1.0);
+    artemis.run(1000);
+    artemis.turnTo(kBank, 5);
+    artemis.turnTo(kProgram, 9);
+    artemis.run(1000);
+    CHECK(artemis.took({{0, 0xB7, 0, 5}, {0, 0xC7, 9, 0}}));
+    artemis.turnTo(kBank, 15);  // H is the last one
+    artemis.run(1000);
+    CHECK(artemis.took({{0, 0xB7, 0, 7}, {0, 0xC7, 9, 0}}));
+
+    Rig peak;
+    peak.place = kPeak;
+    peak.preset(presetOf("program send = yes\nbank = cc32 4\n"), false);
+    peak.load(kProgramSend, 1.0);
+    peak.run(1000);
+    peak.turnTo(kBank, 1);
+    peak.turnTo(kProgram, 7);
+    peak.run(1000);
+    CHECK(peak.took({{0, 0xB9, 0, 0}, {0, 0xB9, 32, 2}, {0, 0xC9, 7, 0}}));  // B8
+    peak.turnTo(kBank, 0);
+    peak.run(1000);
+    CHECK(peak.took({{0, 0xB9, 0, 0}, {0, 0xB9, 32, 1}, {0, 0xC9, 7, 0}}));  // A8
+    peak.turnTo(kBank, 15);  // D is the last one
+    peak.run(1000);
+    CHECK(peak.took({{0, 0xB9, 0, 0}, {0, 0xB9, 32, 4}, {0, 0xC9, 7, 0}}));
+
+    // The program change fails after both bank messages: all three again.
+    Rig f;
+    f.place = kPeak;
+    f.preset(presetOf("program send = yes\nbank = cc32 4\n"), false);
+    f.load(kProgramSend, 1.0);
+    f.run(1000);
+    f.failFrom = 2;
+    f.turnTo(kProgram, 3);
+    f.run(600);
+    CHECK(f.attempts == 3);
+    f.failFrom = -1;
+    f.run(2000);
+    CHECK(f.took({{0, 0xB9, 0, 0}, {0, 0xB9, 32, 1}, {0, 0xB9, 0, 0}, {0, 0xB9, 32, 1}, {0, 0xC9, 3, 0}}));
+}
+
+/// The port's limit counts every message of a program change: 1 without banks, 2 with direct, 3 with cc32.
+void programLimit()
+{
+    for (const auto &[bank, messages] : {std::pair{"none", 1}, std::pair{"direct 8", 2}, std::pair{"cc32 4", 3}}) {
+        for (const int room : {messages - 1, messages}) {
+            Rig r;
+            r.place = kPeak;
+            r.preset(presetOf("program send = yes\nbank = " + std::string(bank) + "\n"), false);
+            r.load(kProgramSend, 1.0);
+            r.run(1000);
+            r.turnTo(kProgram, 5);
+            r.run(200);
+            r.ms += 300;  // the program change is due
+            r.sent.clear();
+            PortLimit limit;
+            CHECK(limit.take(0, PortLimit::kBurst - room, r.ns()));
+            r.out.read(r.positions, r.ns());
+            const bool sent = r.out.sendProgram(r.ns(), limit, r.sender());
+            CHECK(sent == (room == messages));
+            CHECK(r.sent.size() == static_cast<size_t>(sent ? messages : 0));
+            if (sent)
+                CHECK(!limit.take(0, 1, r.ns()));  // all the room was taken
+        }
+    }
+}
+
 /// A host hands each knob that a preset moved back to the plug-in, perhaps late: that is nobody's hand.
 void lateEchoes()
 {
@@ -368,7 +445,7 @@ void loading()
 {
     Rig r;
     r.place = kPeak;
-    r.preset(presetOf(std::string(kTwo) + "bank = spread 8\n"), false);
+    r.preset(presetOf(std::string(kTwo) + "bank = direct 8\n"), false);
     r.run(20);
     for (const int id : {static_cast<int>(kBank), static_cast<int>(kProgram), static_cast<int>(kProgramSend), static_cast<int>(kFirstCc)})
         r.load(id, 1.0);
@@ -572,12 +649,16 @@ void order()
 
 int main()
 {
-    CHECK(bankAt(kBankNone, 3) == -1 && bankAt(kBankSpread8, 15) == 7 && bankAt(kBankDirect4, 2) == 2);
+    CHECK(bankAt(*presetOf(""), 3) == -1 && bankAt(*presetOf("bank = direct 8\n"), 15) == 7);
+    CHECK(bankAt(*presetOf("bank = direct 4\n"), 2) == 2 && bankAt(*presetOf("bank = cc32 16\n"), 15) == 15);
+    CHECK(bankAt(*presetOf("bank = cc32 1\n"), 5) == 0);
     setupOnce();
     setupNeedsThePort();
     knobs();
     presetChangeSendsNoKnob();
     programs();
+    bankMessages();
+    programLimit();
     lateEchoes();
     loading();
     order();

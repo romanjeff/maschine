@@ -12,7 +12,7 @@ int PresetOut::valueOf(size_t knob) const
     return preset_ && knob < preset_->knobs.size() ? knobValue(preset_->knobs[knob], knobs_[knob].position) : -1;
 }
 
-int PresetOut::bankValue() const { return preset_ ? bankAt(preset_->bankKind, bank_) : -1; }
+int PresetOut::bankValue() const { return preset_ ? bankAt(*preset_, bank_) : -1; }
 
 /// What was turned for another synth or preset, and has not gone out, never will.
 void PresetOut::forgetTurns()
@@ -121,13 +121,15 @@ bool PresetOut::sendProgram(int64_t now, PortLimit &limit, const Send &send)
     if (!programUnsent_ || !setupDone_ || now < programNs_ || now < retryNs_)
         return false;
     const int bank = bankValue();
-    if (!limit.take(place_.port, bank >= 0 ? 2 : 1, now))
+    const bool cc32 = bank >= 0 && preset_->bankKind == kBankCc32;
+    if (!limit.take(place_.port, bank < 0 ? 1 : cc32 ? 3 : 2, now))
         return false;
-    if (bank >= 0) {
-        const int value = preset_->bankKind == kBankSpread8 ? bank * 16 + 8 : bank;
-        if (!trySend({place_.port, static_cast<uint8_t>(0xB0 | place_.channel), 0, static_cast<uint8_t>(value)}, now, send))
-            return false;
-    }
+    const uint8_t cc = static_cast<uint8_t>(0xB0 | place_.channel);
+    // Direct: CC 0 = bank. CC 32: CC 0 = 0 and CC 32 = bank + 1; the Peak ignores CC 0 alone and counts A as 1.
+    if (bank >= 0 && !trySend({place_.port, cc, 0, static_cast<uint8_t>(cc32 ? 0 : bank)}, now, send))
+        return false;
+    if (cc32 && !trySend({place_.port, cc, 32, static_cast<uint8_t>(bank + 1)}, now, send))
+        return false;
     if (!trySend({place_.port, static_cast<uint8_t>(0xC0 | place_.channel), static_cast<uint8_t>(program_), 0}, now, send))
         return false;
     programUnsent_ = false;

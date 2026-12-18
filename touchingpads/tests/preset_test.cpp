@@ -25,7 +25,7 @@ constexpr Destination kPlace{2, 9};
 const std::string kExample = R"(name = Peak
 pressure = poly            # poly, channel, or cc 74
 program send = no
-bank = none                # none, spread 8 (CC 0 = bank * 16 + 8), direct 4 (CC 0 = bank)
+bank = none                # none, direct 8 (CC 0 = bank), cc32 4 (CC 0 = 0, CC 32 = bank + 1)
 setup = cc 31 6            # optional, repeatable, sent when the preset loads
 knob = Cutoff | cc 29 61 | 0-255
 knob = Wave | cc 70 | 0-127
@@ -100,10 +100,14 @@ void otherKeys()
     const Preset p = parsed("\n  # a comment\nKNOB=A|CC 7|1 - 20\nBank\t=\tDirect  4\nsetup = cc 0 3\nsetup = cc 99 127\n"
                             "pressure = CC 11\nProgram Send = YES\n\nname = F# = | ok\n");
     CHECK(p.name == "F# = | ok");  // a # inside a word is part of the name
-    CHECK(p.pressure == Mode::Cc && p.pressureCc == 11 && p.programSend && p.bankKind == kBankDirect4);
+    CHECK(p.pressure == Mode::Cc && p.pressureCc == 11 && p.programSend && p.bankKind == kBankDirect && p.bankCount == 4);
     CHECK(p.setup == (std::vector<std::array<uint8_t, 2>>{{0, 3}, {99, 127}}));
     CHECK(p.knobs.size() == 1 && p.knobs[0].name == "A" && p.knobs[0].min == 1 && p.knobs[0].max == 20);
-    CHECK(parsed("name = X\nbank = spread 8\npressure = channel").bankKind == kBankSpread8);
+    const Preset cc32 = parsed("name = X\nbank = CC32  16\npressure = channel");
+    CHECK(cc32.bankKind == kBankCc32 && cc32.bankCount == 16);
+    const Preset one = parsed("name = X\nbank = direct 1");
+    CHECK(one.bankKind == kBankDirect && one.bankCount == 1);
+    CHECK(parsed("name = X\nbank = none").bankCount == 0);
 
     // Two knobs may send the same CC.
     CHECK(parsed("name = X\nknob = A | cc 70 | 0-63\nknob = B | cc 70 | 64-127\n").knobs.size() == 2);
@@ -199,8 +203,10 @@ void refusesWithTheLine()
     lineRefused("pressure = cc", "poly");
     lineRefused("pressure = cc 128", "127");
     lineRefused("program send = maybe", "yes");
-    lineRefused("bank = spread 4", "spread 8");
-    lineRefused("bank = direct", "direct 4");
+    for (const char *bank : {"bank = spread 8", "bank = direct", "bank = direct 0", "bank = direct 17", "bank = cc32",
+                             "bank = cc32 0", "bank = cc32 17", "bank = cc32 -1", "bank = cc32 4 4", "bank = cc 32 4",
+                             "bank = direct x", "bank = 4"})
+        lineRefused(bank, "bank must be none, direct N or cc32 N, with N from 1 to 16 banks");
     lineRefused("setup = cc 31", "cc 31 6");
     lineRefused("setup = cc 31 128", "127");
     lineRefused("setup = cc 120 0", "120");
@@ -383,10 +389,10 @@ void builtInFiles(const std::map<std::string, std::string> &files)
     CHECK(hasHint("artemis.txt", "VCO Mix: both oscillators equal in the middle"));
     CHECK(hasHint("artemis.txt", "VCO2 Tune: not shifted in the middle"));
     const Preset artemis = preset("artemis.txt"), peak = preset("peak.txt");
-    CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankSpread8);
+    CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankDirect && artemis.bankCount == 8);
     CHECK(artemis.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
     CHECK(artemis.knobs.size() > 2 && sends(artemis.knobs[2], 1.0, 9, {{6, 127}}));  // the filter envelope amount
-    CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankNone && peak.setup.empty());
+    CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankCc32 && peak.bankCount == 4 && peak.setup.empty());
     CHECK(!peak.knobs.empty() && sends(peak.knobs[0], 1.0, 9, {{29, 127}, {61, 64}}));
     CHECK(preset("analog-four-mk2.txt").pressure == Mode::Channel);
     const Preset syntakt = preset("syntakt.txt");
@@ -431,7 +437,7 @@ void builtInFiles(const std::map<std::string, std::string> &files)
         {"Amp Attack", 73, -1, -1}, {"Amp Decay", 80, -1, -1}, {"Amp Sustain", 79, -1, -1}, {"Amp Release", 72, -1, -1},
         {"Filt EG Time", 12, -1, -1}, {"Amp EG Time", 78, -1, -1}, {"HPF Cutoff", 81, -1, -1}, {"HPF Reso", 82, -1, -1},
         {"FX1 Mix", 85, -1, -1}, {"FX2 Mix", 91, -1, -1}, {"FX2 Feedback", 90, -1, -1}, {"Glide", 5, -1, -1}});
-    CHECK(typhon.pressure == Mode::Channel && typhon.bankKind == kBankDirect4 && !typhon.programSend);
+    CHECK(typhon.pressure == Mode::Channel && typhon.bankKind == kBankDirect && typhon.bankCount == 4 && !typhon.programSend);
     CHECK(typhon.knobs.size() == 24 && typhon.setup.empty() && !anyNrpn(typhon) && !hasPair(typhon));
     CHECK(anyCc(typhon, 6));  // CC 6 is the filter envelope level here: allowed without NRPN
     for (const int cc : {96, 97, 98, 99, 100, 101})

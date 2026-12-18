@@ -22,8 +22,8 @@ std::string knobTextOf(uint32_t id, double normalized, const Preset &preset)
     case kPressureStart: return std::to_string(n) + " %";
     case kSmoothing: return n == 0 ? "Off" : std::to_string(n) + " ms";
     case kBank: {
-        const int bank = bankAt(preset.bankKind, n);
-        return bank < 0 ? "-" : std::to_string(bank + 1);
+        const int bank = bankAt(preset, n);  // as the synths show them: A, B, ...
+        return bank < 0 ? "-" : std::string(1, static_cast<char>('A' + bank));
     }
     case kProgram: return std::to_string(n + 1);
     case kProgramSend: return n ? "Yes" : "No";

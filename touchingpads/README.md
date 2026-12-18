@@ -83,7 +83,7 @@ hide the ending: the file must not be called `pads-off.txt.txt`.
 | Pressure curve | Soft 3 to Hard 3, like the pads' velocity curves |
 | Pressure start | Pressure below this is ignored |
 | Smoothing | Longer is smoother, and later |
-| Bank, Program | Sent together 0.4 s after the last turn of either, if Program send is Yes: turning only Bank sends the program too. Bank shows "-" if the preset has no banks |
+| Bank, Program | Sent together 0.4 s after the last turn of either, if Program send is Yes: turning only Bank sends the program too. Bank shows a letter, or "-" if the preset has no banks |
 | Program send | Switching it to Yes by hand sends the current program once, but not within 0.4 s after changing the preset or opening a project: then turn it to No and to Yes again |
 
 Pages 2 to 4 are the preset's knobs; "-" means unused. Page 5 has only Output, and turning it does nothing.
@@ -106,7 +106,7 @@ ending in `.txt`. Switch the Maschine+ **off** before you take the card out.
 name = My Synth
 pressure = poly            # poly, channel, or cc 74
 program send = no
-bank = none                # none, spread 8 (CC 0 = bank * 16 + 8), direct 4 (CC 0 = bank)
+bank = none                # none, direct 8 (CC 0 = bank), cc32 4 (CC 0 = 0, CC 32 = bank + 1)
 setup = cc 7 100           # optional, repeatable, sent when the preset loads; here: volume (CC 7) to 100
 knob = Cutoff | cc 29 61 | 0-255
 knob = Wave | cc 70 | 0-127
@@ -115,6 +115,9 @@ knob = Name | nrpn 1 20 | 0-127 | ch 14 | off, on
 
 These lines only show the format; the numbers are in your synth's manual. `presets/peak.txt` is a good file to start from.
 
+- `bank` says how the synth chooses a bank before the program change, for N banks (1 to 16): `direct N` sends
+  CC 0 = bank, counted from 0 (Artemis: A = 0 to H = 7); `cc32 N` sends CC 0 = 0 and then CC 32 = bank, counted
+  from 1 (Peak: A = 1 to D = 4). The Bank knob shows A, B, ... and stays on the last bank when turned further.
 - A knob line is: name | what it sends | range | channel, if not the Sound's | names for the values, if wanted.
 - `cc 29 61` is a pair of CCs for 256 steps. Use spaces between numbers, not commas.
 - Up to 24 knobs; names have at most 14 plain letters, digits and signs. A preset's name has at most 24.

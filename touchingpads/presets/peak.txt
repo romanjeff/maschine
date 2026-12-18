@@ -3,6 +3,9 @@
 # On the synth:
 #   Settings > MIDI CONTROL: MidiChan = the channel of the Sound
 #   Settings > MIDI ENABLE: CC/NRPN = Receive or Rec+Tran
+#   Settings > MIDI ENABLE: Bank/Patch = Receive or Rec+Tran, for banks and programs
+#   Bank: CC 0 = 0 and then CC 32 = bank, counted from 1 (A = 1 to D = 4), then the
+#   program change. CC 0 alone is ignored. Verified on hardware 2026-12-17.
 #   In each patch: a Mod Matrix slot with source AftTouch, a destination and
 #   some Depth. Without it, pressure does nothing.
 #   Firmware 2.2 or later, for fine steps on the knobs with two CCs
@@ -14,7 +17,7 @@
 name = Peak
 pressure = poly
 program send = no
-bank = none
+bank = cc32 4    # CC 0 = 0, then CC 32 = 1 to 4 for banks A to D; verified on hardware 2026-12-17
 
 # Page 2
 knob = Cutoff | cc 29 61 | 0-255
