@@ -19,6 +19,8 @@ struct UsbDeviceInfo {
     uint16_t vid = 0, pid = 0;
     std::string serial, product;   // the device's string descriptors; may be empty
     int bus = 0, address = 0;
+    std::string port;              // the port path as sysfs names the device ("1-1.4": bus 1, hub port 1, port 4);
+                                   // stays the same across replugs into the same socket. Empty if unknown.
     bool has_audio_class = false;  // an interface of class 1 (audio)
     bool has_audio_streaming = false;   // an interface of class 1, subclass 2 (audio streaming; Task 10)
 };
@@ -45,23 +47,46 @@ public:
     virtual void stop() = 0;   // no callback runs after it returns
 };
 
-// The name of a device's worker and segment (/dev/shm/bridge-<id>): its serial, with every byte a file name may
-// not hold replaced by '_'; "usb-<vid>-<pid>" if it has none.
-inline std::string workerId(const UsbDeviceInfo& u) {
-    std::string id;
-    for (char c : u.serial) {
+namespace matcher_detail {
+// Every byte a file name may not hold as '_', and no leading '.' (shm_detail::validSerial()).
+inline std::string fileSafe(const std::string& s) {
+    std::string out;
+    for (char c : s) {
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
                         c == '_' || c == '-';
-        id += ok ? c : '_';
+        out += ok ? c : '_';
     }
+    if (!out.empty() && out[0] == '.') out[0] = '_';
+    return out;
+}
+} // namespace matcher_detail
+
+// The name of a device's worker, log and segment (/dev/shm/bridge-<id>), the one a Receiver saves in a project:
+// "<vid>-<pid>-<serial>" ("1935-0b4a-000000000001"), or "<vid>-<pid>" if it has no serial; at most 64 bytes.
+// Task 11 bug 1, ruling 54: not the serial alone, since Elektron boxes in Overbridge mode all report 000000000001,
+// and a project saved with one box must never find another model under its id. Not the port either: the same box
+// keeps its id in any socket. Two boxes with the same id (same model and serial) are told apart by twinId().
+inline std::string workerId(const UsbDeviceInfo& u) {
+    char b[24];
+    snprintf(b, sizeof b, "%04x-%04x", unsigned(u.vid), unsigned(u.pid));
+    std::string id = b;
+    if (!u.serial.empty()) id += "-" + matcher_detail::fileSafe(u.serial);
     if (id.size() > 64) id.resize(64);
-    if (!id.empty() && id[0] == '.') id[0] = '_';
-    if (id.empty()) {
-        char b[24];
-        snprintf(b, sizeof b, "usb-%04x-%04x", unsigned(u.vid), unsigned(u.pid));
-        id = b;
-    }
     return id;
+}
+
+// The port path of a device: sysfs's, or "<bus>-dev<address>" if it is unknown (never empty).
+inline std::string portPath(const UsbDeviceInfo& u) {
+    if (!u.port.empty()) return u.port;
+    return std::to_string(u.bus) + "-dev" + std::to_string(u.address);
+}
+
+// The id of a device whose workerId() is already taken by another plugged device (an identical box), or whose config
+// entry names its port: "<id>-at-<port>", the id cut so that the whole is at most 64 bytes.
+inline std::string twinId(const std::string& id, const std::string& port) {
+    std::string suffix = "-at-" + matcher_detail::fileSafe(port);
+    if (suffix.size() > 32) suffix.resize(32);
+    return id.substr(0, 64 - suffix.size()) + suffix;
 }
 
 // The matcher for a device and its config entry: the first whose kind is the entry's mode and that matches.

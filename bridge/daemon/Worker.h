@@ -25,8 +25,9 @@ class Log;
 
 struct WorkerOptions {
     DaemonPaths paths;
-    std::string id;        // segment name, see workerId()
+    std::string id;        // segment name, see workerId() and twinId()
     UsbDeviceInfo info;
+    bool serial_shared = false;   // another plugged device reports the same serial (Config::find)
 };
 
 // The caller's part of the fixed delay (DeviceEngine's target_delay_frames, in Maschine frames), per profile:

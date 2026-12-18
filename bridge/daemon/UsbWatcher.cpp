@@ -5,6 +5,8 @@
 
 #include <libusb-1.0/libusb.h>
 
+#include <string>
+
 namespace bridge {
 
 UsbWatcher::~UsbWatcher() { stop(); }
@@ -117,10 +119,19 @@ UsbDeviceInfo UsbWatcher::read(libusb_device* dev) {
     // The strings from sysfs (R47): the kernel read them when it enumerated the device, so nothing is opened and no
     // request reaches the device (an Overbridge box or a busy interface is left alone). Only if sysfs has no entry
     // for the device (not mounted) is it opened to ask, as before.
+    // The port path (ruling 54: tells two boxes of one model and serial apart): sysfs's folder name, "1-1.4", which
+    // is "<bus>-<devpath>"; from libusb's port numbers if sysfs has no entry.
+    uint8_t ports[8];
+    const int depth = libusb_get_port_numbers(dev, ports, int(sizeof ports));
+    if (depth > 0) {
+        u.port = std::to_string(u.bus) + "-";
+        for (int i = 0; i < depth; ++i) u.port += (i ? "." : "") + std::to_string(ports[i]);
+    }
     UsbSysfsDevice s;
     if (usbDeviceFromSysfs("/sys", u.bus, u.address, s) && s.vid == u.vid && s.pid == u.pid) {
         u.serial = s.serial;
         u.product = s.product;
+        if (!s.devpath.empty()) u.port = std::to_string(u.bus) + "-" + s.devpath;
         return u;
     }
     libusb_device_handle* h = nullptr;

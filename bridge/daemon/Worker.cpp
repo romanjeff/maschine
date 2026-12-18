@@ -44,7 +44,7 @@ int runWorker(const WorkerOptions& o, const std::vector<DeviceMatcher>& matchers
     const UsbDeviceInfo& u = o.info;
     // The supervisor already reported every problem of the file; the worker names only its own entry's.
     const Config cfg = loadConfig(o.paths.config, [](const std::string&) {});
-    const DeviceConfig* e = cfg.find(u.serial, u.product);
+    const DeviceConfig* e = cfg.find(u.serial, u.product, u.port, o.serial_shared);   // the supervisor's entry
     if (!e) { log.line("\"%s\" is not in %s; nothing to do", u.product.c_str(), o.paths.config.c_str()); return kExitNothingToDo; }
     if (!e->error.empty()) { log.line("config.json line %d: %s; nothing to do", e->line, e->error.c_str()); return kExitNothingToDo; }
     if (!e->enabled) { log.line("disabled in config.json (line %d); nothing to do", e->line); return kExitNothingToDo; }

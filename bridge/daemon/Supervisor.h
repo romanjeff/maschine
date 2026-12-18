@@ -13,6 +13,11 @@
 //  - Workers get PR_SET_PDEATHSIG SIGTERM, so a supervisor killed outright takes them with it.
 //  - Config is read at start (and by each worker when it starts); a change takes effect with the next worker start
 //    of that device (replug) or a restart of bridged.
+//  - Ids (ruling 54): a device's worker, log and segment are named workerId() (model and serial). A second plugged
+//    device with the same id (an identical box: same model, same serial) gets twinId() (the id and its port), and
+//    so does a device whose config entry names its port. Arrivals reported together (bridged's start) are taken in
+//    port order, so the box on the lower port path keeps the plain id. A serial picks a config entry only while no
+//    other plugged device reports it (Config::find's serial_shared): Elektron boxes all report 000000000001.
 //
 // Single-threaded: start(), poll(), stopAll() and record() from one thread. Hotplug events may arrive on the
 // watcher's thread; they are queued and handled in poll().
@@ -66,6 +71,7 @@ struct WorkerRecord {
     UsbDeviceInfo info;
     bool present = false;            // plugged in
     bool wanted = false;             // to be served (config, matcher)
+    bool serialShared = false;       // another plugged device reported the same serial when this one arrived
     pid_t pid = 0;
     bool running = false;
     bool stopping = false;           // SIGTERM sent by the supervisor: the exit is not a crash
@@ -100,6 +106,7 @@ public:
     const WorkerRecord* record(const std::string& id) const;
 
 private:
+    bool matched(const UsbDeviceInfo&) const;   // some back end takes it
     void arrived(const UsbDeviceInfo&, double now);
     void removed(const UsbDeviceInfo&, double now);
     void spawn(WorkerRecord&, const std::string& id, double now);
@@ -115,6 +122,7 @@ private:
     bool started_ = false;
     bool stopped_ = false;   // stopAll() was called: no worker starts again
     std::map<std::string, WorkerRecord> workers_;
+    std::vector<UsbDeviceInfo> present_;   // every plugged device a matcher takes, as of the events handled
 
     std::mutex eventsMutex_;
     std::vector<HotplugEvent> events_;

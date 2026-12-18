@@ -3,6 +3,9 @@
 //   { "devices": [ { "match": "Syntakt", "enabled": true, "mode": "overbridge", "profile": "low",
 //                    "sources": ["Main", "Track 1", "Track 2"], "name": "Syntakt" } ] }
 //
+// Elektron boxes in Overbridge mode all report the serial 000000000001: match them by product name, and two of the
+// same model by product name and "port" (Config::find).
+//
 // Read with a small JSON reader of our own (objects, arrays, strings, numbers, booleans, null; no new dependency),
 // which knows the line of every value, so that every message names a line.
 //  - A file that is missing or is not valid JSON: no devices, one line.
@@ -22,6 +25,8 @@ enum class Profile { Low, Safe };
 struct DeviceConfig {
     int line = 0;                       // line of the entry's '{'
     std::string match;                  // an exact serial, or a part of the product name (case matters); required
+    std::string port;                   // optional: only the device on this USB port path ("1-1.4", as sysfs and
+                                        // bridged's log name it); for two boxes of one model
     bool enabled = false;               // required
     std::string mode;                   // "overbridge" | "class-compliant" | "sim" (tests); required
     Profile profile = Profile::Low;     // "low" (default) | "safe"
@@ -40,9 +45,14 @@ struct DeviceConfig {
 
 struct Config {
     std::vector<DeviceConfig> devices;
-    // The entry for a device: the first whose match is its serial, else the first whose match is part of its
-    // product name. Entries with an error count too (the device is then disabled, never served by another entry).
-    const DeviceConfig* find(const std::string& serial, const std::string& product) const;
+    // The entry for a device (ruling 54), the first of
+    //  1. those with "port" equal to the device's port whose match is its serial or part of its product name;
+    //  2. unless serial_shared (another plugged device reports the same serial, as all Elektron boxes in Overbridge
+    //     mode do: 000000000001), those without "port" whose match is its serial;
+    //  3. those without "port" whose match is part of its product name.
+    // Entries with an error count too (the device is then disabled, never served by another entry).
+    const DeviceConfig* find(const std::string& serial, const std::string& product, const std::string& port = "",
+                             bool serial_shared = false) const;
 };
 
 using Report = std::function<void(const std::string&)>;

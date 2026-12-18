@@ -24,8 +24,10 @@ void onSignal(int) { gStop.store(true); }
 void usage() {
     fprintf(stderr,
             "usage: bridged [--config FILE] [--shm-dir DIR] [--log-dir DIR] [--stderr]\n"
-            "       bridged --worker ID --serial S --product P --usb VID:PID:BUS:ADDRESS:AUDIO [the same options]\n"
-            "         (AUDIO: 1 = an audio interface, + 2 = an audio streaming interface)\n"
+            "       bridged --worker ID --serial S --product P --usb VID:PID:BUS:ADDRESS:AUDIO [--port PATH]\n"
+            "               [--serial-shared] [the same options]\n"
+            "         (AUDIO: 1 = an audio interface, + 2 = an audio streaming interface; PATH: the USB port path;\n"
+            "          --serial-shared: another plugged device reports the same serial)\n"
             "       bridged --version\n");
 }
 
@@ -74,6 +76,8 @@ int daemonMain(int argc, char** argv, const std::vector<DeviceMatcher>& matchers
         else if (a == "--serial" && next(v)) w.info.serial = v;
         else if (a == "--product" && next(v)) w.info.product = v;
         else if (a == "--usb" && next(v) && parseUsb(v, w.info)) haveUsb = true;
+        else if (a == "--port" && next(v)) w.info.port = v;
+        else if (a == "--serial-shared") w.serial_shared = true;
         else { fprintf(stderr, "bridged: bad argument \"%s\"\n", a.c_str()); usage(); return 2; }
     }
     if (worker && !haveUsb) { fprintf(stderr, "bridged: --worker needs --usb\n"); usage(); return 2; }
@@ -90,9 +94,9 @@ int daemonMain(int argc, char** argv, const std::vector<DeviceMatcher>& matchers
     int rc;
     if (worker) {
         w.paths = paths;
-        log.line("worker for \"%s\" (serial \"%s\", %04x:%04x at %d-%d), bridged %s", w.info.product.c_str(),
-                 w.info.serial.c_str(), unsigned(w.info.vid), unsigned(w.info.pid), w.info.bus, w.info.address,
-                 coreVersion());
+        log.line("worker for \"%s\" (serial \"%s\"%s, %04x:%04x, port %s), bridged %s", w.info.product.c_str(),
+                 w.info.serial.c_str(), w.serial_shared ? ", shared with another device" : "", unsigned(w.info.vid),
+                 unsigned(w.info.pid), portPath(w.info).c_str(), coreVersion());
         rc = runWorker(w, matchers, log, gStop);
     } else {
         log.line("bridged %s starting", coreVersion());

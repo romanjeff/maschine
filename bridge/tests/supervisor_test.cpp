@@ -9,6 +9,7 @@
 #include "daemon/Worker.h"
 #include "shm/BridgeClient.h"
 #include "shm/ClockShare.h"
+#include "shm/Segment.h"
 #include "tests/Check.h"
 #include "tests/ShmTest.h"
 
@@ -39,7 +40,7 @@ char** gArgv = nullptr;
 std::vector<DeviceMatcher> simMatchers() {
     DeviceMatcher m;
     m.kind = "sim";
-    m.matches = [](const UsbDeviceInfo& u) { return u.vid == 0 && u.pid == 0; };
+    m.matches = [](const UsbDeviceInfo& u) { return u.vid == 0; };   // pid: the model
     m.make = [](const UsbDeviceInfo& u, const DeviceConfig&) -> std::unique_ptr<Backend> {
         DeviceDescription d;
         d.name = u.product;
@@ -68,6 +69,18 @@ UsbDeviceInfo simDevice(const std::string& serial, const std::string& product) {
     u.bus = 1;
     u.address = 7;
     return u;
+}
+
+// The worker id (segment and log name) of a sim device (vid and pid 0) with this serial: workerId().
+std::string sid(const std::string& serial) { return "0000-0000-" + serial; }
+
+// The device name in a segment's header.
+std::string segmentName(const std::string& path) {
+    char raw[sizeof(SegmentHeader)] = {};
+    std::ifstream f(path, std::ios::binary);
+    f.read(raw, sizeof raw);
+    const char* name = raw + offsetof(SegmentHeader, device_name);
+    return std::string(name, strnlen(name, sizeof(SegmentHeader::device_name)));
 }
 
 double monoNow() { return double(nowNs()) * 1e-9; }
@@ -219,16 +232,16 @@ static void workersRunDevicesEndToEnd() {
         clock.step();
         if (++polls % 8 == 0) {
             r.sup->poll(monoNow());
-            ca.attach("SB-0001");
-            cb.attach("SB-0002");
+            ca.attach(sid("SB-0001"));
+            cb.attach(sid("SB-0002"));
         }
         okA = ca.status(nowNs()) == BridgeClient::Status::Ok;
         okB = cb.status(nowNs()) == BridgeClient::Status::Ok;
     }
     printf("workersRunDevicesEndToEnd: both running after %.1f s (A %d, B %d)\n", monoNow() - t0, okA, okB);
     CHECK(okA && okB);
-    const WorkerRecord* ra = r.rec("SB-0001");
-    const WorkerRecord* rb = r.rec("SB-0002");
+    const WorkerRecord* ra = r.rec(sid("SB-0001"));
+    const WorkerRecord* rb = r.rec(sid("SB-0002"));
     CHECK(ra && ra->running && ra->starts == 1 && ra->crashes == 0);
     CHECK(rb && rb->running && rb->starts == 1 && rb->crashes == 0);
 
@@ -245,7 +258,7 @@ static void workersRunDevicesEndToEnd() {
         const char* name = raw + offsetof(SegmentHeader, device_name);
         return std::make_pair(std::string(name, strnlen(name, 48)), int(delay));
     };
-    const auto ha = header("SB-0001"), hb = header("SB-0002");
+    const auto ha = header(sid("SB-0001")), hb = header(sid("SB-0002"));
     printf("workersRunDevicesEndToEnd: A \"%s\" delay %d, B \"%s\" delay %d\n", ha.first.c_str(), ha.second,
            hb.first.c_str(), hb.second);
     CHECK(ha.first == "Box A" && ha.second == 280);
@@ -272,18 +285,19 @@ static void workersRunDevicesEndToEnd() {
 
     // Unplugged: SIGTERM, a clean exit, the segment removed; the other device keeps running.
     r.watcher.leave(a);
-    const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec("SB-0001")->running; });
+    const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec(sid("SB-0001"))->running; });
     CHECK(stopped);
-    CHECK(r.rec("SB-0001")->crashes == 0 && !exists(r.shm + "/bridge-SB-0001"));
-    CHECK(r.rec("SB-0002")->running && exists(r.shm + "/bridge-SB-0002"));
+    CHECK(r.rec(sid("SB-0001"))->crashes == 0 && !exists(r.shm + "/bridge-" + sid("SB-0001")));
+    CHECK(r.rec(sid("SB-0002"))->running && exists(r.shm + "/bridge-" + sid("SB-0002")));
     // Plugged in again: a new worker right away, no backoff.
     r.watcher.arrive(a);
     r.sup->poll(monoNow());
-    CHECK(r.rec("SB-0001")->running && r.rec("SB-0001")->starts == 2);
+    CHECK(r.rec(sid("SB-0001"))->running && r.rec(sid("SB-0001"))->starts == 2);
 
     const std::string text = r.logText();
     printf("workersRunDevicesEndToEnd: log:\n%s", text.c_str());
-    CHECK(count(text, " SB-0001] ") >= 2 && count(text, " SB-0002] ") >= 1 && count(text, " supervisor] ") >= 2);
+    CHECK(count(text, " " + sid("SB-0001") + "] ") >= 2 && count(text, " " + sid("SB-0002") + "] ") >= 1 &&
+          count(text, " supervisor] ") >= 2);
     CHECK(count(text, "SCHED_FIFO") >= 1);   // non-root or not: the priority outcome is logged, once per thread
 }
 
@@ -291,8 +305,8 @@ static void workersRunDevicesEndToEnd() {
 static void crashedWorkerRestartsWithBackoff() {
     Rig r("{ \"devices\": [ " + simEntry("Crashy", ", \"sim_abort_after_ms\": 100") + " ] }", {0.2, 0.8, 60.0});
     r.watcher.arrive(simDevice("C-1", "Crashy Box"));
-    r.pollUntil(monoNow() + 10.0, [&] { return r.rec("C-1") && r.rec("C-1")->starts >= 5; });
-    const WorkerRecord* w = r.rec("C-1");
+    r.pollUntil(monoNow() + 10.0, [&] { return r.rec(sid("C-1")) && r.rec(sid("C-1"))->starts >= 5; });
+    const WorkerRecord* w = r.rec(sid("C-1"));
     CHECK(w != nullptr);
     if (!w) return;
     printf("crashedWorkerRestartsWithBackoff: %d starts, %d crashes; gaps", w->starts, w->crashes);
@@ -314,8 +328,8 @@ static void crashedWorkerRestartsWithBackoff() {
     // Unplugged while crashing: no stale segment is left, whether the worker was waiting for its restart (the
     // supervisor removes what the aborted worker left) or running (it stops and removes its own).
     r.watcher.leave(simDevice("C-1", "Crashy Box"));
-    const bool gone = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec("C-1")->running; });
-    CHECK(gone && !exists(r.shm + "/bridge-C-1"));
+    const bool gone = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec(sid("C-1"))->running; });
+    CHECK(gone && !exists(r.shm + "/bridge-" + sid("C-1")));
 }
 
 // Devices that are not in config.json, disabled, or whose entry has an error get no worker; each says why in the log.
@@ -330,7 +344,7 @@ static void disabledOrUnconfiguredDevicesGetNoWorker() {
     r.watcher.arrive(simDevice("D-4", "Wrong Mode"));   // no "overbridge" matcher takes a sim device
     r.pollUntil(monoNow() + 0.3, [] { return false; });
     for (const char* id : {"D-1", "D-2", "D-3", "D-4"}) {
-        const WorkerRecord* w = r.rec(id);
+        const WorkerRecord* w = r.rec(sid(id));
         CHECK(!w || w->starts == 0);
     }
     const std::string text = r.logText();
@@ -342,25 +356,131 @@ static void disabledOrUnconfiguredDevicesGetNoWorker() {
     CHECK(count(text, "D-4") >= 1 && count(text, "no back end") >= 1);
 }
 
+// Task 11 bug 1: the worker id (segment and log name) is the model (vid, pid) and the serial, so two models that
+// report the same placeholder serial (Elektron's 000000000001 in Overbridge mode) get two ids; the same device keeps
+// its id on any port. A second box of the same model and serial gets the port appended (twinId()).
+static void workerIdsTellModelsAndTwinsApart() {
+    UsbDeviceInfo stk;
+    stk.vid = 0x1935;
+    stk.pid = 0x0b4a;
+    stk.serial = "000000000001";
+    stk.product = "Elektron Syntakt";
+    UsbDeviceInfo a4 = stk;
+    a4.pid = 0x0b47;
+    a4.product = "Analog Four MKII";
+    CHECK(workerId(stk) == "1935-0b4a-000000000001");
+    CHECK(workerId(a4) == "1935-0b47-000000000001");
+    UsbDeviceInfo none = stk;
+    none.serial.clear();
+    CHECK(workerId(none) == "1935-0b4a");
+    UsbDeviceInfo odd = stk;
+    odd.serial = ".a b/" + std::string(80, 'x');
+    const std::string oddId = workerId(odd);
+    CHECK(oddId.size() <= 64 && shm_detail::validSerial(oddId) && oddId.rfind("1935-0b4a-_a_b_x", 0) == 0);
+    CHECK(twinId(workerId(stk), "1-1.4") == "1935-0b4a-000000000001-at-1-1.4");
+    const std::string longTwin = twinId(oddId, "1-1.4.3.2");
+    const std::string suffix = "-at-1-1.4.3.2";
+    CHECK(longTwin.size() <= 64 && shm_detail::validSerial(longTwin) && longTwin.size() > suffix.size() &&
+          longTwin.compare(longTwin.size() - suffix.size(), suffix.size(), suffix) == 0);
+    UsbDeviceInfo noPort = stk;
+    noPort.bus = 3;
+    noPort.address = 9;
+    CHECK(portPath(noPort) == "3-dev9");   // sysfs had no port path: bus and address, never empty
+    noPort.port = "3-2";
+    CHECK(portPath(noPort) == "3-2");
+    printf("workerIdsTellModelsAndTwinsApart: %s, %s, %s\n", workerId(stk).c_str(), workerId(a4).c_str(),
+           longTwin.c_str());
+}
+
+// Task 11 bug 1, the supervisor: a Syntakt and an A4 with the same serial, and a second A4 (same model, same serial,
+// another port), all plugged in at once: all three are served, each under its config entry's name and its own
+// segment. The first A4 keeps the plain id (a batch of arrivals is taken in port order), the twin's id names its
+// port. A serial-only entry, shared by two plugged boxes, names neither (the log says to match the product name);
+// an entry with "port" serves that box, under an id that names the port.
+static void sameSerialBoxesAreAllServed() {
+    UsbDeviceInfo stk = simDevice("000000000001", "Sim Syntakt");
+    stk.pid = 0x0b4a;
+    stk.address = 2;
+    stk.port = "1-1";
+    UsbDeviceInfo a4 = simDevice("000000000001", "Sim Four MKII");
+    a4.pid = 0x0b47;
+    a4.address = 4;
+    a4.port = "1-2";
+    UsbDeviceInfo twin = a4;
+    twin.address = 5;
+    twin.port = "1-3";
+    const std::string idStk = "0000-0b4a-000000000001", idA4 = "0000-0b47-000000000001", idTwin = idA4 + "-at-1-3";
+    {
+        Rig r("{ \"devices\": [\n  " + simEntry("Sim Syntakt", ", \"name\": \"Syntakt\"") + ",\n  " +
+              simEntry("Sim Four", ", \"name\": \"A4\"") + "\n] }\n");
+        const auto seg = [&](const std::string& id) { return r.shm + "/bridge-" + id; };
+        r.watcher.arrive(stk);
+        r.watcher.arrive(twin);   // before the first A4, in the same batch
+        r.watcher.arrive(a4);
+        const bool up = r.pollUntil(monoNow() + 10.0, [&] {
+            return exists(seg(idStk)) && exists(seg(idA4)) && exists(seg(idTwin));
+        });
+        CHECK(up);
+        for (const std::string& id : {idStk, idA4, idTwin}) {
+            const WorkerRecord* w = r.rec(id);
+            CHECK(w && w->running && w->starts == 1);
+        }
+        printf("sameSerialBoxesAreAllServed: names \"%s\", \"%s\", \"%s\"\n", segmentName(seg(idStk)).c_str(),
+               segmentName(seg(idA4)).c_str(), segmentName(seg(idTwin)).c_str());
+        CHECK(segmentName(seg(idStk)) == "Syntakt" && segmentName(seg(idA4)) == "A4" &&
+              segmentName(seg(idTwin)) == "A4");
+        // The first A4 unplugged: the twin keeps running under its id; plugged in again, the A4 has its id back.
+        r.watcher.leave(a4);
+        const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec(idA4)->running; });
+        CHECK(stopped && r.rec(idTwin)->running && r.rec(idStk)->running);
+        r.watcher.arrive(a4);
+        r.sup->poll(monoNow());
+        CHECK(r.rec(idA4)->running && r.rec(idA4)->starts == 2 && r.rec(idTwin)->starts == 1);
+        const std::string text = r.logText();
+        printf("sameSerialBoxesAreAllServed: log:\n%s", text.c_str());
+        CHECK(count(text, "not served") == 0);
+        CHECK(count(text, "port 1-3") >= 1);
+    }
+    {
+        Rig r("{ \"devices\": [ " + simEntry("000000000001") + " ] }");
+        r.watcher.arrive(stk);
+        r.watcher.arrive(a4);
+        r.pollUntil(monoNow() + 0.3, [] { return false; });
+        for (const std::string& id : {idStk, idA4}) CHECK(!r.rec(id) || r.rec(id)->starts == 0);
+        const std::string text = r.logText();
+        printf("sameSerialBoxesAreAllServed: serial-only entry: log:\n%s", text.c_str());
+        CHECK(count(text, "{ \"match\": \"Sim Syntakt\", \"enabled\": true, \"mode\": \"sim\" }") == 1);
+        CHECK(count(text, "{ \"match\": \"Sim Four MKII\", \"enabled\": true, \"mode\": \"sim\" }") == 1);
+        CHECK(count(text, "another plugged device has it too") == 2);
+    }
+    {
+        Rig r("{ \"devices\": [\n  " + simEntry("Sim Four", ", \"port\": \"1-3\", \"name\": \"A4 right\"") + ",\n  " +
+              simEntry("Sim Four", ", \"name\": \"A4\"") + "\n] }\n");
+        r.watcher.arrive(twin);   // alone
+        const bool up = r.pollUntil(monoNow() + 10.0, [&] { return exists(r.shm + "/bridge-" + idTwin); });
+        CHECK(up && segmentName(r.shm + "/bridge-" + idTwin) == "A4 right" && !r.rec(idA4));
+    }
+}
+
 // A segment left by a dead worker is never reused: the new worker makes a new file (new inode) for the same serial.
 static void staleSegmentIsReplaced() {
     Rig r("{ \"devices\": [ " + simEntry("Stale Box") + " ] }");
     std::string why;
-    SegmentLayout l = testLayout("S-1");
+    SegmentLayout l = testLayout(sid("S-1"));
     std::unique_ptr<Segment> old = Segment::create(l, why, r.shm);
     CHECK(old != nullptr);
     struct stat before{}, after{};
-    stat((r.shm + "/bridge-S-1").c_str(), &before);
+    stat((r.shm + "/bridge-" + sid("S-1")).c_str(), &before);
     r.watcher.arrive(simDevice("S-1", "Stale Box"));
     const bool replaced = r.pollUntil(monoNow() + 5.0, [&] {
         struct stat st{};
-        return stat((r.shm + "/bridge-S-1").c_str(), &st) == 0 && st.st_ino != before.st_ino;
+        return stat((r.shm + "/bridge-" + sid("S-1")).c_str(), &st) == 0 && st.st_ino != before.st_ino;
     });
     CHECK(replaced);
-    stat((r.shm + "/bridge-S-1").c_str(), &after);
+    stat((r.shm + "/bridge-" + sid("S-1")).c_str(), &after);
     CHECK((after.st_mode & 0777) == 0660);
     old.reset();   // the old Segment's destructor must not remove the worker's file
-    CHECK(exists(r.shm + "/bridge-S-1"));
+    CHECK(exists(r.shm + "/bridge-" + sid("S-1")));
 }
 
 // Supervisor stop: SIGTERM, and SIGKILL after the grace time for a worker that ignores it (sim_ignore_sigterm).
@@ -371,16 +491,16 @@ static void stopEscalatesToSigkill() {
         Rig r("{ \"devices\": [ " + simEntry("Stubborn", ", \"sim_ignore_sigterm\": true") + " ] }", {}, 0.5);
         r.watcher.arrive(simDevice("K-1", "Stubborn"));
         r.sup->poll(monoNow());
-        CHECK(r.rec("K-1") && r.rec("K-1")->running);
-        const bool up = r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-K-1"); });
+        CHECK(r.rec(sid("K-1")) && r.rec(sid("K-1"))->running);
+        const bool up = r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-" + sid("K-1")); });
         CHECK(up);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));   // past the worker's start: it has its handler
         const double t = monoNow();
         r.sup->stopAll();
         took = monoNow() - t;
-        status = r.rec("K-1")->lastStatus;
-        CHECK(!r.rec("K-1")->running);
-        CHECK(!exists(r.shm + "/bridge-K-1"));   // the killed worker could not remove it: the supervisor did
+        status = r.rec(sid("K-1"))->lastStatus;
+        CHECK(!r.rec(sid("K-1"))->running);
+        CHECK(!exists(r.shm + "/bridge-" + sid("K-1")));   // the killed worker could not remove it: the supervisor did
     }
     printf("stopEscalatesToSigkill: stopped in %.2f s, %s %d\n", took, WIFSIGNALED(status) ? "signal" : "exit",
            WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
@@ -394,7 +514,7 @@ static void clockSegmentAppearingLaterIsPickedUp() {
     Rig r("{ \"devices\": [ " + simEntry("Late Clock") + " ] }");
     unlink((r.shm + "/bridge-clock").c_str());
     r.watcher.arrive(simDevice("L-1", "Late Clock"));
-    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-L-1"); }));
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-" + sid("L-1")); }));
     std::string why;
     CHECK(ClockShare::createSegment(r.shm, why));
     ClockPump clock;
@@ -404,7 +524,7 @@ static void clockSegmentAppearingLaterIsPickedUp() {
     bool ok = false;
     for (int polls = 0; monoNow() < t0 + 40.0 && !ok;) {
         clock.step();
-        if (++polls % 8 == 0) { r.sup->poll(monoNow()); c.attach("L-1"); }
+        if (++polls % 8 == 0) { r.sup->poll(monoNow()); c.attach(sid("L-1")); }
         ok = c.status(nowNs()) == BridgeClient::Status::Ok;
     }
     printf("clockSegmentAppearingLaterIsPickedUp: running %.1f s after the clock segment appeared\n", monoNow() - t0);
@@ -426,7 +546,7 @@ static int testSupervisorMain(const std::string& dir) {
     w.arrive(simDevice("P-1", "Orphan Box"));
     for (bool written = false;;) {
         sup.poll(monoNow());
-        const WorkerRecord* r = sup.record("P-1");
+        const WorkerRecord* r = sup.record(sid("P-1"));
         if (!written && r && r->running) {
             std::ofstream(dir + "/worker.pid.tmp") << r->pid << "\n";
             rename((dir + "/worker.pid.tmp").c_str(), (dir + "/worker.pid").c_str());
@@ -456,7 +576,7 @@ static void killedSupervisorTakesItsWorkersWith() {
         _exit(127);
     }
     pid_t worker = 0;
-    const std::string segment = dir.file("shm") + "/bridge-P-1";
+    const std::string segment = dir.file("shm") + "/bridge-" + sid("P-1");
     for (const double until = monoNow() + 15.0; monoNow() < until && !(worker > 0 && exists(segment));) {
         std::ifstream(dir.file("worker.pid")) >> worker;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -496,6 +616,8 @@ int main(int argc, char** argv) {
     workersRunDevicesEndToEnd();
     crashedWorkerRestartsWithBackoff();
     disabledOrUnconfiguredDevicesGetNoWorker();
+    workerIdsTellModelsAndTwinsApart();
+    sameSerialBoxesAreAllServed();
     staleSegmentIsReplaced();
     stopEscalatesToSigkill();
     clockSegmentAppearingLaterIsPickedUp();

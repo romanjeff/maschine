@@ -44,7 +44,10 @@ std::string jsonEscape(const std::string& s) {
     return out;
 }
 
-bool samePort(const UsbDeviceInfo& a, const UsbDeviceInfo& b) { return a.bus == b.bus && a.address == b.address; }
+// The same plugged device: a bus address is unique while it is plugged in (the rest guards against a reused one).
+bool sameDevice(const UsbDeviceInfo& a, const UsbDeviceInfo& b) {
+    return a.bus == b.bus && a.address == b.address && a.vid == b.vid && a.pid == b.pid && a.serial == b.serial;
+}
 
 } // namespace
 
@@ -125,10 +128,29 @@ void Supervisor::poll(double now) {
         std::lock_guard<std::mutex> l(eventsMutex_);
         events.swap(events_);
     }
+    // Ruling 54. What is plugged in after all of these events first, so that whether a serial is shared is known
+    // before any of them is decided; then the removals (they free ids), then the arrivals still plugged in, in port
+    // order: at bridged's start every device comes in one batch, and the ids come out the same every time.
+    std::vector<UsbDeviceInfo> arrivals;
     for (const HotplugEvent& e : events) {
-        if (e.arrived) arrived(e.info, now);
-        else removed(e.info, now);
+        if (!matched(e.info)) continue;   // a device no back end takes (a keyboard, a hub): not ours, not logged
+        const auto it = std::find_if(present_.begin(), present_.end(),
+                                     [&](const UsbDeviceInfo& p) { return sameDevice(p, e.info); });
+        if (e.arrived && it == present_.end()) present_.push_back(e.info);
+        if (!e.arrived && it != present_.end()) present_.erase(it);
     }
+    for (const HotplugEvent& e : events)
+        if (!e.arrived) removed(e.info, now);
+    for (const HotplugEvent& e : events) {
+        const auto same = [&](const UsbDeviceInfo& p) { return sameDevice(p, e.info); };
+        if (e.arrived && std::any_of(present_.begin(), present_.end(), same) &&
+            std::none_of(arrivals.begin(), arrivals.end(), same))
+            arrivals.push_back(e.info);
+    }
+    std::stable_sort(arrivals.begin(), arrivals.end(), [](const UsbDeviceInfo& a, const UsbDeviceInfo& b) {
+        return portPath(a) < portPath(b);
+    });
+    for (const UsbDeviceInfo& u : arrivals) arrived(u, now);
     reap(now);
     for (auto& [id, w] : workers_) {
         if (w.running && w.stopping && !w.killed && now - w.termAt >= o_.term_grace_s) {
@@ -142,40 +164,63 @@ void Supervisor::poll(double now) {
     }
 }
 
-void Supervisor::arrived(const UsbDeviceInfo& u, double now) {
-    bool any = false;
-    for (const DeviceMatcher& m : matchers_) any = any || (m.matches && m.matches(u));
-    if (!any) return;   // a device no back end takes (a keyboard, a hub): not ours, not logged
+bool Supervisor::matched(const UsbDeviceInfo& u) const {
+    for (const DeviceMatcher& m : matchers_)
+        if (m.matches && m.matches(u)) return true;
+    return false;
+}
 
-    const std::string id = workerId(u);
+void Supervisor::arrived(const UsbDeviceInfo& u, double now) {
+    const bool shared = !u.serial.empty() && std::any_of(present_.begin(), present_.end(), [&](const UsbDeviceInfo& p) {
+        return !sameDevice(p, u) && p.serial == u.serial;
+    });
+    const std::string port = portPath(u);
+    const DeviceConfig* entry = config_.find(u.serial, u.product, u.port, shared);
+
+    // Its id: the one it has (an arrival reported twice), else workerId(), else (an identical box has that one, or
+    // its entry names its port) twinId().
+    std::string id;
+    for (const auto& [k, r] : workers_)
+        if (r.present && sameDevice(r.info, u)) { id = k; break; }
+    if (id.empty()) {
+        const std::string base = workerId(u);
+        const auto b = workers_.find(base);
+        const bool taken = b != workers_.end() && b->second.present;
+        id = taken || (entry && !entry->port.empty()) ? twinId(base, port) : base;
+        const auto t = workers_.find(id);
+        if (t != workers_.end() && t->second.present) {   // two devices with one port path: cannot happen
+            log_.line("device %s (\"%s\") at port %s: another device has that id (%d-%d); not served", id.c_str(),
+                      u.product.c_str(), port.c_str(), t->second.info.bus, t->second.info.address);
+            return;
+        }
+    }
     auto it = workers_.find(id);
     if (it == workers_.end()) {
         it = workers_.emplace(id, WorkerRecord{}).first;
         it->second.backoff = Backoff(o_.backoff);
     }
     WorkerRecord& w = it->second;
-    if (w.present && !samePort(w.info, u)) {
-        log_.line("device %s (\"%s\") at %d-%d: another device of that name is plugged in (%d-%d); not served",
-                  id.c_str(), u.product.c_str(), u.bus, u.address, w.info.bus, w.info.address);
-        return;
-    }
     w.info = u;
     w.present = true;
     w.wanted = false;
-    char what[160];
-    snprintf(what, sizeof what, "device %s (\"%s\", %04x:%04x at %d-%d)", id.c_str(), u.product.c_str(),
-             unsigned(u.vid), unsigned(u.pid), u.bus, u.address);
+    w.serialShared = shared;
+    char what[256];
+    snprintf(what, sizeof what, "device %s (\"%s\", %04x:%04x, serial \"%s\", port %s)", id.c_str(),
+             u.product.c_str(), unsigned(u.vid), unsigned(u.pid), u.serial.c_str(), port.c_str());
 
-    const DeviceConfig* entry = config_.find(u.serial, u.product);
     if (!entry) {
-        // A ready-to-paste entry: the serial (or the product name, if it has none) and the first matcher's kind.
+        // A ready-to-paste entry: the serial (the product name if it has none, or if another plugged device reports
+        // it too) and the first matcher's kind.
         std::string kind;
         for (const DeviceMatcher& m : matchers_)
             if (m.matches && m.matches(u)) { kind = m.kind; break; }
+        if (shared)
+            log_.line("%s: its serial is no use in %s, another plugged device has it too: match it by product name "
+                      "(two of one model: add \"port\": \"%s\")", what, o_.paths.config.c_str(), port.c_str());
         log_.line("%s: not in %s; not served. To serve it, add to \"devices\": "
                   "{ \"match\": \"%s\", \"enabled\": true, \"mode\": \"%s\" }",
-                  what, o_.paths.config.c_str(), jsonEscape(u.serial.empty() ? u.product : u.serial).c_str(),
-                  kind.c_str());
+                  what, o_.paths.config.c_str(),
+                  jsonEscape(u.serial.empty() || shared ? u.product : u.serial).c_str(), kind.c_str());
         return;
     }
     if (!entry->error.empty()) {
@@ -195,14 +240,15 @@ void Supervisor::arrived(const UsbDeviceInfo& u, double now) {
 }
 
 void Supervisor::removed(const UsbDeviceInfo& u, double now) {
-    const auto it = workers_.find(workerId(u));
-    if (it == workers_.end() || !it->second.present || !samePort(it->second.info, u)) return;
-    WorkerRecord& w = it->second;
-    w.present = false;
-    w.wanted = false;
-    log_.line("device %s unplugged", it->first.c_str());
-    if (w.running) terminate(w, now);
-    else dropSegment(it->first);   // a crashed worker waiting for its restart left one
+    for (auto& [id, w] : workers_) {
+        if (!w.present || !sameDevice(w.info, u)) continue;
+        w.present = false;
+        w.wanted = false;
+        log_.line("device %s unplugged", id.c_str());
+        if (w.running) terminate(w, now);
+        else dropSegment(id);   // a crashed worker waiting for its restart left one
+        return;
+    }
 }
 
 void Supervisor::terminate(WorkerRecord& w, double now) {
@@ -220,9 +266,11 @@ void Supervisor::spawn(WorkerRecord& w, const std::string& id, double now) {
     std::vector<std::string> args = o_.worker_command;
     for (const std::string& s : {std::string("--worker"), id, std::string("--serial"), u.serial,
                                  std::string("--product"), u.product, std::string("--usb"), std::string(usb),
-                                 std::string("--config"), o_.paths.config, std::string("--shm-dir"), o_.paths.shm_dir,
-                                 std::string("--log-dir"), o_.paths.log_dir})
+                                 std::string("--port"), u.port, std::string("--config"), o_.paths.config,
+                                 std::string("--shm-dir"), o_.paths.shm_dir, std::string("--log-dir"),
+                                 o_.paths.log_dir})
         args.push_back(s);
+    if (w.serialShared) args.push_back("--serial-shared");   // the worker finds the same config entry
     // Everything the child needs is made before fork(): between fork() and exec only async-signal-safe calls.
     std::vector<char*> argv;
     for (std::string& s : args) argv.push_back(s.data());

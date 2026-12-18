@@ -10,6 +10,10 @@
   `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
   `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
   removes it.
+  Each served device gets a worker, a log and a segment `/dev/shm/bridge-<id>`, `<id>` = `<vid>-<pid>-<serial>`
+  (`1935-0b4a-000000000001`); a second box of the same model and serial gets `<id>-at-<port path>`. Elektron boxes in
+  Overbridge mode all report the serial `000000000001`: in `config.json` match them by product name (`"Syntakt"`),
+  and two of one model by product name plus `"port": "1-1.4"` (the port path the log prints).
 - `plugin/`: the bridge plug-ins, all in one library `Bridge.vst3` (one clock share per Maschine process). Now the
   Bridge Receiver (vendor Maschine Lab): one source of one device into a Sound. Links `bridge_shm` and `bridge_core`
   only (no libsamplerate, libusb, ALSA or `daemon/` code; `build.sh` checks). Tests may point it elsewhere with

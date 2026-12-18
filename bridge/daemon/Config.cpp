@@ -1,6 +1,7 @@
 // See Config.h. The JSON reader is RFC 8259's grammar, nothing more: no comments, no trailing commas.
 #include "daemon/Config.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdint>
@@ -265,9 +266,15 @@ public:
         std::set<std::string> seen;
         // "match" first, wherever it stands: an entry disabled by an error before it must still be found by
         // Config::find (and so disable its device), never let a broader entry serve the device instead.
+        // The same for "port": an entry for one socket only, disabled by an error, must not disable the others.
         for (const Value::Member& m : v_.members)
             if (m.key == "match" && m.value.type == Value::String && !m.value.str.empty()) {
                 d.match = m.value.str;
+                break;
+            }
+        for (const Value::Member& m : v_.members)
+            if (m.key == "port" && m.value.type == Value::String && !m.value.str.empty()) {
+                d.port = m.value.str;
                 break;
             }
         for (const Value::Member& m : v_.members) {
@@ -278,6 +285,17 @@ public:
                 if (x.str.empty()) { error(m.line, "\"match\" is empty", d); break; }
                 d.match = x.str;
                 hasMatch = true;
+            } else if (m.key == "port") {
+                if (!isString(m, d)) break;
+                const bool digitsDotsDashes = std::all_of(x.str.begin(), x.str.end(), [](char c) {
+                    return (c >= '0' && c <= '9') || c == '.' || c == '-';
+                });
+                if (x.str.empty() || x.str.size() > 32 || !digitsDotsDashes) {
+                    error(m.line, "\"port\" must be a USB port path such as \"1-1.4\" (bridged's log names it), not " +
+                                      quoted(x.str), d);
+                    break;
+                }
+                d.port = x.str;
             } else if (m.key == "enabled") {
                 if (x.type != Value::Bool) { error(m.line, "\"enabled\" must be true or false, not " + show(x), d); break; }
                 d.enabled = x.b;
@@ -370,11 +388,18 @@ private:
 
 } // namespace
 
-const DeviceConfig* Config::find(const std::string& serial, const std::string& product) const {
+const DeviceConfig* Config::find(const std::string& serial, const std::string& product, const std::string& port,
+                                 bool serial_shared) const {
+    // Ruling 54. 1: an entry for the device's port (by serial or product); 2: by serial, if no other plugged device
+    // has it; 3: by product. Entries for another port never.
+    if (!port.empty())
+        for (const DeviceConfig& d : devices)
+            if (d.port == port && (d.matchesSerial(serial) || d.matchesProduct(product))) return &d;
+    if (!serial_shared)
+        for (const DeviceConfig& d : devices)
+            if (d.port.empty() && d.matchesSerial(serial)) return &d;
     for (const DeviceConfig& d : devices)
-        if (d.matchesSerial(serial)) return &d;
-    for (const DeviceConfig& d : devices)
-        if (d.matchesProduct(product)) return &d;
+        if (d.port.empty() && d.matchesProduct(product)) return &d;
     return nullptr;
 }
 

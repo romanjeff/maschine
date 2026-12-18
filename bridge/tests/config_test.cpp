@@ -194,6 +194,44 @@ static void matchingBySerialOrProduct() {
     CHECK(c.find("S0001", "syntakt") == nullptr);   // case matters: names are as the device reports them
 }
 
+// Task 11 bug 1: Elektron boxes in Overbridge mode all report serial 000000000001. A serial picks an entry only while
+// no other plugged device has it (the supervisor says so: serial_shared); then the product name does. An entry with
+// "port" (the sysfs port path, "1-1.4") is only for the device on that port, and goes first: two boxes of one model
+// can be told apart.
+static void sharedSerialFallsBackToProductAndPort() {
+    Lines log;
+    const Config c = parseConfig(R"({"devices":[
+        {"match":"000000000001","enabled":true,"mode":"overbridge","name":"by serial"},
+        {"match":"Syntakt","enabled":true,"mode":"overbridge","name":"Syntakt"},
+        {"match":"Analog Four","enabled":true,"mode":"overbridge","name":"A4"},
+        {"match":"Analog Four","port":"1-1.3","enabled":true,"mode":"overbridge","name":"A4 left"},
+        {"match":"000000000001","port":"1-1.5","enabled":true,"mode":"overbridge","name":"serial at 1-1.5"}]})",
+                                 log.sink());
+    log.print("sharedSerialFallsBackToProductAndPort");
+    CHECK(c.devices.size() == 5 && log.lines.empty());
+    if (c.devices.size() != 5) return;
+    CHECK(c.devices[3].port == "1-1.3" && c.devices[0].port.empty());
+    const std::string ser = "000000000001";
+    CHECK(c.find(ser, "Elektron Syntakt", "1-1.4", false) == &c.devices[0]);   // alone: the serial is the device's
+    CHECK(c.find(ser, "Elektron Syntakt", "1-1.4", true) == &c.devices[1]);    // shared: by product
+    CHECK(c.find(ser, "Analog Four MKII", "1-1.2", true) == &c.devices[2]);
+    CHECK(c.find(ser, "Analog Four MKII", "1-1.3", true) == &c.devices[3]);    // its port's entry first
+    CHECK(c.find(ser, "Analog Four MKII", "1-1.3", false) == &c.devices[3]);
+    CHECK(c.find(ser, "Elektron Digitone", "1-1.5", true) == &c.devices[4]);   // serial + port: unambiguous
+    CHECK(c.find(ser, "Elektron Digitone", "1-1.6", true) == nullptr);
+    CHECK(c.find("S7", "Analog Four MKII", "", false) == &c.devices[2]);       // port unknown: no port entry
+    CHECK(c.find(ser, "Elektron Syntakt") == &c.devices[0]);                   // the old two-argument form
+
+    Lines bad;
+    const Config b = parseConfig(R"({"devices":[
+        {"match":"A","enabled":true,"mode":"overbridge","port":5},
+        {"match":"B","enabled":true,"mode":"overbridge","port":"1-1/../x"},
+        {"match":"C","enabled":true,"mode":"overbridge","port":""}]})", bad.sink());
+    bad.print("sharedSerialFallsBackToProductAndPort");
+    CHECK(b.devices.size() == 3 && bad.lines.size() == 3 && bad.containing("\"port\"") == 3);
+    for (const DeviceConfig& d : b.devices) CHECK(!d.enabled && !d.error.empty());
+}
+
 // Fix round 1: an error key before "match" still leaves the entry findable, so its device is disabled rather than
 // served by a broader entry further down.
 static void errorBeforeMatchStillDisablesItsDevice() {
@@ -219,6 +257,7 @@ int main() {
     syntaxErrorsAndMissingFile();
     stringsAndNumbers();
     matchingBySerialOrProduct();
+    sharedSerialFallsBackToProductAndPort();
     printf("config_test: %d failed\n", checkFailures);
     return checkExit();
 }
