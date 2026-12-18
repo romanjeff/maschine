@@ -90,7 +90,9 @@ ObUsb::Status LibusbObUsb::claim(int interface, int alt, std::string& why) {
 // Overwitch's vendor IN requests before streaming (all to the device, wValue 0, wIndex 0).
 bool LibusbObUsb::controlInit(std::string& why) {
     uint8_t buf[32] = {};
-    const uint8_t type = LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE;
+    // Three different libusb enums: combine them as integers (C++20 deprecates enum-enum bitwise operations).
+    const uint8_t type = static_cast<uint8_t>(unsigned{LIBUSB_ENDPOINT_IN} | unsigned{LIBUSB_REQUEST_TYPE_VENDOR}
+                                              | unsigned{LIBUSB_RECIPIENT_DEVICE});
     if (plan_.version == ObVersion::V3) {
         // ow_engine_init_control_v3: request 0 three times (20 and 140 ms apart), then 2, then 1, as Elektron's
         // driver does in the captures.
