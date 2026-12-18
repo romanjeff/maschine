@@ -11,6 +11,8 @@
 //   7. Does a knob value stored on a step arrive before, with or after that step's note?
 //   9. Does Maschine mark live notes (kIsLive), so that conditions can leave them alone?
 //   8. Can a plug-in send notes back into Maschine, as plug-in output or through a virtual MIDI port?
+// Parts of the VST3 plug-in boilerplate are adapted from Native Instruments' maschine-plus-sdk-examples
+// (Zacken), MIT licence, Copyright (c) 2026 inMusic NI GmbH. See THIRD-PARTY-NOTICES.md.
 #include "Worker.h"
 
 #include "vst/State.h"

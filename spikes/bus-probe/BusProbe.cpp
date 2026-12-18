@@ -2,6 +2,8 @@
 //   Out 1: 220 Hz left, 440 Hz right     Out 2: 277 / 554     Out 3: 330 / 659     Out 4: 392 / 784
 // Question: do outputs 2-4 appear in Maschine as input sources for other Sounds? The log shows
 // what Maschine asks for and which buffers it really hands over.
+// Parts of the VST3 plug-in boilerplate are adapted from Native Instruments' maschine-plus-sdk-examples
+// (Zacken), MIT licence, Copyright (c) 2026 inMusic NI GmbH. See THIRD-PARTY-NOTICES.md.
 #include "vst/State.h"
 
 #include "pluginterfaces/base/ustring.h"

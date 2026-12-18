@@ -16,3 +16,7 @@ __pycache__/
 # Agent working files
 /.superpowers/
 /.worktrees/
+
+# Device-specific and NI material moved out of the repo
+/docs/maschine-plus/device/tools-list.json
+/docs/ni-report-draft.md

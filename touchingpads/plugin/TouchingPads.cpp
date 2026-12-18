@@ -1,5 +1,7 @@
 // TouchingPads: a silent VST3 instrument. It makes no sound: it sends pad pressure and CCs to hardware synths.
 // This file holds the plug-in's life and its audio side; the work happens in core/ and io/.
+// Parts of the VST3 plug-in boilerplate are adapted from Native Instruments' maschine-plus-sdk-examples
+// (Zacken), MIT licence, Copyright (c) 2026 inMusic NI GmbH. See THIRD-PARTY-NOTICES.md.
 #include "plugin/Plugin.h"
 
 #include "core/Events.h"
