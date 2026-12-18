@@ -40,14 +40,24 @@
 //    re-anchors on it, keeping its period, and for 1 s both DLLs correct only their time (period held) at 1 Hz and
 //    B is the tune value, to re-acquire quickly without disturbing the period. W is not moved; the caller sees the
 //    underrun and calls resyncToTarget().
-//  - Maschine rate change: every >= 0.25 s, the Maschine rate is measured from raw samples. If it is within 1 % of
-//    the other supported rate (44100 or 48000), the loop restarts at that rate: Maschine DLL reset, W re-anchored,
-//    boot phase, locked() false. A rate within neither is ignored (a stall of Maschine, not a rate change).
-//    The caller must treat this as a stream restart: the re-anchored W may lie below what was already written.
+//  - Maschine rate: an input, never inferred. setMaschineRate() passes the rate Maschine publishes (ClockShare,
+//    Task 4). A change of that value is the only thing that restarts the loop: at the next onMaschine() the Maschine
+//    DLL resets at the new rate, W is re-anchored forward only (below), the phase goes back to boot (locked() false)
+//    and epoch() goes up. The rate measured from raw samples (windows of >= 0.25 s) is only a cross-check:
+//    implausibleMaschineClock() is true after two windows in a row more than 1 % off the published rate. One bad
+//    window is normal: a stall of Maschine (its counter frozen for 20 ms) makes one 0.25 s window read 8 % slow.
+//  - W never moves backward (readers are not safe against rewrites): a re-anchor after a restart and a re-sync both
+//    move W forward by whole frames or not at all. When the delay is above the target (Maschine stalled with its
+//    counter frozen, or the restart's estimate was below the old W), the ratio slews it back, at most 1000 ppm, about
+//    48 frames per second of delay at 48 kHz: a 20 ms Maschine stall takes about 20-25 s to absorb.
+//  - epoch() counts discontinuities of W the engine must know about: the first anchor, every restart, every
+//    resyncToTarget().
 #pragma once
 
 #include "core/Dll.h"
 #include "core/Frames.h"
+
+#include <cstdint>
 
 namespace bridge {
 
@@ -58,17 +68,24 @@ public:
     DriftLoop(double device_rate, double maschine_rate, int target_delay_frames);
     void onDevice(ClockSample s);             // after each USB transfer or ALSA period
     void onMaschine(ClockSample s);           // from ClockShare (Task 4)
+    // The rate Maschine publishes. Call it with every onMaschine() (or whenever it is read); a value different
+    // from the current one restarts the loop at the next onMaschine(). Before the first onMaschine() it only
+    // replaces the constructor's rate. Non-positive values are ignored.
+    void setMaschineRate(double rate);
     double ratio() const { return ratio_; }   // for the Resampler: Maschine frames per device frame
     // Where device frame d lands in Maschine frames, for d at or after the first frame of the newest transfer.
-    // Valid once both clocks have been seen (anchored()); 0 before.
+    // Valid once both clocks have been seen (anchored()); 0 before, and a failed assert in a debug build.
     FrameIndex writeIndexFor(FrameIndex device_frame) const;
     bool locked() const { return phase_ == Phase::Run; }   // after the boot and tuning periods
     // After an underrun: the write position jumps forward so that the delay is the target again. Never backward
-    // (readers are not safe against rewrites), so it never makes the delay larger than the target.
+    // (readers are not safe against rewrites), so it never makes the delay larger than the target. The ratio is
+    // recomputed from the new error: call it before reading ratio() for the newest transfer. Bumps epoch().
     void resyncToTarget();
 
     bool anchored() const { return phase_ != Phase::Waiting; }
-    double maschineRate() const { return masRate_; }   // the supported rate in use (44100 or 48000)
+    double maschineRate() const { return masRate_; }   // the published rate in use
+    bool implausibleMaschineClock() const { return implausible_; }   // the measured rate disagrees (see above)
+    uint32_t epoch() const { return epoch_; }          // 0 until anchored; see above
     double delayError() const { return err_; }         // e of the model above, Maschine frames
 
 private:
@@ -76,17 +93,24 @@ private:
     double masTimeToFrame(double t) const;
     double devFrameToTime(double d) const;
     double estimatedError() const;
-    void anchor(double now);
+    void anchor(double now, bool forwardOnly);
+    double loopHz() const;
+    void updateRatio();
     void setPhase(Phase p, double now);
     void applyBandwidths();
     void startReacquire(double now);
-    void restartAtMaschineRate(double rate, ClockSample s);
+    void restartAtMaschineRate(ClockSample s);
+    void checkMaschineRate(ClockSample s);
 
     double devRate_, masRate_, target_;
     Dll dev_, mas_;
     bool devSeen_ = false, masSeen_ = false;
     FrameIndex devFrame_ = 0, masFrame_ = 0;   // frames of the newest samples
+    double pendingRate_ = 0.0;                  // published rate not applied yet (0: none)
     ClockSample rateRef_{0.0, 0};               // start of the current Maschine rate measurement
+    int rateMismatches_ = 0;                    // windows in a row off the published rate
+    bool implausible_ = false;
+    uint32_t epoch_ = 0;
     FrameIndex baseFrame_ = 0;                  // first frame of the newest transfer
     double basePos_ = 0.0;                      // W(baseFrame_)
     double ratio_;

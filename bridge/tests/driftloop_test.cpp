@@ -28,6 +28,8 @@ struct SimClock {
     double frameAt(double t) const { return baseFrame + (t - baseTime) * rate; }
     double timeOf(double f) const { return baseTime + (f - baseFrame) / rate; }
     void changeRate(double t, double newRate) { baseFrame = frameAt(t); baseTime = t; rate = newRate; }
+    // The counter stops at time t for `seconds`, then goes on from where it stopped.
+    void freeze(double t, double seconds) { baseFrame = frameAt(t); baseTime = t + seconds; }
 };
 
 struct Sim {
@@ -39,10 +41,11 @@ struct Sim {
     DriftLoop loop;
     double now = 0.0;
     bool deviceStalled = false;
+    double published;         // the Maschine rate ClockShare publishes, passed with every Maschine sample
 
     Sim(double devPpm, double masRate)
         : dev{kDeviceRate * (1.0 + devPpm * 1e-6), 0.0123}, mas{masRate, 0.0},
-          loop(kDeviceRate, masRate, kTarget) {}
+          loop(kDeviceRate, masRate, kTarget), published(masRate) {}
 
     double devTime(FrameIndex d) const { return dev.timeOf(double(d) + lost); }
     // The delay of reported device frame d, as DriftLoop.h defines it.
@@ -63,6 +66,7 @@ struct Sim {
             } else {
                 if (tm > end) break;
                 now = tm;
+                loop.setMaschineRate(published);
                 loop.onMaschine({tm + jitter(rng), masNext});
                 masNext += 128;
             }
@@ -135,7 +139,9 @@ static void underrunResyncsToSameDelay() {
     const double lateBy = kTarget - s.delayOf(d);
     CHECK(lateBy > 9000.0);       // without a re-sync, this frame would land about 200 ms too early: an underrun
     const FrameIndex extrapolated = s.loop.writeIndexFor(d);
+    const uint32_t epoch = s.loop.epoch();
     s.loop.resyncToTarget();
+    CHECK(s.loop.epoch() == epoch + 1);
     CHECK(s.loop.writeIndexFor(d) >= extrapolated);   // forward only
     CHECK(s.loop.writeIndexFor(d) > before);
     const double right = s.delayOf(d) - kTarget;
@@ -155,29 +161,62 @@ static void underrunResyncsToSameDelay() {
     CHECK(stayedLocked);
 }
 
-// Maschine goes from 44.1 to 48 kHz (its frame counter goes on). locked() turns false soon, the loop locks again and
-// then holds the delay in 48 kHz frames.
+// Maschine goes from 44.1 to 48 kHz and publishes it (its frame counter goes on). locked() turns false, epoch() goes
+// up once, the write position does not go back, the loop locks again and then holds the delay in 48 kHz frames.
 static void rateChangeOfMaschineIsDetected() {
     Sim s(100.0, 44100.0);
     CHECK(s.runUntilLocked(15.0));
     s.runUntil(s.now + 20.0);
     CHECK(s.loop.locked());
+    CHECK(s.loop.epoch() == 1);
     const double changeAt = s.now;
+    const FrameIndex d0 = s.lastDevice();
+    const FrameIndex w0 = s.loop.writeIndexFor(d0);
     s.mas.changeRate(changeAt, 48000.0);
     s.masNext = FrameIndex(std::ceil(s.mas.frameAt(changeAt) / 128.0)) * 128;
+    s.published = 48000.0;
     double unlockedAt = -1.0;
-    s.runUntil(changeAt + 1.0, [&] { if (unlockedAt < 0 && !s.loop.locked()) unlockedAt = s.now; });
+    bool forward = true;
+    FrameIndex lastW = w0, lastD = d0;
+    s.runUntil(changeAt + 1.0, [&] {
+        if (unlockedAt < 0 && !s.loop.locked()) unlockedAt = s.now;
+        forward = forward && s.loop.writeIndexFor(lastD) >= lastW;
+        lastD = s.lastDevice();
+        lastW = s.loop.writeIndexFor(lastD);
+    });
     CHECK(unlockedAt > 0.0);
+    CHECK(forward);
     CHECK(s.loop.maschineRate() == 48000.0);
+    CHECK(s.loop.epoch() == 2);
+    CHECK(!s.loop.implausibleMaschineClock());
     const bool relocked = s.runUntilLocked(changeAt + 30.0);
     CHECK(relocked);
-    printf("rateChangeOfMaschineIsDetected: unlocked %.2f s after the change, locked again after %.1f s\n",
+    printf("rateChangeOfMaschineIsDetected: unlocked %.3f s after the change, locked again after %.1f s\n",
            unlockedAt - changeAt, s.now - changeAt);
     double worst = 0.0;
     s.runUntil(s.now + 60.0, [&] { worst = std::fmax(worst, std::fabs(s.delayOf(s.lastDevice()) - kTarget)); });
     printf("rateChangeOfMaschineIsDetected: worst delay error %.2f frames in the minute after relocking\n", worst);
     CHECK(worst <= 8.0);
     CHECK(std::fabs(s.loop.ratio() / (48000.0 / s.dev.rate) - 1.0) < 100e-6);
+    CHECK(s.loop.epoch() == 2);
+}
+
+// Maschine's clock runs at 44.1 kHz while 48 kHz stays published: the measured rate only raises
+// implausibleMaschineClock(), it never restarts the loop.
+static void unpublishedRateChangeIsOnlyFlagged() {
+    Sim s(0.0, 48000.0);
+    CHECK(s.runUntilLocked(15.0));
+    s.runUntil(s.now + 5.0);
+    CHECK(!s.loop.implausibleMaschineClock());
+    const double changeAt = s.now;
+    s.mas.changeRate(changeAt, 44100.0);
+    s.masNext = FrameIndex(std::ceil(s.mas.frameAt(changeAt) / 128.0)) * 128;
+    double flaggedAt = -1.0;
+    s.runUntil(changeAt + 2.0, [&] { if (flaggedAt < 0 && s.loop.implausibleMaschineClock()) flaggedAt = s.now; });
+    printf("unpublishedRateChangeIsOnlyFlagged: flagged %.2f s after the change\n", flaggedAt - changeAt);
+    CHECK(flaggedAt > 0.0 && flaggedAt - changeAt < 1.0);
+    CHECK(s.loop.maschineRate() == 48000.0);
+    CHECK(s.loop.epoch() == 1);
 }
 
 // A device far off its nominal rate (2000 ppm): the ratio never leaves nominal +-1000 ppm.
@@ -189,11 +228,52 @@ static void ratioIsClamped() {
     CHECK(worst > 999e-6);   // it did hit the clamp
 }
 
+// Maschine stalls for 20 or 22 ms with its counter frozen (at 48 kHz, one 0.25 s window then measures about
+// 44.1 kHz). That is no rate change: no restart, the write position never goes back, the loop stays locked, and the
+// delay returns to the target by slewing (it cannot jump back: the ring forbids rewriting).
+static void maschineStallIsNotARateChange() {
+    for (double stall : {0.020, 0.022}) {
+        Sim s(0.0, 48000.0);
+        CHECK(s.runUntilLocked(15.0));
+        s.runUntil(20.0);
+        const FrameIndex d0 = s.lastDevice();
+        const FrameIndex w0 = s.loop.writeIndexFor(d0);
+        const uint32_t epoch = s.loop.epoch();
+        s.mas.freeze(s.now, stall);
+        bool stayedLocked = true, rateKept = true, forward = true, plausible = true;
+        FrameIndex lastW = w0, lastD = d0;
+        double backAt = -1.0, worstAfter = 0.0;
+        s.runUntil(s.now + 90.0, [&] {
+            stayedLocked = stayedLocked && s.loop.locked();
+            rateKept = rateKept && s.loop.maschineRate() == 48000.0;
+            plausible = plausible && !s.loop.implausibleMaschineClock();
+            // W of the frame seen last time must not have moved back
+            forward = forward && s.loop.writeIndexFor(lastD) >= lastW;
+            lastD = s.lastDevice();
+            lastW = s.loop.writeIndexFor(lastD);
+            const double err = std::fabs(s.delayOf(s.lastDevice()) - kTarget);
+            if (backAt < 0.0 && err <= 8.0 && s.now > 20.1) backAt = s.now;
+            if (backAt > 0.0 && s.now > backAt + 1.0) worstAfter = std::fmax(worstAfter, err);
+        });
+        printf("maschineStallIsNotARateChange: %.0f ms stall: delay back within 8 frames %.1f s later, worst %.2f "
+               "frames after that\n", stall * 1e3, backAt - 20.0, worstAfter);
+        CHECK(stayedLocked);
+        CHECK(rateKept);
+        CHECK(plausible);
+        CHECK(s.loop.epoch() == epoch);
+        CHECK(forward);
+        CHECK(backAt > 0.0 && backAt - 20.0 < 40.0);
+        CHECK(worstAfter <= 8.0);
+    }
+}
+
 int main() {
     driftLoopHoldsDelay();
     underrunResyncsToSameDelay();
     rateChangeOfMaschineIsDetected();
     ratioIsClamped();
+    maschineStallIsNotARateChange();
+    unpublishedRateChangeIsOnlyFlagged();
     printf("driftloop_test: %d failed\n", checkFailures);
     return checkExit();
 }

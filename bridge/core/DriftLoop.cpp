@@ -2,6 +2,8 @@
 // bandwidths below are values of Overwitch (GPLv3), cited, not its code.
 #include "core/DriftLoop.h"
 
+#include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <numbers>
 
@@ -11,8 +13,10 @@ namespace {
 
 constexpr double kBootSeconds = 3.0;    // Overwitch resampler.c, BOOTING_PERIOD_US
 constexpr double kTuneSeconds = 4.0;    // Overwitch resampler.c, TUNING_PERIOD_US
-// Bandwidth of the delay correction, Hz: Overwitch resampler.c's ow_dll_host_set_loop_filter() bandwidths for the
-// boot, tune and run states.
+// Bandwidth of the delay correction, Hz: the values Overwitch resampler.c passes to ow_dll_host_set_loop_filter() in
+// its boot, tune and run states. Here they set the time constant 1 / (2 pi B) of a proportional correction on top of
+// a feed-forward rate ratio, which is not what they mean in Overwitch's filter cascade; they were re-validated for
+// this loop by driftloop_test (delay within +-8 frames over an hour with 0.5 ms jitter).
 constexpr double kBootLoopHz = 1.0, kTuneLoopHz = 0.5, kRunLoopHz = 0.05;
 constexpr double kDllHz = 0.1;          // Overwitch dll.c, ow_dll_overbridge_init(): w = 2 pi 0.1 dt
 constexpr double kReacquireDllHz = 1.0; // ours: time only (period held), after a discontinuity
@@ -20,8 +24,8 @@ constexpr double kBootMaxError = 4.0, kTuneMaxError = 2.0;   // frames, to leave
 constexpr double kMaxDeviation = 1000e-6;                    // of the ratio from nominal
 constexpr double kDiscontinuity = 0.010;                     // seconds off the DLL's prediction
 constexpr double kReacquireSeconds = 1.0;
-constexpr double kRateWindow = 0.25, kRateTolerance = 0.01;  // Maschine rate measurement
-constexpr double kMaschineRates[] = {44100.0, 48000.0};
+constexpr double kRateWindow = 0.25, kRateTolerance = 0.01;  // Maschine rate cross-check
+constexpr int kRateMismatchWindows = 2;                      // windows in a row off the published rate
 
 } // namespace
 
@@ -49,12 +53,28 @@ void DriftLoop::setPhase(Phase p, double now) {
     applyBandwidths();
 }
 
-void DriftLoop::anchor(double now) {
+void DriftLoop::anchor(double now, bool forwardOnly) {
+    // W at the newest device frame as it stands; those frames were resampled with ratio_ already.
+    const double oldPos = basePos_ + double(devFrame_ - baseFrame_) * ratio_;
     baseFrame_ = devFrame_;
-    basePos_ = std::round(target_ + masTimeToFrame(devFrameToTime(double(baseFrame_))));
+    const double wanted = target_ + masTimeToFrame(devFrameToTime(double(baseFrame_)));
+    // Forward only and by whole frames, as in resyncToTarget().
+    basePos_ = forwardOnly ? oldPos + std::max(0.0, std::round(wanted - oldPos)) : std::round(wanted);
     ratio_ = masRate_ / devRate_;
     err_ = estimatedError();
+    ++epoch_;
     setPhase(Phase::Boot, now);
+}
+
+double DriftLoop::loopHz() const {
+    if (phase_ == Phase::Boot) return kBootLoopHz;
+    return (phase_ == Phase::Tune || fast_) ? kTuneLoopHz : kRunLoopHz;
+}
+
+void DriftLoop::updateRatio() {
+    const double nominal = masRate_ / devRate_;
+    const double r = dev_.period() / mas_.period() - 2.0 * std::numbers::pi * loopHz() * err_ / devRate_;
+    ratio_ = std::clamp(r, nominal * (1.0 - kMaxDeviation), nominal * (1.0 + kMaxDeviation));
 }
 
 void DriftLoop::startReacquire(double now) {
@@ -68,7 +88,7 @@ void DriftLoop::onDevice(ClockSample s) {
         devSeen_ = true;
         dev_.reset(s.now, 1.0 / devRate_, kDllHz);
         devFrame_ = s.frame;
-        if (masSeen_) anchor(s.now);
+        if (masSeen_) anchor(s.now, false);
         return;
     }
     const FrameIndex n = s.frame - devFrame_;
@@ -92,13 +112,7 @@ void DriftLoop::onDevice(ClockSample s) {
         fast_ = false;
         applyBandwidths();
     }
-    const double loopHz = phase_ == Phase::Boot ? kBootLoopHz
-                        : (phase_ == Phase::Tune || fast_) ? kTuneLoopHz : kRunLoopHz;
-    const double nominal = masRate_ / devRate_;
-    double r = dev_.period() / mas_.period() - 2.0 * std::numbers::pi * loopHz * err_ / devRate_;
-    if (r > nominal * (1.0 + kMaxDeviation)) r = nominal * (1.0 + kMaxDeviation);
-    if (r < nominal * (1.0 - kMaxDeviation)) r = nominal * (1.0 - kMaxDeviation);
-    ratio_ = r;
+    updateRatio();
 
     const double inPhase = s.now - phaseStart_;
     if (phase_ == Phase::Boot && inPhase >= kBootSeconds && std::fabs(err_) < kBootMaxError) setPhase(Phase::Tune, s.now);
@@ -111,21 +125,16 @@ void DriftLoop::onMaschine(ClockSample s) {
         mas_.reset(s.now, 1.0 / masRate_, kDllHz);
         masFrame_ = s.frame;
         rateRef_ = s;
-        if (devSeen_) anchor(s.now);
+        if (devSeen_) anchor(s.now, false);
+        return;
+    }
+    if (pendingRate_ > 0.0) {
+        restartAtMaschineRate(s);
         return;
     }
     const FrameIndex n = s.frame - masFrame_;
     if (n <= 0) return;
-    if (s.now - rateRef_.now >= kRateWindow) {
-        const double measured = double(s.frame - rateRef_.frame) / (s.now - rateRef_.now);
-        rateRef_ = s;
-        for (double rate : kMaschineRates) {
-            if (rate != masRate_ && std::fabs(measured / rate - 1.0) < kRateTolerance) {
-                restartAtMaschineRate(rate, s);
-                return;
-            }
-        }
-    }
+    checkMaschineRate(s);
     if (std::fabs(s.now - (mas_.time() + double(n) * mas_.period())) > kDiscontinuity) {
         mas_.reset(s.now, mas_.period(), kDllHz);
         startReacquire(s.now);
@@ -135,15 +144,44 @@ void DriftLoop::onMaschine(ClockSample s) {
     masFrame_ = s.frame;
 }
 
-void DriftLoop::restartAtMaschineRate(double rate, ClockSample s) {
-    masRate_ = rate;
-    mas_.reset(s.now, 1.0 / rate, kDllHz);
+void DriftLoop::setMaschineRate(double rate) {
+    if (!(rate > 0.0)) return;
+    if (!masSeen_) {   // nothing to restart yet
+        masRate_ = rate;
+        if (!devSeen_) ratio_ = masRate_ / devRate_;
+        return;
+    }
+    pendingRate_ = rate == masRate_ ? 0.0 : rate;
+}
+
+void DriftLoop::restartAtMaschineRate(ClockSample s) {
+    masRate_ = pendingRate_;
+    pendingRate_ = 0.0;
+    mas_.reset(s.now, 1.0 / masRate_, kDllHz);
     masFrame_ = s.frame;
+    rateRef_ = s;
+    rateMismatches_ = 0;
+    implausible_ = false;
     fast_ = false;
-    if (devSeen_) anchor(s.now);
+    if (phase_ != Phase::Waiting) anchor(s.now, true);
+    else if (devSeen_) anchor(s.now, false);
+}
+
+// The cross-check only: it never restarts the loop.
+void DriftLoop::checkMaschineRate(ClockSample s) {
+    if (s.now - rateRef_.now < kRateWindow) return;
+    const double measured = double(s.frame - rateRef_.frame) / (s.now - rateRef_.now);
+    rateRef_ = s;
+    if (std::fabs(measured / masRate_ - 1.0) > kRateTolerance) {
+        if (++rateMismatches_ >= kRateMismatchWindows) implausible_ = true;
+    } else {
+        rateMismatches_ = 0;
+        implausible_ = false;
+    }
 }
 
 FrameIndex DriftLoop::writeIndexFor(FrameIndex device_frame) const {
+    assert(phase_ != Phase::Waiting && "writeIndexFor() before both clocks were seen");
     if (phase_ == Phase::Waiting) return 0;
     return FrameIndex(std::llround(basePos_ + double(device_frame - baseFrame_) * ratio_));
 }
@@ -154,6 +192,8 @@ void DriftLoop::resyncToTarget() {
     const double jump = std::round(-estimatedError());
     if (jump > 0.0) basePos_ += jump;
     err_ = estimatedError();
+    updateRatio();   // not the ratio computed from the error before the jump
+    ++epoch_;
 }
 
 } // namespace bridge
