@@ -206,4 +206,17 @@ void DriftLoop::resyncToTarget() {
     ++epoch_;
 }
 
+void DriftLoop::skipDeviceFrames(FrameIndex n) {
+    if (phase_ == Phase::Waiting) return;
+    // After onDevice(), baseFrame_ is the newest transfer's first frame and basePos_ its write position. Moving
+    // baseFrame_ forward with basePos_ kept maps the first frame still to be fed to the same W; the next onDevice()
+    // then integrates only the frames fed (devFrame_ - baseFrame_) at the ratio read after this call.
+    n = std::min(n, devFrame_ - baseFrame_);
+    if (n <= 0) return;
+    baseFrame_ += n;
+    err_ = estimatedError();
+    updateRatio();
+    ++epoch_;
+}
+
 } // namespace bridge

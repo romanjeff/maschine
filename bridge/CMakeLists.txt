@@ -78,3 +78,11 @@ bridge_add_test(client)
 target_link_libraries(client_test PRIVATE bridge_shm)
 bridge_add_test(simbackend)
 target_link_libraries(simbackend_test PRIVATE bridge_sim)
+
+# The device engine: back end -> drift loop -> resampler -> rings (daemon side, GPLv3).
+add_library(bridge_engine STATIC daemon/DeviceEngine.cpp)
+target_compile_options(bridge_engine PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_engine PUBLIC bridge_core bridge_dsp bridge_shm pthread)
+
+bridge_add_test(engine)
+target_link_libraries(engine_test PRIVATE bridge_engine bridge_sim bridge_shm)

@@ -59,9 +59,10 @@
 //    the ratio read after its onDevice(), whether before or after the restart, and W already counts it at that
 //    ratio; the new rate's ratio starts with the next onDevice(). When the delay is above the target (Maschine stalled with its
 //    counter frozen, or the restart's estimate was below the old W), the ratio slews it back, at most 1000 ppm, about
-//    48 frames per second of delay at 48 kHz: a 20 or 22 ms Maschine stall takes 26-27 s (driftloop_test).
+//    48 frames per second of delay at 48 kHz: a 20 or 22 ms Maschine stall takes 26-27 s (driftloop_test). A caller
+//    that cannot wait that long drops device frames with skipDeviceFrames() instead (under 0.5 s, driftloop_test).
 //  - epoch() counts discontinuities of W the engine must know about: the first anchor, every restart, every
-//    resyncToTarget().
+//    resyncToTarget(), every skipDeviceFrames() (W stays continuous there, but the device frames fed do not).
 #pragma once
 
 #include "core/Dll.h"
@@ -92,6 +93,13 @@ public:
     // (readers are not safe against rewrites), so it never makes the delay larger than the target. The ratio is
     // recomputed from the new error: call it before reading ratio() for the newest transfer. Bumps epoch().
     void resyncToTarget();
+    // Too much delay (Maschine stalled with its counter frozen): call after the onDevice() that reported the newest
+    // transfer [F_prev, F) and before its frames are resampled. Its first n frames (at most F - F_prev) are dropped,
+    // never fed to the resampler: the next frame fed, F_prev + n, maps to W(F_prev), so the write position stays
+    // continuous (no jump, never backward) and the delay shrinks by about n * ratio(). Faster than slewing at
+    // 1000 ppm: the 960 frames of a 20 ms stall are gone after 20 transfers of 48 frames, against 26 s. The error and the
+    // ratio are recomputed (read ratio() after this). Bumps epoch(). Nothing happens before anchored() or for n <= 0.
+    void skipDeviceFrames(FrameIndex n);
 
     bool anchored() const { return phase_ != Phase::Waiting; }
     double maschineRate() const { return masRate_; }   // the published rate in use

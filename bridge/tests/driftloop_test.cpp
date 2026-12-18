@@ -321,7 +321,64 @@ static void transfersNeverOverlapAcrossRestart() {
     }
 }
 
+// Maschine stalls for 20 ms with its counter frozen: the delay is 20 ms too large. Instead of slewing it back at
+// 1000 ppm (26 s, maschineStallIsNotARateChange), the caller drops device frames with skipDeviceFrames() until the
+// error is within 8 frames: the write position stays continuous (the first frame fed after a skip starts where the
+// last fed frame ended, never below), epoch() goes up with each skip, and the delay is back within 3 s and stays.
+static void skipDeviceFramesShortensDelay() {
+    for (int block : {48, 256}) {
+        Sim s(0.0, 44100.0);
+        s.devBlock = block;
+        CHECK(s.runUntilLocked(15.0));
+        s.runUntil(20.0);
+        const double stallAt = s.now;
+        s.mas.freeze(stallAt, 0.020);
+        double prevEnd = 0.0, worstGap = 0.0, backAt = -1.0, worstAfter = 0.0, worstErr = 0.0;
+        bool started = false, skipping = false, epochOk = true;
+        long skipped = 0;
+        s.runUntil(stallAt + 20.0, [&] {
+            const FrameIndex first = s.lastDevice() - block;   // the newest transfer is [first, first + block)
+            FrameIndex k = 0;
+            if (s.loop.locked() && s.loop.delayError() > 88.0) skipping = true;
+            if (skipping) {
+                k = std::min<FrameIndex>(block, std::llround(s.loop.delayError() / s.loop.ratio()));
+                if (k > 0) {
+                    const double before = s.loop.writePosition(first);
+                    const uint32_t epoch = s.loop.epoch();
+                    s.loop.skipDeviceFrames(k);
+                    epochOk = epochOk && s.loop.epoch() == epoch + 1;
+                    // W continuous: the next fed frame lands where the first frame of the transfer would have
+                    CHECK(std::fabs(s.loop.writePosition(first + k) - before) < 1e-9);
+                    skipped += long(k);
+                } else {
+                    k = 0;
+                }
+                if (std::fabs(s.loop.delayError()) <= 8.0) skipping = false;
+            }
+            const double start = s.loop.writePosition(first + k);
+            if (started) worstGap = std::fmax(worstGap, std::fabs(start - prevEnd));
+            prevEnd = start + double(block - k) * s.loop.ratio();
+            started = true;
+            if (k == block) return;   // nothing fed: the delay of this transfer is not defined
+            const double err = s.delayOf(first + k) - kTarget;
+            if (s.now > stallAt + 0.05) worstErr = std::fmax(worstErr, std::fabs(err));
+            if (backAt < 0.0 && s.now > stallAt + 0.03 && std::fabs(err) <= 8.0) backAt = s.now;
+            if (s.now > stallAt + 3.0) worstAfter = std::fmax(worstAfter, std::fabs(err));
+        });
+        printf("skipDeviceFramesShortensDelay: %3d-frame transfers, 20 ms stall: %ld device frames dropped, delay "
+               "back within 8 frames %.2f s after the stall, worst %.2f frames from 3 s to 20 s, worst W step %.2e "
+               "frames\n", block, skipped, backAt - stallAt, worstAfter, worstGap);
+        CHECK(skipped > 800 && skipped < 1100);   // 20 ms at 48 kHz is 960 frames, give or take the jitter
+        CHECK(epochOk);
+        CHECK(worstGap < 1e-6);                     // never a jump, so never backward
+        CHECK(backAt > 0.0 && backAt - stallAt < 3.0);
+        CHECK(worstAfter <= 8.0);
+        CHECK(s.loop.locked());
+    }
+}
+
 int main() {
+    skipDeviceFramesShortensDelay();
     driftLoopHoldsDelay();
     underrunResyncsToSameDelay();
     rateChangeOfMaschineIsDetected();

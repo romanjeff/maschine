@@ -1,0 +1,345 @@
+// See DeviceEngine.h for the threads, the order per transfer and the fixed delay.
+#include "daemon/DeviceEngine.h"
+
+#include "core/Resampler.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+
+namespace bridge {
+
+namespace {
+
+constexpr double kMarginSeconds = 0.002;   // room for the delay error, see DeviceEngine.h
+constexpr double kSettled = 8.0;           // frames: a delay error this small is the target
+constexpr double kPidSilence = 0.5;        // seconds before another pid's samples are taken
+constexpr double kForwardJump = 0.050;     // seconds of counter beyond the time elapsed: a restarted clock
+constexpr double kMaxMaschineRate = 48000.0;
+
+bool supportedRate(double r) { return r == 44100.0 || r == 48000.0; }
+
+uint64_t nanoseconds(double t) { return t > 0.0 ? uint64_t(t * 1e9) : 0; }
+
+} // namespace
+
+DeviceEngine::DeviceEngine(Backend& backend, Segment& segment, int target_delay_frames,
+                           std::vector<int> sources_in_use, int quality)
+    : backend_(backend), seg_(segment), target_(target_delay_frames), inUse_(std::move(sources_in_use)),
+      quality_(quality), loop_(48000.0, 44100.0, target_delay_frames) {}
+
+DeviceEngine::~DeviceEngine() { stop(); }
+
+bool DeviceEngine::start(std::string& why) {
+    if (started_) { why = "already started"; return false; }
+    const DeviceDescription desc = backend_.describe();
+    SegmentHeader& h = seg_.header();
+    if (!(desc.rate > 0.0)) { why = "device rate unknown"; return false; }
+    if (h.source_count != desc.sources.size()) { why = "segment and device have different sources"; return false; }
+    for (size_t i = 0; i < desc.sources.size(); ++i)
+        if (h.sources[i].channels != desc.sources[i].channels) {
+            why = "segment and device differ in the channels of source " + std::to_string(i);
+            return false;
+        }
+    if (inUse_.empty()) { why = "no source in use"; return false; }
+
+    // Device channel offsets of every source, then the resampled channels of the sources in use, in that order.
+    std::vector<int> offset(desc.sources.size());
+    devChannels_ = 0;
+    for (size_t i = 0; i < desc.sources.size(); ++i) { offset[i] = devChannels_; devChannels_ += desc.sources[i].channels; }
+    std::vector<bool> seen(desc.sources.size(), false);
+    channelMap_.clear(); sourceChannels_.clear(); sourceOffset_.clear(); rings_.clear();
+    for (int s : inUse_) {
+        if (s < 0 || size_t(s) >= desc.sources.size()) { why = "source " + std::to_string(s) + " does not exist"; return false; }
+        if (seen[size_t(s)]) { why = "source " + std::to_string(s) + " given twice"; return false; }
+        seen[size_t(s)] = true;
+        sourceOffset_.push_back(int(channelMap_.size()));
+        sourceChannels_.push_back(desc.sources[size_t(s)].channels);
+        for (int c = 0; c < desc.sources[size_t(s)].channels; ++c) channelMap_.push_back(offset[size_t(s)] + c);
+        rings_.push_back(seg_.source(s));
+    }
+    inChannels_ = int(channelMap_.size());
+    devRate_ = desc.rate;
+
+    try {
+        resampler_ = std::make_unique<Resampler>(inChannels_, quality_);
+    } catch (const std::exception& e) {
+        why = e.what();
+        return false;
+    }
+
+    // The fixed delay, in frames of the rate the rings run at (the segment's): see DeviceEngine.h.
+    const double masRate = supportedRate(double(h.rate)) ? double(h.rate) : 44100.0;
+    lookahead_ = int(std::ceil(resampler_->delayFrames() * masRate / devRate_));
+    margin_ = int(std::lround(kMarginSeconds * masRate));
+    delay_ = target_ + lookahead_ + margin_;
+    rate_ = masRate;
+    loop_ = DriftLoop(devRate_, masRate, delay_);
+
+    // Room for one call's output: at most kMaxBlock input frames at the largest ratio (nominal + 1000 ppm).
+    outCapacity_ = int(std::ceil(kMaxBlock * kMaxMaschineRate / devRate_ * 1.001)) + 16;
+    in_.assign(size_t(kMaxBlock) * size_t(inChannels_), 0.0f);
+    out_.assign(size_t(outCapacity_) * size_t(inChannels_), 0.0f);
+    tmp_.assign(size_t(outCapacity_) * size_t(kMaxChannels), 0.0f);
+    devFrames_ = 0;
+    streaming_ = skipping_ = unsupported_ = false;
+    muteLeft_ = 0;
+    rampPos_ = kFadeFrames;
+    written_ = 0;
+    head_.store(0); tail_.store(0);
+    connected_.store(true);
+
+    h.delay_frames.store(delay_, std::memory_order_release);
+    h.state.store(1, std::memory_order_release);
+
+    Backend::Callbacks cb;
+    cb.captured = [this](const float* frames, int count, double now) { onCaptured(frames, count, now); };
+    cb.connection = [this](bool connected) { onConnection(connected); };
+    if (!backend_.start(std::move(cb), why)) {
+        h.state.store(0, std::memory_order_release);
+        return false;
+    }
+    started_ = true;
+    return true;
+}
+
+void DeviceEngine::stop() {
+    if (!started_) return;
+    backend_.stop();   // no callback runs after this
+    started_ = false;
+    seg_.header().state.store(0, std::memory_order_release);
+}
+
+// ---- clock thread ----
+
+void DeviceEngine::onMaschineClock(ClockSample s, double rate, uint32_t pid) {
+    bool restart = false;
+    if (pid != 0 && pid != pid_) {
+        if (pid_ != 0 && s.now - pidSeen_ <= kPidSilence) {   // another writer while ours is alive: not ours
+            ignored_.fetch_add(1, std::memory_order_relaxed);
+            if (!connected_.load(std::memory_order_acquire)) beat(s.now);
+            return;
+        }
+        restart = pid_ != 0;   // ours went silent and a new one publishes: Maschine restarted
+        pid_ = pid;
+    }
+    if (pid != 0) pidSeen_ = s.now;
+    // A counter that jumped forward beyond the time elapsed, or went back: a new clock (ClockShare seeds a restarted
+    // Maschine forward). The drift loop starts again, forward only.
+    if (haveLast_ && !restart && rate > 0.0)
+        restart = s.frame < lastFrame_ || double(s.frame - lastFrame_) > (s.now - lastNow_ + kForwardJump) * rate;
+    haveLast_ = true;
+    lastNow_ = s.now;
+    lastFrame_ = s.frame;
+    restart = restart || restartPending_;
+    restartPending_ = !push({s.now, s.frame, rate, restart}) && restart;
+    if (!connected_.load(std::memory_order_acquire)) beat(s.now);
+}
+
+bool DeviceEngine::pollClock(const ClockReader& reader, uint64_t now_ns) {
+    ClockReading c{};
+    const bool fresh = reader.read(c) && c.seq != lastSeq_;
+    if (fresh) {
+        lastSeq_ = c.seq;
+        onMaschineClock({double(c.now_ns) * 1e-9, c.frame}, c.rate, c.pid);
+    } else if (!connected_.load(std::memory_order_acquire)) {
+        seg_.beat(now_ns);
+    }
+    return fresh;
+}
+
+bool DeviceEngine::push(const ClockItem& item) {
+    const uint32_t t = tail_.load(std::memory_order_relaxed);
+    if (t - head_.load(std::memory_order_acquire) >= kQueue) {
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    queue_[t % kQueue] = item;
+    tail_.store(t + 1, std::memory_order_release);
+    return true;
+}
+
+bool DeviceEngine::pop(ClockItem& item) {
+    const uint32_t h = head_.load(std::memory_order_relaxed);
+    if (h == tail_.load(std::memory_order_acquire)) return false;
+    item = queue_[h % kQueue];
+    head_.store(h + 1, std::memory_order_release);
+    return true;
+}
+
+void DeviceEngine::beat(double now) { seg_.beat(nanoseconds(now)); }
+
+// ---- back-end thread ----
+
+void DeviceEngine::onConnection(bool connected) {
+    connected_.store(connected, std::memory_order_release);
+    // Readers fade on NotConnected; the first transfer after a replug sets the state again (the re-sync to the same
+    // delay happens there: the frames missed make the delay error far below -margin).
+    if (!connected) seg_.header().state.store(3, std::memory_order_release);
+}
+
+void DeviceEngine::restartLoop(double rate) {
+    loop_ = DriftLoop(devRate_, rate, delay_);   // no allocation: DriftLoop is a plain value
+    skipping_ = false;
+    restarts_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void DeviceEngine::applyClockSamples() {
+    ClockItem it;
+    while (pop(it)) {
+        if (!supportedRate(it.rate)) { unsupported_ = true; continue; }
+        bool restart = it.restart;
+        if (unsupported_) { unsupported_ = false; restart = true; }   // back from an unsupported rate: a new stream
+        if (restart) restartLoop(it.rate);
+        if (it.rate != rate_) {
+            rate_ = it.rate;
+            std::atomic_ref<uint32_t>(seg_.header().rate).store(uint32_t(it.rate), std::memory_order_relaxed);
+        }
+        loop_.setMaschineRate(it.rate);
+        loop_.onMaschine({it.now, it.frame});
+    }
+}
+
+void DeviceEngine::onCaptured(const float* frames, int count, double now) {
+    if (count <= 0) return;
+    transfers_.fetch_add(1, std::memory_order_relaxed);
+    const FrameIndex first = devFrames_;
+    devFrames_ += count;
+    applyClockSamples();
+    const bool anchoredBefore = loop_.anchored();
+    loop_.onDevice({now, devFrames_});
+    uint32_t state;
+    if (unsupported_) {
+        state = 4;   // nothing written at a rate the readers cannot follow
+    } else if (!anchoredBefore || !loop_.anchored()) {
+        // Not placed yet. If the loop anchored in this onDevice(), it did so at the end of this transfer (the first
+        // report only seeds the device clock): the next transfer is the first one placed.
+        state = 1;
+    } else {
+        place(frames, count, first);
+        state = loop_.locked() ? 2 : 1;
+    }
+    delayError_.store(loop_.delayError(), std::memory_order_relaxed);
+    locked_.store(loop_.locked(), std::memory_order_relaxed);
+    seg_.header().state.store(state, std::memory_order_release);
+    beat(now);
+}
+
+void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
+    // Recovery (ruling 18).
+    FrameIndex skip = 0;
+    const double e = loop_.delayError();
+    if (e < -margin_) {
+        loop_.resyncToTarget();   // underrun: forward to the target; the ring zero-fills the gap
+        skipping_ = false;
+        resyncs_.fetch_add(1, std::memory_order_relaxed);
+    } else if (loop_.locked() && (skipping_ || e > margin_)) {
+        skipping_ = true;   // too much delay (Maschine stalled): drop device frames until it is the target again
+        skip = std::clamp<FrameIndex>(std::llround(e / loop_.ratio()), 0, count);
+        if (skip > 0) {
+            loop_.skipDeviceFrames(skip);
+            skips_.fetch_add(1, std::memory_order_relaxed);
+            skippedFrames_.fetch_add(uint64_t(skip), std::memory_order_relaxed);
+        }
+        if (loop_.delayError() <= kSettled) skipping_ = false;
+    }
+
+    const double ratio = loop_.ratio();
+    const double start = loop_.writePosition(first + skip);
+    bool discontinuity = skip > 0;
+    if (!streaming_) {
+        outPos_ = std::llround(start);   // the resampler is fresh: its first output frame is this input frame
+        streaming_ = true;
+    } else {
+        // The loop's write position moved by a whole number of frames (re-sync, restart, rate change, frames not
+        // fed): the output stream moves with it. Exactly 0 otherwise (same arithmetic as the loop's).
+        const FrameIndex jump = std::llround(start - nextStart_);
+        if (jump != 0) { outPos_ += jump; discontinuity = true; }
+    }
+    nextStart_ = start + double(count - skip) * ratio;
+    if (discontinuity) {
+        // The resampler still holds input from before: mute what mixes old and new, then fade in.
+        muteLeft_ = 2 * lookahead_;
+        rampPos_ = 0;
+    }
+
+    for (FrameIndex pos = skip; pos < count;) {
+        const int n = int(std::min<FrameIndex>(count - pos, kMaxBlock));
+        const float* src = frames + size_t(pos) * size_t(devChannels_);
+        for (int i = 0; i < n; ++i)
+            for (int c = 0; c < inChannels_; ++c)
+                in_[size_t(i) * size_t(inChannels_) + size_t(c)] =
+                    src[size_t(i) * size_t(devChannels_) + size_t(channelMap_[size_t(c)])];
+        // The output room is what this call should produce, plus a little, never the whole buffer: libsamplerate
+        // ramps from the previous call's ratio to this one across out_capacity output frames (src_sinc.c:
+        // last_ratio + out_gen * (src_ratio - last_ratio) / out_count), not across the frames it generates. With
+        // room for 4096 input frames and about 44 frames made per call, the ratio it uses would trail the drift
+        // loop's by about 90 transfers, and every change of ratio would shift the output against the loop's write
+        // position: a 44.1 -> 48 kHz restart lost 344 frames that way (engine_test, maschineRateChangeRelocks).
+        // With tight room the ramp spans the call: the output then differs from the loop's n * ratio by
+        // n * (ratio change) / 2 per call, which does not accumulate (2 frames at a 44.1 <-> 48 kHz change, far
+        // below a frame for drift).
+        int fed = 0;
+        for (;;) {   // one call; more only if libsamplerate held output back
+            int used = 0;
+            const int room = std::min(outCapacity_, int(std::ceil(double(n - fed) * ratio)) + 4);
+            const int got = resampler_->process(in_.data() + size_t(fed) * size_t(inChannels_), n - fed, out_.data(),
+                                                room, ratio, &used);
+            if (got < 0) break;   // invalid ratio: cannot happen, the loop clamps it
+            if (got > 0) emit(out_.data(), got);
+            fed += used;
+            if (fed >= n && got < room) break;
+            if (used == 0 && got == 0) break;
+        }
+        pos += n;
+    }
+}
+
+void DeviceEngine::emit(float* out, int frames) {
+    const size_t ch = size_t(inChannels_);
+    for (int i = 0; i < frames && (muteLeft_ > 0 || rampPos_ < kFadeFrames); ++i) {
+        float gain;
+        if (muteLeft_ > 0) { --muteLeft_; gain = 0.0f; }
+        else gain = float(rampPos_++) * (1.0f / kFadeFrames);
+        for (size_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] *= gain;
+    }
+    // Forward only: frames below what is written are dropped, never rewritten (readers are not safe against it).
+    int from = 0;
+    if (outPos_ < written_) {
+        from = int(std::min<FrameIndex>(written_ - outPos_, frames));
+        overlapFrames_.fetch_add(uint64_t(from), std::memory_order_relaxed);
+    }
+    const FrameIndex at = outPos_ + from;
+    const int n = frames - from;
+    outPos_ += frames;
+    if (n <= 0) return;
+    // Every source in use at the same Maschine frame index.
+    for (size_t s = 0; s < rings_.size(); ++s) {
+        const int sc = sourceChannels_[s], so = sourceOffset_[s];
+        for (int i = 0; i < n; ++i)
+            for (int c = 0; c < sc; ++c)
+                tmp_[size_t(i) * size_t(sc) + size_t(c)] = out[size_t(from + i) * ch + size_t(so + c)];
+        rings_[s].write(at, tmp_.data(), n);
+    }
+    written_ = at + n;
+    writtenTo_.store(written_, std::memory_order_relaxed);
+}
+
+DeviceEngine::Stats DeviceEngine::stats() const {
+    Stats s{};
+    s.transfers = transfers_.load(std::memory_order_relaxed);
+    s.resyncs = resyncs_.load(std::memory_order_relaxed);
+    s.skips = skips_.load(std::memory_order_relaxed);
+    s.skippedFrames = skippedFrames_.load(std::memory_order_relaxed);
+    s.restarts = restarts_.load(std::memory_order_relaxed);
+    s.overlapFrames = overlapFrames_.load(std::memory_order_relaxed);
+    s.ignoredSamples = ignored_.load(std::memory_order_relaxed);
+    s.droppedSamples = dropped_.load(std::memory_order_relaxed);
+    s.writtenTo = writtenTo_.load(std::memory_order_relaxed);
+    s.delayError = delayError_.load(std::memory_order_relaxed);
+    s.locked = locked_.load(std::memory_order_relaxed);
+    return s;
+}
+
+} // namespace bridge
