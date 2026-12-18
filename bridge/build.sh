@@ -36,7 +36,7 @@ bridged=$B/bridged
 [ -f "$bridged" ] || fail "no bridged at $bridged"
 newest $bridged GLIBC 2.35
 newest $bridged GLIBCXX 3.4.29
-out=$(R $bridged) || fail "bridged does not run"
+out=$(R $bridged --version) || fail "bridged does not run"
 echo "$out"
 case "$out" in "bridged "*) ;; *) fail "bridged does not print its version" ;; esac
 

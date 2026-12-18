@@ -1,0 +1,394 @@
+// bridged's supervisor and workers (rulings 23, 24): real child processes, run from this test program itself (it
+// is a worker when its command line says --worker, exactly as bridged is), simulated devices from a fake hotplug
+// source, and temporary directories for the config, the shared memory and the log. No root, no USB.
+#include "daemon/Config.h"
+#include "daemon/Daemon.h"
+#include "daemon/Log.h"
+#include "daemon/SimBackend.h"
+#include "daemon/Supervisor.h"
+#include "daemon/Worker.h"
+#include "shm/BridgeClient.h"
+#include "shm/ClockShare.h"
+#include "tests/Check.h"
+#include "tests/ShmTest.h"
+
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using namespace bridge;
+
+namespace {
+
+int gArgc = 0;
+char** gArgv = nullptr;
+
+// The simulated device of the sim matcher: three sources, 48 kHz, 48-frame transfers, real-time mode.
+std::vector<DeviceMatcher> simMatchers() {
+    DeviceMatcher m;
+    m.kind = "sim";
+    m.matches = [](const UsbDeviceInfo& u) { return u.vid == 0 && u.pid == 0; };
+    m.make = [](const UsbDeviceInfo& u, const DeviceConfig&) -> std::unique_ptr<Backend> {
+        DeviceDescription d;
+        d.name = u.product;
+        d.serial = u.serial;
+        d.rate = 48000.0;
+        d.sources = {sourceInfo("Main", 2), sourceInfo("Track 1", 1), sourceInfo("Track 2", 2)};
+        return std::make_unique<SimBackend>(d, 30.0, 0.05, 48, 1, false);
+    };
+    return {m};
+}
+
+class FakeWatcher : public DeviceWatcher {
+public:
+    bool start(std::function<void(const HotplugEvent&)> cb, std::string&) override { cb_ = std::move(cb); return true; }
+    void stop() override { cb_ = nullptr; }
+    void arrive(const UsbDeviceInfo& u) { if (cb_) cb_({true, u}); }
+    void leave(const UsbDeviceInfo& u) { if (cb_) cb_({false, u}); }
+private:
+    std::function<void(const HotplugEvent&)> cb_;
+};
+
+UsbDeviceInfo simDevice(const std::string& serial, const std::string& product) {
+    UsbDeviceInfo u;
+    u.serial = serial;
+    u.product = product;
+    u.bus = 1;
+    u.address = 7;
+    return u;
+}
+
+double monoNow() { return double(nowNs()) * 1e-9; }
+
+std::string readFile(const std::string& path) {
+    std::ifstream f(path);
+    std::stringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+int count(const std::string& hay, const std::string& needle) {
+    int n = 0;
+    for (size_t p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + 1)) ++n;
+    return n;
+}
+
+bool exists(const std::string& path) { struct stat st; return stat(path.c_str(), &st) == 0; }
+
+// Everything a test needs: temp dirs, a config, a log, a fake watcher and the supervisor.
+struct Rig {
+    TempDir dir;
+    std::string shm, logs, config;
+    FakeWatcher watcher;
+    std::unique_ptr<Log> log;
+    std::unique_ptr<Supervisor> sup;
+
+    explicit Rig(const std::string& configText, Backoff::Params backoff = {}, double grace = 2.0) {
+        shm = dir.file("shm");
+        logs = dir.file("logs");
+        config = dir.file("config.json");
+        mkdir(shm.c_str(), 0755);
+        std::ofstream(config) << configText;
+        log = std::make_unique<Log>(Log::Options{logs, "supervisor"});
+        Supervisor::Options o;
+        o.paths = {config, shm, logs};
+        o.worker_command = selfCommand(gArgc);
+        o.backoff = backoff;
+        o.term_grace_s = grace;
+        sup = std::make_unique<Supervisor>(o, simMatchers(), watcher, *log);
+        std::string why;
+        const bool ok = sup->start(why);
+        CHECK(ok);
+        if (!ok) printf("supervisor start: %s\n", why.c_str());
+    }
+    ~Rig() {
+        sup.reset();   // stops and reaps every worker
+        log.reset();
+        int status;
+        CHECK(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD);   // no child left behind
+    }
+    std::string logText() { log->flush(); return readFile(log->currentPath()); }
+    // Polls the supervisor every 10 ms until `until` (monotonic seconds) or pred() is true.
+    template <class Pred> bool pollUntil(double until, Pred pred) {
+        while (monoNow() < until) {
+            sup->poll(monoNow());
+            if (pred()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        sup->poll(monoNow());
+        return pred();
+    }
+    const WorkerRecord* rec(const std::string& id) { return sup->record(id); }
+};
+
+// Maschine's clock as the plug-ins publish it: a ClockShare of this process, one 128-frame block at 44.1 kHz every
+// 2.9 ms of real time, paced by absolute deadlines.
+struct ClockPump {
+    ClockShare cs;
+    double t0 = 0;
+    int64_t k = 0;
+    FrameIndex last = 0;
+    bool attach(const std::string& shm) {
+        std::string why;
+        const bool ok = cs.attach(shm, why);
+        if (!ok) printf("clock attach: %s\n", why.c_str());
+        t0 = monoNow();
+        return ok;
+    }
+    // Publishes every block due by now; sleeps until the next one is due.
+    void step() {
+        const double due = t0 + double(k) * 128.0 / 44100.0;
+        const double now = monoNow();
+        if (due > now) std::this_thread::sleep_for(std::chrono::duration<double>(due - now));
+        last = cs.blockStartAt(128, 44100.0, k * 128, nowNs());
+        ++k;
+    }
+};
+
+std::string simEntry(const std::string& match, const std::string& extra = "") {
+    return "{ \"match\": \"" + match + "\", \"enabled\": true, \"mode\": \"sim\"" + extra + " }";
+}
+
+} // namespace
+
+// The backoff of a crashed worker: 1, 2, 4 ... 30 s, back to 1 s after 60 s of healthy running.
+static void backoffDoublesAndResets() {
+    Backoff b{Backoff::Params{}};
+    double t = 100.0;
+    std::vector<double> got;
+    for (int i = 0; i < 8; ++i) {
+        const double d = b.onExit(t, t + 0.5);   // started at t, crashed 0.5 s later
+        got.push_back(d);
+        t += 0.5 + d;
+    }
+    CHECK((got == std::vector<double>{1, 2, 4, 8, 16, 30, 30, 30}));
+    CHECK(b.onExit(t, t + 59.0) == 30);   // 59 s is not healthy yet
+    CHECK(b.onExit(t, t + 60.0) == 1);    // 60 s is
+    CHECK(b.onExit(t, t + 1.0) == 2);
+}
+
+// At start the supervisor creates the clock segment (Task 4 carry); without it, start fails with the reason.
+static void clockSegmentAtStart() {
+    {
+        Rig r("{\"devices\": []}");
+        CHECK(exists(r.shm + "/bridge-clock"));
+        CHECK(count(r.logText(), "no devices") == 0);
+    }
+    TempDir dir;
+    FakeWatcher w;
+    Log log({dir.file("logs"), "supervisor"});
+    Supervisor::Options o;
+    o.paths = {dir.file("config.json"), dir.file("no-such-dir"), dir.file("logs")};
+    o.worker_command = selfCommand(gArgc);
+    Supervisor sup(o, simMatchers(), w, log);
+    std::string why;
+    CHECK(!sup.start(why));
+    printf("clockSegmentAtStart: without a shm dir: %s\n", why.c_str());
+    CHECK(why.find("clock") != std::string::npos);
+}
+
+// Two devices at once, each its own worker process: the segments appear, the workers read Maschine's clock from a
+// real ClockShare writer (Task 6 carry: pollClock end to end), lock and write audio a Receiver can read; profile and
+// sources come from config.json. Unplugged: the worker stops cleanly (not a crash) and its segment is gone.
+static void workersRunDevicesEndToEnd() {
+    Rig r("{ \"devices\": [\n" +
+          simEntry("Sim Box A", ", \"profile\": \"low\", \"sources\": [\"Main\", \"Track 2\"], \"name\": \"Box A\"") +
+          ",\n" + simEntry("SB-0002", ", \"profile\": \"safe\"") + "\n] }\n");
+    ClockPump clock;
+    CHECK(clock.attach(r.shm));
+    const UsbDeviceInfo a = simDevice("SB-0001", "Sim Box A"), b = simDevice("SB-0002", "Other Box");
+    r.watcher.arrive(a);
+    r.watcher.arrive(b);
+    BridgeClient ca(r.shm, r.dir.path), cb(r.shm, r.dir.path);
+    const double t0 = monoNow();
+    bool okA = false, okB = false;
+    int polls = 0;
+    while (monoNow() < t0 + 40.0 && !(okA && okB)) {
+        clock.step();
+        if (++polls % 8 == 0) {
+            r.sup->poll(monoNow());
+            ca.attach("SB-0001");
+            cb.attach("SB-0002");
+        }
+        okA = ca.status(nowNs()) == BridgeClient::Status::Ok;
+        okB = cb.status(nowNs()) == BridgeClient::Status::Ok;
+    }
+    printf("workersRunDevicesEndToEnd: both running after %.1f s (A %d, B %d)\n", monoNow() - t0, okA, okB);
+    CHECK(okA && okB);
+    const WorkerRecord* ra = r.rec("SB-0001");
+    const WorkerRecord* rb = r.rec("SB-0002");
+    CHECK(ra && ra->running && ra->starts == 1 && ra->crashes == 0);
+    CHECK(rb && rb->running && rb->starts == 1 && rb->crashes == 0);
+
+    // The header: name from config, the fixed delay of each profile (see Worker.h's targetDelayFrames: low = one
+    // Maschine block + one transfer = 173, safe = 2 ms more = 261; the engine adds its lookahead 19 and margin 88).
+    std::vector<SourceInfo> sa = ca.sources();
+    CHECK(sa.size() == 3 && std::string(sa[0].name) == "Main" && std::string(sa[2].name) == "Track 2");
+    auto header = [&](const std::string& id) {   // device_name and delay_frames, at their offsets (core/Layout.h)
+        char raw[sizeof(SegmentHeader)] = {};
+        std::ifstream f(r.shm + "/bridge-" + id, std::ios::binary);
+        f.read(raw, sizeof raw);
+        int32_t delay = 0;
+        memcpy(&delay, raw + offsetof(SegmentHeader, delay_frames), sizeof delay);
+        const char* name = raw + offsetof(SegmentHeader, device_name);
+        return std::make_pair(std::string(name, strnlen(name, 48)), int(delay));
+    };
+    const auto ha = header("SB-0001"), hb = header("SB-0002");
+    printf("workersRunDevicesEndToEnd: A \"%s\" delay %d, B \"%s\" delay %d\n", ha.first.c_str(), ha.second,
+           hb.first.c_str(), hb.second);
+    CHECK(ha.first == "Box A" && ha.second == 280);
+    CHECK(hb.first == "Other Box" && hb.second == 368);
+    CHECK(targetDelayFrames(Profile::Low, 44100.0, 48000.0, 48) == 173);
+    CHECK(targetDelayFrames(Profile::Safe, 44100.0, 48000.0, 48) == 261);
+
+    // Audio: a sine in Main and Track 2 (in use), nothing in Track 1 (not in use).
+    float l[128], rr[128];
+    float* out[2] = {l, rr};
+    double energy0 = 0, energy1 = 0;
+    int full0 = 0;
+    for (int i = 0; i < 200; ++i) {
+        clock.step();
+        if (ca.read(0, clock.last, 0, out, 2, 128, nowNs()) == 128) ++full0;
+        for (int j = 0; j < 128; ++j) energy0 += double(l[j]) * l[j];
+        ca.read(1, clock.last, 0, out, 1, 128, nowNs());
+        for (int j = 0; j < 128; ++j) energy1 += double(l[j]) * l[j];
+        if (i % 8 == 0) r.sup->poll(monoNow());
+    }
+    printf("workersRunDevicesEndToEnd: %d of 200 blocks complete, energy Main %.1f, Track 1 %.3g\n", full0, energy0,
+           energy1);
+    CHECK(full0 >= 190 && energy0 > 100.0 && energy1 == 0.0);
+
+    // Unplugged: SIGTERM, a clean exit, the segment removed; the other device keeps running.
+    r.watcher.leave(a);
+    const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec("SB-0001")->running; });
+    CHECK(stopped);
+    CHECK(r.rec("SB-0001")->crashes == 0 && !exists(r.shm + "/bridge-SB-0001"));
+    CHECK(r.rec("SB-0002")->running && exists(r.shm + "/bridge-SB-0002"));
+    // Plugged in again: a new worker right away, no backoff.
+    r.watcher.arrive(a);
+    r.sup->poll(monoNow());
+    CHECK(r.rec("SB-0001")->running && r.rec("SB-0001")->starts == 2);
+
+    const std::string text = r.logText();
+    printf("workersRunDevicesEndToEnd: log:\n%s", text.c_str());
+    CHECK(count(text, " SB-0001] ") >= 2 && count(text, " SB-0002] ") >= 1 && count(text, " supervisor] ") >= 2);
+    CHECK(count(text, "SCHED_FIFO") >= 1);   // non-root or not: the priority outcome is logged, once per thread
+}
+
+// A worker that crashes (sim_abort_after_ms) is restarted after 1, 2, 4 ... s, here scaled down to 0.2, 0.4, 0.8 s.
+static void crashedWorkerRestartsWithBackoff() {
+    Rig r("{ \"devices\": [ " + simEntry("Crashy", ", \"sim_abort_after_ms\": 100") + " ] }", {0.2, 0.8, 60.0});
+    r.watcher.arrive(simDevice("C-1", "Crashy Box"));
+    r.pollUntil(monoNow() + 10.0, [&] { return r.rec("C-1") && r.rec("C-1")->starts >= 5; });
+    const WorkerRecord* w = r.rec("C-1");
+    CHECK(w != nullptr);
+    if (!w) return;
+    printf("crashedWorkerRestartsWithBackoff: %d starts, %d crashes; gaps", w->starts, w->crashes);
+    const double expect[] = {0.2, 0.4, 0.8, 0.8};
+    bool gapsOk = w->starts >= 5 && w->exitTimes.size() >= 4;
+    for (size_t i = 0; i + 1 < w->startTimes.size() && i < w->exitTimes.size() && i < 4; ++i) {
+        const double gap = w->startTimes[i + 1] - w->exitTimes[i];
+        printf(" %.3f", gap);
+        // Reaped within a poll (10 ms) of the exit, restarted at the due poll.
+        if (gap < expect[i] - 0.001 || gap > expect[i] + 0.05) gapsOk = false;
+    }
+    printf("\n");
+    CHECK(gapsOk);
+    CHECK(w->crashes >= 4);
+    CHECK(WIFSIGNALED(w->lastStatus) && WTERMSIG(w->lastStatus) == SIGABRT);
+    const std::string text = r.logText();
+    CHECK(count(text, "restart in") >= 4);
+}
+
+// Devices that are not in config.json, disabled, or whose entry has an error get no worker; each says why in the log.
+static void disabledOrUnconfiguredDevicesGetNoWorker() {
+    Rig r("{ \"devices\": [\n"
+          "  { \"match\": \"Off Box\", \"enabled\": false, \"mode\": \"sim\" },\n"
+          "  { \"match\": \"Bad Box\", \"enabled\": true, \"mode\": \"sim\", \"profile\": \"turbo\" },\n"
+          "  { \"match\": \"Wrong Mode\", \"enabled\": true, \"mode\": \"overbridge\" }\n] }\n");
+    r.watcher.arrive(simDevice("D-1", "Off Box"));
+    r.watcher.arrive(simDevice("D-2", "Bad Box"));
+    r.watcher.arrive(simDevice("D-3", "Unknown Box"));
+    r.watcher.arrive(simDevice("D-4", "Wrong Mode"));   // no "overbridge" matcher takes a sim device
+    r.pollUntil(monoNow() + 0.3, [] { return false; });
+    for (const char* id : {"D-1", "D-2", "D-3", "D-4"}) {
+        const WorkerRecord* w = r.rec(id);
+        CHECK(!w || w->starts == 0);
+    }
+    const std::string text = r.logText();
+    printf("disabledOrUnconfiguredDevicesGetNoWorker: log:\n%s", text.c_str());
+    CHECK(count(text, "line 3:") == 1 && count(text, "\"profile\"") == 1);   // the config error, once
+    CHECK(count(text, "D-1") >= 1 && count(text, "disabled") >= 2);
+    CHECK(count(text, "D-3") >= 1 && count(text, "not in") >= 1);
+    CHECK(count(text, "D-4") >= 1 && count(text, "no back end") >= 1);
+}
+
+// A segment left by a dead worker is never reused: the new worker makes a new file (new inode) for the same serial.
+static void staleSegmentIsReplaced() {
+    Rig r("{ \"devices\": [ " + simEntry("Stale Box") + " ] }");
+    std::string why;
+    SegmentLayout l = testLayout("S-1");
+    std::unique_ptr<Segment> old = Segment::create(l, why, r.shm);
+    CHECK(old != nullptr);
+    struct stat before{}, after{};
+    stat((r.shm + "/bridge-S-1").c_str(), &before);
+    r.watcher.arrive(simDevice("S-1", "Stale Box"));
+    const bool replaced = r.pollUntil(monoNow() + 5.0, [&] {
+        struct stat st{};
+        return stat((r.shm + "/bridge-S-1").c_str(), &st) == 0 && st.st_ino != before.st_ino;
+    });
+    CHECK(replaced);
+    stat((r.shm + "/bridge-S-1").c_str(), &after);
+    CHECK((after.st_mode & 0777) == 0660);
+    old.reset();   // the old Segment's destructor must not remove the worker's file
+    CHECK(exists(r.shm + "/bridge-S-1"));
+}
+
+// Supervisor stop: SIGTERM, and SIGKILL after the grace time for a worker that ignores it (sim_ignore_sigterm).
+static void stopEscalatesToSigkill() {
+    double took = 0;
+    int status = 0;
+    {
+        Rig r("{ \"devices\": [ " + simEntry("Stubborn", ", \"sim_ignore_sigterm\": true") + " ] }", {}, 0.5);
+        r.watcher.arrive(simDevice("K-1", "Stubborn"));
+        r.sup->poll(monoNow());
+        CHECK(r.rec("K-1") && r.rec("K-1")->running);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the worker is up and has its handler
+        const double t = monoNow();
+        r.sup->stopAll();
+        took = monoNow() - t;
+        status = r.rec("K-1")->lastStatus;
+        CHECK(!r.rec("K-1")->running);
+    }
+    printf("stopEscalatesToSigkill: stopped in %.2f s, %s %d\n", took, WIFSIGNALED(status) ? "signal" : "exit",
+           WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+    CHECK(took >= 0.5 && took < 1.5);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
+int main(int argc, char** argv) {
+    // A worker started by a supervisor of this test: the same entry as bridged's.
+    if (isWorkerInvocation(argc, argv)) return daemonMain(argc, argv, simMatchers(), nullptr);
+    gArgc = argc;
+    gArgv = argv;
+    backoffDoublesAndResets();
+    clockSegmentAtStart();
+    workersRunDevicesEndToEnd();
+    crashedWorkerRestartsWithBackoff();
+    disabledOrUnconfiguredDevicesGetNoWorker();
+    staleSegmentIsReplaced();
+    stopEscalatesToSigkill();
+    printf("supervisor_test: %d failed\n", checkFailures);
+    return checkExit();
+}

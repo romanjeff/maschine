@@ -15,6 +15,7 @@ SimBackend::SimBackend(DeviceDescription d, double ppm, double jitter_ms, int tr
                        bool simulated)
     : desc_(std::move(d)), transfer_frames_(transfer_frames), clock_rate_(desc_.rate * (1.0 + ppm * 1e-6)),
       jitter_s_(jitter_ms * 1e-3), rng_(seed), simulated_(simulated) {
+    desc_.transfer_frames = transfer_frames_;
     for (const SourceInfo &s : desc_.sources) capture_channels_ += s.channels;
     for (const SourceInfo &s : desc_.destinations) playback_channels_ += s.channels;
     capture_.resize(size_t(transfer_frames_) * size_t(capture_channels_));

@@ -58,7 +58,8 @@ check address address,undefined __asan_init -D_GLIBCXX_ASSERTIONS
 check thread thread __tsan_init
 
 echo "===== not checked"
-echo "  bridged itself (it only prints its version so far), and anything that needs a USB device or ALSA"
+echo "  bridged's main() and its libusb hotplug watcher (UsbWatcher.cpp), and anything that needs a USB device or ALSA;"
+echo "  the supervisor and workers are checked through supervisor_test, which runs them as child processes"
 [ -z "$bad" ] || fail "$bad"
 [ -z "$skipped" ] || { echo "INCOMPLETE: not run:$skipped"; exit 1; }
 echo "SANITIZERS OK"

@@ -6,6 +6,9 @@
 - `shm/`: shared memory between `bridged` and the plug-ins (device segments, the clock share, the plug-in side
   client); library `bridge_shm`, which links `bridge_core` only.
 - `daemon/`: `bridged`. GPLv3 (see `daemon/LICENSE-GPLv3`): the only place Overwitch-derived code may go.
+  `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
+  `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
+  removes it.
 - `third_party/samplerate/config.h`: our own config for libsamplerate; none of its build system is run.
 - `tests/`: one program per `*_test.cpp`; `build.sh` runs them with the SDK loader, `sanitize.sh` with gcc's sanitizers.
 

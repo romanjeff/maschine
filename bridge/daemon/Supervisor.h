@@ -1,0 +1,126 @@
+// bridged's supervisor (ruling 23): the root process systemd runs (bridged.service). It creates the clock segment,
+// reads config.json, watches USB hotplug, and runs one worker process per enabled device that is plugged in:
+// `bridged --worker <id> ...` (Daemon.h), a fork and exec of its own command, so a fault in one device's code can
+// silence only that device.
+//
+//  - A worker that ends without being asked to (a crash, an exit code other than 0 and kExitNothingToDo) is started
+//    again after 1, 2, 4 ... 30 s; the delay is back to 1 s after a worker ran 60 s (Backoff).
+//  - A device unplugged: its worker gets SIGTERM (it stops cleanly and removes its segment). Plugged in again: a new
+//    worker at once.
+//  - stopAll() (SIGTERM to bridged): SIGTERM to every worker, SIGKILL to those still running 2 s later, all reaped.
+//  - Workers get PR_SET_PDEATHSIG SIGTERM, so a supervisor killed outright takes them with it.
+//  - Config is read at start (and by each worker when it starts); a change takes effect with the next worker start
+//    of that device (replug) or a restart of bridged.
+//
+// Single-threaded: start(), poll(), stopAll() and record() from one thread. Hotplug events may arrive on the
+// watcher's thread; they are queued and handled in poll().
+#pragma once
+
+#include "daemon/Config.h"
+#include "daemon/Matcher.h"
+
+#include <algorithm>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <string>
+#include <sys/types.h>
+#include <vector>
+
+namespace bridge {
+
+class Log;
+
+struct DaemonPaths {
+    std::string config = "/ni/bridge/config.json";
+    std::string shm_dir = "/dev/shm";
+    std::string log_dir = "/ni/bridge/logs";
+};
+
+// A worker's exit code when its device is not to be served (disabled, not in config, no back end): not restarted.
+constexpr int kExitNothingToDo = 3;
+
+class Backoff {
+public:
+    struct Params {
+        double first_s = 1.0, max_s = 30.0, healthy_s = 60.0;
+    };
+    explicit Backoff(Params p) : p_(p), next_(p.first_s) {}
+    // A worker started at `started` ended (unasked) at `ended`: the delay before the next start.
+    double onExit(double started, double ended) {
+        if (ended - started >= p_.healthy_s) next_ = p_.first_s;
+        const double d = next_;
+        next_ = std::min(next_ * 2.0, p_.max_s);
+        return d;
+    }
+    void reset() { next_ = p_.first_s; }
+
+private:
+    Params p_;
+    double next_;
+};
+
+struct WorkerRecord {
+    UsbDeviceInfo info;
+    bool present = false;            // plugged in
+    bool wanted = false;             // to be served (config, matcher)
+    pid_t pid = 0;
+    bool running = false;
+    bool stopping = false;           // SIGTERM sent by the supervisor: the exit is not a crash
+    bool killed = false;             // SIGKILL sent
+    double termAt = 0;
+    double restartAt = 0;            // wanted and not running: when to start again
+    int starts = 0, crashes = 0;
+    int lastStatus = 0;              // waitpid status of the last exit
+    std::vector<double> startTimes, exitTimes;   // monotonic seconds (the last 64 kept)
+    Backoff backoff{Backoff::Params{}};
+};
+
+class Supervisor {
+public:
+    struct Options {
+        DaemonPaths paths;
+        std::vector<std::string> worker_command;   // the program and its leading arguments (selfCommand())
+        Backoff::Params backoff;
+        double term_grace_s = 2.0;
+    };
+    Supervisor(Options, std::vector<DeviceMatcher>, DeviceWatcher&, Log&);
+    ~Supervisor();   // stopAll()
+    Supervisor(const Supervisor&) = delete;
+    Supervisor& operator=(const Supervisor&) = delete;
+
+    // Creates <shm_dir>/bridge-clock (Task 4: a failure here is fatal, systemd starts bridged again), reads
+    // config.json, starts the watcher.
+    bool start(std::string& why);
+    void poll(double now);                          // now: CLOCK_MONOTONIC seconds
+    void run(const std::atomic<bool>& stop);        // poll() every 20 ms until stop, then stopAll()
+    void stopAll();
+    const WorkerRecord* record(const std::string& id) const;
+
+private:
+    void arrived(const UsbDeviceInfo&, double now);
+    void removed(const UsbDeviceInfo&, double now);
+    void spawn(WorkerRecord&, const std::string& id, double now);
+    void terminate(WorkerRecord&, double now);
+    void reap(double now);
+
+    const Options o_;
+    const std::vector<DeviceMatcher> matchers_;
+    DeviceWatcher& watcher_;
+    Log& log_;
+    Config config_;
+    bool started_ = false;
+    bool stopped_ = false;   // stopAll() was called: no worker starts again
+    std::map<std::string, WorkerRecord> workers_;
+
+    std::mutex eventsMutex_;
+    std::vector<HotplugEvent> events_;
+};
+
+// The command that runs this program again: the leading part of /proc/self/cmdline before main's own arguments
+// (argc - 1 of them). Run under a loader (ld-linux.so --library-path ... prog), it keeps the loader and its options.
+std::vector<std::string> selfCommand(int argc);
+
+double monotonicSeconds();
+
+} // namespace bridge

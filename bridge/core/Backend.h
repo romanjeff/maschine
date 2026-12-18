@@ -14,6 +14,8 @@ struct DeviceDescription {
     std::string name, serial;
     double rate;                                  // the device's nominal sample rate
     std::vector<SourceInfo> sources, destinations;  // the channels of each, in order, make up the device's frames
+    int transfer_frames = 0;                      // device frames per transfer (the most one captured() delivers
+                                                  // at a time, nominally); 0 = unknown. Sizes the fixed delay.
 };
 
 class Backend {

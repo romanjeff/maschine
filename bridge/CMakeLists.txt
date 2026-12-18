@@ -52,11 +52,6 @@ add_library(bridge_sim STATIC daemon/SimBackend.cpp)
 target_compile_options(bridge_sim PRIVATE -Wall -Wextra)
 target_link_libraries(bridge_sim PUBLIC bridge_core pthread)
 
-# The daemon (GPLv3, see daemon/LICENSE-GPLv3).
-add_executable(bridged daemon/main.cpp)
-target_compile_options(bridged PRIVATE -Wall -Wextra)
-target_link_libraries(bridged PRIVATE bridge_core samplerate_static usb-1.0 asound pthread)
-
 # Each test is one program named <name>_test; build.sh and sanitize.sh run every such program.
 function(bridge_add_test name)
     add_executable(${name}_test tests/${name}_test.cpp ${ARGN})
@@ -86,3 +81,24 @@ target_link_libraries(bridge_engine PUBLIC bridge_core bridge_dsp bridge_shm pth
 
 bridge_add_test(engine)
 target_link_libraries(engine_test PRIVATE bridge_engine bridge_sim bridge_shm)
+
+# bridged's own parts (GPLv3): config.json, the log, the supervisor and its workers. No libusb here, so that the
+# tests build on the PC without it; the libusb hotplug watcher is in bridged only.
+add_library(bridge_daemon STATIC daemon/Config.cpp daemon/Log.cpp daemon/Realtime.cpp daemon/Supervisor.cpp
+    daemon/Worker.cpp daemon/Daemon.cpp)
+target_compile_options(bridge_daemon PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_daemon PUBLIC bridge_engine bridge_shm bridge_core pthread)
+
+# The daemon (GPLv3, see daemon/LICENSE-GPLv3).
+add_executable(bridged daemon/main.cpp daemon/UsbWatcher.cpp)
+target_compile_options(bridged PRIVATE -Wall -Wextra)
+target_link_libraries(bridged PRIVATE bridge_daemon usb-1.0 asound pthread)
+
+bridge_add_test(config)
+target_link_libraries(config_test PRIVATE bridge_daemon)
+bridge_add_test(log)
+target_link_libraries(log_test PRIVATE bridge_daemon)
+bridge_add_test(supervisor)
+target_link_libraries(supervisor_test PRIVATE bridge_daemon bridge_sim bridge_shm)
+bridge_add_test(install)
+target_compile_definitions(install_test PRIVATE BRIDGE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
