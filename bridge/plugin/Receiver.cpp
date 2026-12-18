@@ -46,7 +46,8 @@ std::string envOr(const char* name, const char* fallback) {
 }
 
 // A mapping that is missing or may be stale: attaching again can help. NotConnected and RateNotSupported come from a
-// live segment (fresh heartbeat), so mapping it again would change nothing.
+// live segment (fresh heartbeat), so mapping it again would change nothing; without a mapping the worker retries
+// whatever the status (fill() also says NotConnected for a missing segment while bridged runs).
 bool needsAttach(BridgeClient::Status s) {
     return s == BridgeClient::Status::NotInstalled || s == BridgeClient::Status::NotRunning ||
            s == BridgeClient::Status::BadSegment;
@@ -123,13 +124,15 @@ tresult PLUGIN_API Receiver::setActive(TBool state) {
         resetAudio_.store(true);
         if (!state) ProcessClock::release(id_);   // the next activated instance to process publishes
         const tresult result = SingleComponentEffect::setActive(state);
-        HostCalls calls;
-        {
-            const std::lock_guard lock(mutex_);
-            updateLatency();
-            calls = pending();   // the host's main thread: tell what the worker found meanwhile
+        if (state) {   // never on deactivate: a host tearing the processor down is no time for a restart
+            HostCalls calls;
+            {
+                const std::lock_guard lock(mutex_);
+                updateLatency();
+                calls = pending();   // the host's main thread: tell what the worker found meanwhile
+            }
+            tell(calls);
         }
-        tell(calls);
         return result;
     });
 }
@@ -243,7 +246,9 @@ void Receiver::work() {
 
         const std::string serial = wantedSerial();
         const bool changed = !attached_ || serial != attachedSerial_;
-        const bool retry = needsAttach(client_->status(shm_detail::monotonicNs())) && tick - lastAttach >= kRetryTicks;
+        // No mapping (the segment was missing, even with "not connected" from a live bridged): keep looking.
+        const bool retry = (!client_->mapped() || needsAttach(client_->status(shm_detail::monotonicNs()))) &&
+                           tick - lastAttach >= kRetryTicks;
         if (attachNow_ || changed || retry) {
             attachNow_ = false;
             lastAttach = tick;

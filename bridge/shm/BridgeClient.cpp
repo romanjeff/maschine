@@ -251,4 +251,11 @@ int BridgeClient::delayFrames() const {
     return d;
 }
 
+bool BridgeClient::mapped() const {
+    const Slot* s = enter();
+    const bool m = s->header != nullptr;
+    leave(s);
+    return m;
+}
+
 } // namespace bridge

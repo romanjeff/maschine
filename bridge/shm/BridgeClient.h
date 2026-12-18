@@ -60,6 +60,8 @@ public:
     // The header's delay_frames (the stream's fixed delay, in Maschine frames), 0 unless a valid segment is
     // attached. Any thread; no allocation, no lock, no system call.
     int delayFrames() const;
+    // A valid segment is mapped (whatever its status). Any thread; no allocation, no lock, no system call.
+    bool mapped() const;
 
 private:
     struct Slot {

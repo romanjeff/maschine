@@ -526,7 +526,9 @@ void reportsLatencyOnlyWhenSwitchedOn() {
     dev.seg->header().delay_frames.store(600);
     CHECK(waitFor([&] { return a.processor->getLatencySamples() == 600; }));
     CHECK(h.latencyRestarts == 7);
-    activate(a, false);
+    activate(a, false);   // never on deactivate
+    CHECK(h.latencyRestarts == 7);
+    activate(a);
     CHECK(h.latencyRestarts == 8 && h.seen == 600);
     CHECK(!h.wrongThread);
     a.controller->setComponentHandler(nullptr);
@@ -779,6 +781,37 @@ void reattachesWhenSegmentComesBack() {
     printf("reattachesWhenSegmentComesBack: playing again after %d tries\n", blocks);
 }
 
+// A project's device that is not plugged in at load while bridged serves another one ("not connected", no mapping):
+// it plays as soon as its segment appears.
+void missingDevicePlaysOncePluggedIn() {
+    Device other(threeSources("AAA"));
+    Instance a;
+    CHECK(make(a));
+    SavedState s;
+    s.serial = "LATE";
+    s.source = "Track 2";
+    std::vector<uint8_t> bytes = encodeState(s);
+    MemoryStream in(bytes.data(), TSize(bytes.size()));
+    CHECK(a.component->setState(&in) == kResultOk);
+    CHECK(textOf(a, kDevice) == "LATE");
+    CHECK(waitFor([&] { return status(a) == "not connected"; }));
+    activate(a);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));   // more than one retry period
+    Device late(threeSources("LATE"));
+    int tries = 0;
+    const bool played = waitFor([&] {
+        const FrameIndex g = nextFrame(a);
+        if (g < 0) return false;
+        late.write(2, 4, g, 4096);
+        Out o;
+        run(a, o);
+        ++tries;
+        return status(a) == "Ok" && o.is(4, g);
+    }, 5000);
+    CHECK(played);
+    printf("missingDevicePlaysOncePluggedIn: playing after %d tries\n", tries);
+}
+
 // A publisher that stays activated but is no longer processed (Maschine stops calling a Sound it keeps): once its
 // lease has run out (10 ms, longer for long blocks), the next activated instance that processes takes the place.
 // The counter is one for the process: no frame goes back, none is published twice.
@@ -925,6 +958,7 @@ int main() {
     diesBridgeMidBlockStaysSilent();
     clockOnlyFromActivatedProcessingInstance();
     reattachesWhenSegmentComesBack();
+    missingDevicePlaysOncePluggedIn();
     stalePublisherIsReplaced();
     reloadKeepsCounting();
     frozenContinuousTimeStillAdvances();

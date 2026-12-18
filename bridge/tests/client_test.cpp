@@ -166,6 +166,7 @@ static void statusFollowsInstallDirHeartbeatAndState() {
     BridgeClient client(dir.path, dir.path);
     client.attach("SN");
     CHECK(client.status(nowNs()) == Status::NotRunning);
+    CHECK(!client.mapped());
     client.attach("../SN");   // not a serial: treated as no segment
     CHECK(client.status(nowNs()) == Status::NotRunning);
 
@@ -175,6 +176,7 @@ static void statusFollowsInstallDirHeartbeatAndState() {
     client.attach("SN");
     const uint64_t t = nowNs();
     seg->beat(t);
+    CHECK(client.mapped());
     CHECK(client.status(t + 200 * kMs) == Status::Ok);
     CHECK(client.status(t + 201 * kMs) == Status::NotRunning);
     CHECK(client.status(t - 5 * kMs) == Status::Ok);   // a beat a little newer than the reader's clock
