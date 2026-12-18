@@ -49,9 +49,13 @@ public:
 
     // Reads frames [block_start - offset_frames, + frames) of source `source` into out[0 .. out_channels-1]
     // (planar). Source channels beyond out_channels are dropped; out channels beyond the source's are zeroed.
-    // Gain fades over kFadeFrames to 1 while the status is Ok and the read was complete, to 0 otherwise (and starts
-    // at 0 after a change of source or of mapping). Returns `frames` if the status was Ok and the read complete,
-    // else 0. No allocation, no lock, no wait, no system call (now_ns comes from the caller).
+    // Gain, per frame: fades over kFadeFrames to 1 while the status is Ok and the frame is in the ring, to 0
+    // otherwise (and starts at 0 after a change of source or of mapping). A fade out, once begun, goes all the way to
+    // 0 before the gain rises again, so a short gap never splices two signals at full level. Frames that are missing
+    // (not written yet, or overwritten) have nothing to fade: from the first one on, the fade plays a mirror of what
+    // this client just played (frame g + k sounds frame g - 1 - k), so silence never begins with a jump to zero, a
+    // click (Task 11 bug 2). Returns `frames` if the status was Ok and the read complete, else 0. No allocation, no
+    // lock, no wait, no system call (now_ns comes from the caller).
     int read(int source, FrameIndex block_start, int offset_frames, float* const* out, int out_channels, int frames,
              uint64_t now_ns);
 
@@ -90,10 +94,15 @@ private:
     uint64_t generation_ = 0;            // attach() only, under attachMutex_
 
     // read() state, audio thread only. Gain = fadePos_ / kFadeFrames, exact in float.
+    static constexpr int kHistory = 2 * kFadeFrames;   // the mirror reaches back 2k + 1 frames at fade frame k < 64
     int fadePos_ = 0;
+    bool fadingOut_ = false;             // a fade out runs until the gain is 0
+    int mirror_ = -1;                    // >= 0: frames of the mirror played so far in this fade out
     int lastSource_ = -1;
     uint64_t lastGeneration_ = 0;
     std::array<float, size_t(kMaxBlock) * kMaxChannels> scratch_{};
+    std::array<float, size_t(kHistory) * kMaxChannels> history_{};   // the source frames last played, before gain
+    int historyAt_ = 0;                  // where the next frame goes
 };
 
 } // namespace bridge

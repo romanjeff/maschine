@@ -31,7 +31,11 @@
 // exactly, at any transfer size. The output position is kept exact (a double, written at the nearest whole frame),
 // so the fractional jumps of restarts never add up.
 // After a jump or dropped device frames the resampler still holds input from before: 2 * lookahead output frames
-// are muted, then faded in over kFadeFrames.
+// are muted, then faded in over kFadeFrames. What was written before such a break cannot be faded out (frames are
+// never rewritten), so the stream goes on past it with a fade-out tail (Task 11 bug 2): kFadeFrames frames that
+// mirror the last ones written (frame W + k is frame W - 1 - k, at gain (63 - k) / 64), from W = what was written.
+// The tail is added to whatever lands there: the muted and fading-in new frames, or the zeros of a gap (re-sync,
+// restart). Readers then find a fade at every break, the same for all of them, and never a jump to zero (a click).
 // Every write is forward only: a frame below what is already written is dropped, never rewritten
 // (stats().overlapFrames).
 //
@@ -123,6 +127,8 @@ private:
     void restartLoop(double rate);
     void place(const float* frames, int count, FrameIndex first);
     void emit(float* out, int frames);
+    void writeFrames(const float* frames, int count, FrameIndex at);   // every ring in use, and the history
+    void startTail();                                                  // a break: the fade-out tail from written_
     bool push(const ClockItem&);
     bool pop(ClockItem&);
     void beat(double now);
@@ -158,6 +164,10 @@ private:
     double rate_ = 0;                        // the newest supported Maschine rate
     double startRate_ = 0;                   // the rate the fixed delay was computed at
     int muteLeft_ = 0, rampPos_ = 0;         // after a discontinuity: output frames still muted, then ramped
+    std::vector<float> history_;             // the last kFadeFrames frames written, at frame % kFadeFrames
+    std::vector<float> fadeTail_;            // the fade-out tail for frames [tailFrom_, tailFrom_ + kFadeFrames)
+    FrameIndex tailFrom_ = 0;
+    bool tailPending_ = false;               // some of the tail is still to be written
 
     // Clock thread only.
     uint32_t pid_ = 0;

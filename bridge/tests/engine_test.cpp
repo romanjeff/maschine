@@ -678,6 +678,67 @@ static void maschineRestartIsForwardOnly() {
     }
 }
 
+// Task 11 bug 2 (176 of 526 dropouts in the safe run began with no fade-out, after skips, a restart and resyncs):
+// every way the engine breaks the stream must reach a Receiver without a click. The output is read through
+// BridgeClient, block after block as a Receiver plays it, across
+//  - a Maschine stall of 20 ms (the engine drops device frames: skips),
+//  - the counter jumping 2 s (a restart of the drift loop),
+//  - the counter jumping 20 ms (an underrun: the engine re-syncs forward, the reader first finds frames missing).
+// The device sends a 0.5 sine at 440 Hz: at 44.1 kHz no two neighbouring samples differ by more than 0.032, and a
+// 64-frame fade adds at most 0.008. A step above 0.08 is a click; a run of exact zeros right after a sample above
+// 0.02 is a hard cut (the independent check's test on the WAV).
+static void discontinuitiesFadeOut() {
+    struct Case { int kind; const char* name; };
+    for (const Case& c : {Case{0, "stall 20 ms (skips)"}, Case{1, "counter jumps 2 s (restart)"},
+                          Case{2, "counter jumps 20 ms (resync)"}}) {
+        Rig r(device({source("Main", 1)}), {0}, 50.0, 44100.0, 0.0);
+        BridgeClient client(r.dir.path, r.dir.path);
+        client.attach(r.desc.serial);
+        float buf[kBlock];
+        float* out[1] = {buf};
+        CHECK(r.runUntilRunning(15.0));
+        r.runUntil(20.0, [&](FrameIndex b, double t) { client.read(0, b, 0, out, 1, kBlock, ns(t)); });
+        const DeviceEngine::Stats before = r.engine->stats();
+        const double eventAt = r.now;
+        if (c.kind == 0) r.mas.freeze(eventAt, 0.020);
+        else r.mas.jump(eventAt, (c.kind == 1 ? 2.0 : 0.020) * 44100.0);
+        if (c.kind != 0) r.realignBlocks();
+        float prev = buf[kBlock - 1], lastLoud = 0.0f;
+        double worstStep = 0.0;
+        int zeros = 0, hardCuts = 0, silences = 0;
+        long blocks = 0, full = 0;
+        r.runUntil(eventAt + 5.0, [&](FrameIndex b, double t) {
+            full += client.read(0, b, 0, out, 1, kBlock, ns(t)) == kBlock;
+            ++blocks;
+            for (int i = 0; i < kBlock; ++i) {
+                const float x = buf[i];
+                worstStep = std::fmax(worstStep, std::fabs(double(x) - double(prev)));
+                if (x == 0.0f) {
+                    if (++zeros == 3) {
+                        ++silences;
+                        if (std::fabs(lastLoud) > 0.02f) ++hardCuts;
+                    }
+                } else {
+                    zeros = 0;
+                    lastLoud = x;
+                }
+                prev = x;
+            }
+        });
+        const DeviceEngine::Stats st = r.engine->stats();
+        printf("discontinuitiesFadeOut: %s: skips %llu, restarts %llu, resyncs %llu; %ld of %ld blocks full; %d "
+               "silences, %d hard cuts; largest step %.4f\n", c.name,
+               (unsigned long long)(st.skips - before.skips), (unsigned long long)(st.restarts - before.restarts),
+               (unsigned long long)(st.resyncs - before.resyncs), full, blocks, silences, hardCuts, worstStep);
+        if (c.kind == 0) CHECK(st.skips > before.skips);
+        if (c.kind == 1) CHECK(st.restarts == before.restarts + 1);
+        if (c.kind == 2) CHECK(st.resyncs > before.resyncs && st.restarts == before.restarts);
+        CHECK(full > blocks * 9 / 10);   // it plays again
+        CHECK(hardCuts == 0);
+        CHECK(worstStep < 0.08);
+    }
+}
+
 // A back end may deliver a transfer late, after connection(false) (another thread). The header must stay "not
 // connected" until connection(true): a late captured() must not overwrite it with running.
 static void lateTransferKeepsNotConnected() {
@@ -866,6 +927,7 @@ int main() {
     unsupportedRateShowsState();
     maschineStallRecoversWithinSeconds();
     maschineRestartIsForwardOnly();
+    discontinuitiesFadeOut();
     lateTransferKeepsNotConnected();
     alternatingPidIsIgnored();
     realTimeThreads();

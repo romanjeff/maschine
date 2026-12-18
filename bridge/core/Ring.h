@@ -44,7 +44,10 @@ public:
     void write(FrameIndex at, const float* frames, int count);
 
     // Copies [at, at+count) into out; frames never written or already overwritten read as 0 and set *complete=false.
-    void read(FrameIndex at, float* out, int count, bool* complete) const;
+    // The frames that are good always form one run: [at + *good_from, at + *good_to) if those are given (an empty
+    // run is good_from == good_to).
+    void read(FrameIndex at, float* out, int count, bool* complete, int* good_from = nullptr,
+              int* good_to = nullptr) const;
 
     // Largest chunk the writer has in flight, the same for writer and readers: min(kMaxBlock, capacity / 4).
     static uint32_t guardFrames(uint32_t capacity) { return capacity / 4 < uint32_t(kMaxBlock) ? capacity / 4 : uint32_t(kMaxBlock); }

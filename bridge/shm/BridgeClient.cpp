@@ -208,6 +208,8 @@ int BridgeClient::read(int source, FrameIndex block_start, int offset_frames, fl
     const bool ok = valid && statusOf(*s, now_ns) == Status::Ok;
     if (source != lastSource_ || s->generation != lastGeneration_) {   // another signal: start from silence
         fadePos_ = 0;
+        fadingOut_ = false;
+        mirror_ = -1;
         lastSource_ = source;
         lastGeneration_ = s->generation;
     }
@@ -216,14 +218,31 @@ int BridgeClient::read(int source, FrameIndex block_start, int offset_frames, fl
     bool allOn = true;
     for (int done = 0; done < frames;) {
         const int n = std::min(frames - done, kMaxBlock);
-        bool complete = false;
-        if (valid) RingView(s->ring[source], s->samples[source]).read(first + done, scratch_.data(), n, &complete);
-        const bool on = ok && complete;
-        allOn = allOn && on;
+        int good0 = 0, good1 = 0;
+        if (valid) {
+            bool complete = false;
+            RingView(s->ring[source], s->samples[source])
+                .read(first + done, scratch_.data(), n, &complete, &good0, &good1);
+        }
         for (int i = 0; i < n; ++i) {
-            const float gain = float(fadePos_) * (1.0f / kFadeFrames);
+            const bool there = i >= good0 && i < good1;
+            if (fadingOut_ && fadePos_ == 0) { fadingOut_ = false; mirror_ = -1; }
+            const bool on = ok && there && !fadingOut_;
+            allOn = allOn && on;
+            if (!on && fadePos_ > 0) fadingOut_ = true;
+            if (fadingOut_ && !there && mirror_ < 0) mirror_ = 0;   // nothing left to fade: the mirror from here
             const float* in = scratch_.data() + size_t(i) * size_t(ch);
-            for (int c = 0; c < out_channels; ++c) out[c][done + i] = c < ch ? in[c] * gain : 0.0f;
+            if (mirror_ >= 0) {   // frame g + k: the one played 2k + 1 frames ago, g - 1 - k (k < 64 while gain > 0)
+                in = history_.data() + size_t((historyAt_ + kHistory - 1 - 2 * mirror_) % kHistory) * kMaxChannels;
+                ++mirror_;
+            } else if (!there) {
+                in = nullptr;   // silence (the gain is 0 here)
+            }
+            const float gain = float(fadePos_) * (1.0f / kFadeFrames);
+            float* h = history_.data() + size_t(historyAt_) * kMaxChannels;
+            for (int c = 0; c < kMaxChannels; ++c) h[c] = in && c < ch ? in[c] : 0.0f;   // in may be h itself
+            historyAt_ = (historyAt_ + 1) % kHistory;
+            for (int c = 0; c < out_channels; ++c) out[c][done + i] = c < ch ? h[c] * gain : 0.0f;
             if (on) fadePos_ += fadePos_ < kFadeFrames;
             else fadePos_ -= fadePos_ > 0;
         }

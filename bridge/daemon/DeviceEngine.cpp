@@ -83,6 +83,9 @@ bool DeviceEngine::start(std::string& why) {
     in_.assign(size_t(kMaxBlock) * size_t(inChannels_), 0.0f);
     out_.assign(size_t(outCapacity_) * size_t(inChannels_), 0.0f);
     tmp_.assign(size_t(outCapacity_) * size_t(kMaxChannels), 0.0f);
+    history_.assign(size_t(kFadeFrames) * size_t(inChannels_), 0.0f);
+    fadeTail_.assign(size_t(kFadeFrames) * size_t(inChannels_), 0.0f);
+    tailPending_ = false;
     devFrames_ = 0;
     streaming_ = skipping_ = unsupported_ = everLocked_ = false;
     muteLeft_ = 0;
@@ -308,9 +311,11 @@ void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
     }
     nextStart_ = start + double(count - skip) * ratio;
     if (discontinuity) {
-        // The resampler still holds input from before: mute what mixes old and new, then fade in.
+        // The resampler still holds input from before: mute what mixes old and new, then fade in. What was written
+        // before goes out with a fade-out tail.
         muteLeft_ = 2 * lookahead_;
         rampPos_ = 0;
+        startTail();
     }
 
     for (FrameIndex pos = skip; pos < count;) {
@@ -356,16 +361,55 @@ void DeviceEngine::emit(float* out, int frames) {
     const int n = frames - from;
     outExact_ += frames;
     if (n <= 0) return;
+    float* data = out + size_t(from) * ch;
+    if (tailPending_) {
+        const FrameIndex tailEnd = tailFrom_ + kFadeFrames;
+        // A gap before these frames (a re-sync or restart moved forward): the tail first; the ring fills the rest
+        // of the gap with zeros.
+        if (at > written_ && written_ < tailEnd)
+            writeFrames(fadeTail_.data() + size_t(written_ - tailFrom_) * ch, int(std::min(at, tailEnd) - written_),
+                        written_);
+        // The tail under the frames that overlap it (muted, then fading in).
+        for (FrameIndex f = std::max(at, tailFrom_); f < std::min(at + n, tailEnd); ++f)
+            for (size_t c = 0; c < ch; ++c)
+                data[size_t(f - at) * ch + c] += fadeTail_[size_t(f - tailFrom_) * ch + c];
+        tailPending_ = at + n < tailEnd;
+    }
+    writeFrames(data, n, at);
+}
+
+void DeviceEngine::writeFrames(const float* frames, int count, FrameIndex at) {
+    const size_t ch = size_t(inChannels_);
+    auto slot = [](FrameIndex f) { return size_t(((f % kFadeFrames) + kFadeFrames) % kFadeFrames); };
     // Every source in use at the same Maschine frame index.
     for (size_t s = 0; s < rings_.size(); ++s) {
         const int sc = sourceChannels_[s], so = sourceOffset_[s];
-        for (int i = 0; i < n; ++i)
+        for (int i = 0; i < count; ++i)
             for (int c = 0; c < sc; ++c)
-                tmp_[size_t(i) * size_t(sc) + size_t(c)] = out[size_t(from + i) * ch + size_t(so + c)];
-        rings_[s].write(at, tmp_.data(), n);
+                tmp_[size_t(i) * size_t(sc) + size_t(c)] = frames[size_t(i) * ch + size_t(so + c)];
+        rings_[s].write(at, tmp_.data(), count);
     }
-    written_ = at + n;
+    // The history the next tail mirrors: zeros for a gap the ring filled, then these frames (the last 64 of them).
+    for (FrameIndex f = std::max(written_, at - kFadeFrames); f < at; ++f)
+        std::fill_n(history_.data() + slot(f) * ch, ch, 0.0f);
+    for (int i = std::max(0, count - kFadeFrames); i < count; ++i)
+        std::copy_n(frames + size_t(i) * ch, ch, history_.data() + slot(at + i) * ch);
+    written_ = at + count;
     writtenTo_.store(written_, std::memory_order_relaxed);
+}
+
+void DeviceEngine::startTail() {
+    // Frame written_ + k gets frame written_ - 1 - k at gain (63 - k) / 64: continuous with the last frame written,
+    // silent after 64 frames. A tail still running is replaced: the history already holds what of it was written.
+    const size_t ch = size_t(inChannels_);
+    for (int k = 0; k < kFadeFrames; ++k) {
+        const FrameIndex f = written_ - 1 - k;
+        const size_t slot = size_t(((f % kFadeFrames) + kFadeFrames) % kFadeFrames);
+        const float gain = float(kFadeFrames - 1 - k) * (1.0f / kFadeFrames);
+        for (size_t c = 0; c < ch; ++c) fadeTail_[size_t(k) * ch + c] = history_[slot * ch + c] * gain;
+    }
+    tailFrom_ = written_;
+    tailPending_ = true;
 }
 
 DeviceEngine::Stats DeviceEngine::stats() const {

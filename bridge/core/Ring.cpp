@@ -64,8 +64,10 @@ void RingView::write(FrameIndex at, const float* frames, int count) {
     }
 }
 
-void RingView::read(FrameIndex at, float* out, int count, bool* complete) const {
+void RingView::read(FrameIndex at, float* out, int count, bool* complete, int* good_from, int* good_to) const {
     assert(h_->capacity >= 4 && h_->channels > 0 && count >= 0);
+    if (good_from) *good_from = 0;
+    if (good_to) *good_to = 0;
     if (count <= 0) { *complete = true; return; }  // nothing asked for, nothing missing
     const uint32_t ch = h_->channels, cap = h_->capacity;
     const FrameIndex w1 = h_->written_to.load(std::memory_order_acquire);
@@ -92,6 +94,8 @@ void RingView::read(FrameIndex at, float* out, int count, bool* complete) const 
     zero(good1, end);
     const bool ok = (good0 == at && good1 == end);
     *complete = ok;
+    if (good_from) *good_from = int(good0 - at);
+    if (good_to) *good_to = int(good1 - at);
 }
 
 } // namespace bridge

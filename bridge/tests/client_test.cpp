@@ -282,9 +282,19 @@ static void readsSourcesWithOffsetAndFades() {
     CHECK(one.ch[0][0] == 0.0f && one.equals(0, 0, 1012, 64, 128) && one.ch[1][0] == 7.0f);
     CHECK(client.read(0, 1140, 0, one.ptr, 1, 128, now) == 128 && one.equals(0, 0, 1140, 0, 128));
 
-    // Not written yet: incomplete, so a fade out to silence; then back in when it is there.
+    // Not written yet (Task 11 bug 2): the frames that are there play in full; from the first missing one the
+    // output fades out over 64 frames on a mirror of what it just played (x[g + k] = x[g - 1 - k]), never a jump to
+    // zero (a click); then silence; then back in when it is there.
+    CHECK(client.read(0, 1862, 0, out.ptr, 2, 128, now) == 128 && out.equals(0, 0, 1862, 0, 128));
     CHECK(client.read(0, 1990, 0, out.ptr, 2, 128, now) == 0);
-    CHECK(out.equals(0, 0, 1990, 0, 1) && out.silent(0, 10, 128));
+    CHECK(out.equals(0, 0, 1990, 0, 10) && out.equals(0, 1, 1990, 0, 10));   // [1990, 2000) are written
+    bool mirrored = true;
+    for (int k = 0; k < kFadeFrames; ++k)
+        for (int c = 0; c < 2; ++c)
+            mirrored = mirrored && out.ch[c][size_t(10 + k)] ==
+                                       value(0, 1999 - k, c) * (float(kFadeFrames - k) * (1.0f / kFadeFrames));
+    CHECK(mirrored);
+    CHECK(out.silent(0, 10 + kFadeFrames, 128) && out.silent(1, 10 + kFadeFrames, 128));
     CHECK(client.read(0, 1500, 0, out.ptr, 2, 128, now) == 128);
     CHECK(out.ch[0][0] == 0.0f && out.equals(0, 0, 1500, 64, 128));
 
