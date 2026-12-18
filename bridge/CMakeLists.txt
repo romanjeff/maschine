@@ -28,11 +28,17 @@ target_compile_options(samplerate_static PRIVATE -w)
 set_target_properties(samplerate_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # What the plug-ins and the daemon share: no GPL code, no I/O.
-add_library(bridge_core STATIC core/Frames.cpp core/Ring.cpp)
+add_library(bridge_core STATIC core/Frames.cpp core/Ring.cpp core/Dll.cpp core/DriftLoop.cpp)
 target_include_directories(bridge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(bridge_core PUBLIC cxx_std_20)
 target_compile_options(bridge_core PRIVATE -Wall -Wextra)
 set_target_properties(bridge_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The resampler, apart from bridge_core so that a plug-in can link bridge_core without libsamplerate.
+add_library(bridge_dsp STATIC core/Resampler.cpp)
+target_compile_options(bridge_dsp PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_dsp PUBLIC bridge_core PRIVATE samplerate_static)
+set_target_properties(bridge_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # The daemon (GPLv3, see daemon/LICENSE-GPLv3).
 add_executable(bridged daemon/main.cpp)
@@ -50,3 +56,7 @@ endfunction()
 
 bridge_add_test(frames)
 bridge_add_test(ring)
+bridge_add_test(dll)
+bridge_add_test(driftloop)
+bridge_add_test(resampler_bench)
+target_link_libraries(resampler_bench_test PRIVATE bridge_dsp)

@@ -1,0 +1,199 @@
+// DriftLoop against simulated clocks: no threads, no sleeps, simulated time only.
+//
+// Time is the simulation's true time in seconds. The device clock reports every 48 of its frames (a 1 ms USB
+// transfer at 48 kHz), Maschine every 128 of its frames (one audio block). Both reports carry 0.5 ms of Gaussian
+// jitter on the timestamp (fixed seed). The delay is measured as DriftLoop.h defines it:
+//     delay(d) = writeIndexFor(d) - M(t_d)
+// where t_d is the true moment the device clock reaches frame d and M(t) Maschine's true frame counter at t.
+#include "core/DriftLoop.h"
+#include "tests/Check.h"
+
+#include <cmath>
+#include <cstdio>
+#include <random>
+
+using namespace bridge;
+
+constexpr double kHoldSeconds = 3600.0;  // one simulated hour: about 3 s here, about 20 s under the sanitizers
+
+constexpr double kDeviceRate = 48000.0;
+constexpr int kTarget = 300;              // frames
+constexpr double kJitter = 0.5e-3;        // seconds, standard deviation
+
+// A frame counter running at `rate` (true frames per true second), piecewise so that the rate can change.
+struct SimClock {
+    double rate;
+    double baseTime;          // the counter is at baseFrame at baseTime
+    double baseFrame = 0.0;
+    double frameAt(double t) const { return baseFrame + (t - baseTime) * rate; }
+    double timeOf(double f) const { return baseTime + (f - baseFrame) / rate; }
+    void changeRate(double t, double newRate) { baseFrame = frameAt(t); baseTime = t; rate = newRate; }
+};
+
+struct Sim {
+    SimClock dev, mas;
+    double lost = 0.0;        // device frames that were never reported (a stall): reported frame d is true d + lost
+    FrameIndex devNext = 0, masNext = 0;
+    std::mt19937_64 rng{20261217};
+    std::normal_distribution<double> jitter{0.0, kJitter};
+    DriftLoop loop;
+    double now = 0.0;
+    bool deviceStalled = false;
+
+    Sim(double devPpm, double masRate)
+        : dev{kDeviceRate * (1.0 + devPpm * 1e-6), 0.0123}, mas{masRate, 0.0},
+          loop(kDeviceRate, masRate, kTarget) {}
+
+    double devTime(FrameIndex d) const { return dev.timeOf(double(d) + lost); }
+    // The delay of reported device frame d, as DriftLoop.h defines it.
+    double delayOf(FrameIndex d) const { return double(loop.writeIndexFor(d)) - mas.frameAt(devTime(d)); }
+    FrameIndex lastDevice() const { return devNext - 48; }
+
+    // Runs both clocks until true time `end`; after each device report, calls f().
+    template <class F> void runUntil(double end, F&& f) {
+        for (;;) {
+            const double td = devTime(devNext), tm = mas.timeOf(double(masNext));
+            if (td <= tm) {
+                if (td > end) break;
+                now = td;
+                if (deviceStalled) { lost += 48; continue; }   // frames that never arrive
+                loop.onDevice({td + jitter(rng), devNext});
+                devNext += 48;
+                f();
+            } else {
+                if (tm > end) break;
+                now = tm;
+                loop.onMaschine({tm + jitter(rng), masNext});
+                masNext += 128;
+            }
+        }
+    }
+    void runUntil(double end) { runUntil(end, [] {}); }
+
+    // Runs until locked() or `deadline`; returns whether it locked.
+    bool runUntilLocked(double deadline) {
+        while (!loop.locked() && now < deadline) runUntil(now + 0.1);
+        return loop.locked();
+    }
+};
+
+// Holds the delay for kHoldSeconds after locking, for device clocks at -300, 0 and +300 ppm, Maschine at 44.1 and
+// 48 kHz. The ratio settles: over the last minute its mean is within 2 ppm of the true ratio (no systematic error),
+// its wander under 25 ppm rms and 100 ppm worst. The wander is the jitter that gets through the DLLs; 100 ppm is
+// 0.17 cent, far below audible pitch modulation.
+static void driftLoopHoldsDelay() {
+    for (double masRate : {44100.0, 48000.0}) {
+        for (double ppm : {-300.0, 0.0, 300.0}) {
+            Sim s(ppm, masRate);
+            const bool locked = s.runUntilLocked(15.0);
+            CHECK(locked);
+            if (!locked) continue;
+            const double lockedAt = s.now, end = s.now + kHoldSeconds;
+            const double trueRatio = masRate / s.dev.rate;
+            double worst = 0.0, worstAt = 0.0, worstRatio = 0.0, sumRatio = 0.0, sumRatio2 = 0.0;
+            long nRatio = 0;
+            bool stayedLocked = true;
+            s.runUntil(end, [&] {
+                const double err = std::fabs(s.delayOf(s.lastDevice()) - kTarget);
+                if (err > worst) { worst = err; worstAt = s.now - lockedAt; }
+                stayedLocked = stayedLocked && s.loop.locked();
+                if (s.now > end - 60.0) {
+                    const double r = s.loop.ratio() / trueRatio - 1.0;
+                    worstRatio = std::fmax(worstRatio, std::fabs(r));
+                    sumRatio += r;
+                    sumRatio2 += r * r;
+                    ++nRatio;
+                }
+            });
+            const double meanRatio = sumRatio / double(nRatio), rmsRatio = std::sqrt(sumRatio2 / double(nRatio));
+            printf("driftLoopHoldsDelay: Maschine %5.0f Hz, device %+4.0f ppm: locked after %.1f s, worst delay error "
+                   "%.2f frames (%.0f s after locking) in %.0f s, ratio in the last minute: mean %+.2f ppm, rms %.1f ppm, worst %.1f ppm\n",
+                   masRate, ppm, lockedAt, worst, worstAt, kHoldSeconds, meanRatio * 1e6, rmsRatio * 1e6, worstRatio * 1e6);
+            CHECK(stayedLocked);
+            CHECK(worst <= 8.0);
+            CHECK(std::fabs(meanRatio) < 2e-6);
+            CHECK(rmsRatio < 25e-6);
+            CHECK(worstRatio < 100e-6);
+        }
+    }
+}
+
+// The device stops delivering for 200 ms (its frames are lost) and Maschine reads past what was written: an
+// underrun. resyncToTarget() moves the write position forward, never back, and the delay returns to the same target.
+static void underrunResyncsToSameDelay() {
+    Sim s(300.0, 48000.0);
+    CHECK(s.runUntilLocked(15.0));
+    s.runUntil(s.now + 60.0);
+    const FrameIndex before = s.loop.writeIndexFor(s.lastDevice());
+    CHECK(std::fabs(s.delayOf(s.lastDevice()) - kTarget) <= 8.0);
+
+    s.deviceStalled = true;
+    s.runUntil(s.now + 0.2);
+    s.deviceStalled = false;
+    s.runUntil(s.now + 0.0011);   // the first transfer after the stall
+    const FrameIndex d = s.lastDevice();
+    const double lateBy = kTarget - s.delayOf(d);
+    CHECK(lateBy > 9000.0);       // without a re-sync, this frame would land about 200 ms too early: an underrun
+    const FrameIndex extrapolated = s.loop.writeIndexFor(d);
+    s.loop.resyncToTarget();
+    CHECK(s.loop.writeIndexFor(d) >= extrapolated);   // forward only
+    CHECK(s.loop.writeIndexFor(d) > before);
+    const double right = s.delayOf(d) - kTarget;
+    printf("underrunResyncsToSameDelay: %.0f frames late before the re-sync, %+.1f frames off target right after it\n",
+           lateBy, right);
+    CHECK(std::fabs(right) < 100.0);   // one jittered timestamp: within a few standard deviations (24 frames each)
+
+    s.runUntil(s.now + 5.0);
+    double worst = 0.0;
+    bool stayedLocked = true;
+    s.runUntil(s.now + 60.0, [&] {
+        worst = std::fmax(worst, std::fabs(s.delayOf(s.lastDevice()) - kTarget));
+        stayedLocked = stayedLocked && s.loop.locked();
+    });
+    printf("underrunResyncsToSameDelay: worst delay error %.2f frames from 5 s to 65 s after the re-sync\n", worst);
+    CHECK(worst <= 8.0);
+    CHECK(stayedLocked);
+}
+
+// Maschine goes from 44.1 to 48 kHz (its frame counter goes on). locked() turns false soon, the loop locks again and
+// then holds the delay in 48 kHz frames.
+static void rateChangeOfMaschineIsDetected() {
+    Sim s(100.0, 44100.0);
+    CHECK(s.runUntilLocked(15.0));
+    s.runUntil(s.now + 20.0);
+    CHECK(s.loop.locked());
+    const double changeAt = s.now;
+    s.mas.changeRate(changeAt, 48000.0);
+    s.masNext = FrameIndex(std::ceil(s.mas.frameAt(changeAt) / 128.0)) * 128;
+    double unlockedAt = -1.0;
+    s.runUntil(changeAt + 1.0, [&] { if (unlockedAt < 0 && !s.loop.locked()) unlockedAt = s.now; });
+    CHECK(unlockedAt > 0.0);
+    CHECK(s.loop.maschineRate() == 48000.0);
+    const bool relocked = s.runUntilLocked(changeAt + 30.0);
+    CHECK(relocked);
+    printf("rateChangeOfMaschineIsDetected: unlocked %.2f s after the change, locked again after %.1f s\n",
+           unlockedAt - changeAt, s.now - changeAt);
+    double worst = 0.0;
+    s.runUntil(s.now + 60.0, [&] { worst = std::fmax(worst, std::fabs(s.delayOf(s.lastDevice()) - kTarget)); });
+    printf("rateChangeOfMaschineIsDetected: worst delay error %.2f frames in the minute after relocking\n", worst);
+    CHECK(worst <= 8.0);
+    CHECK(std::fabs(s.loop.ratio() / (48000.0 / s.dev.rate) - 1.0) < 100e-6);
+}
+
+// A device far off its nominal rate (2000 ppm): the ratio never leaves nominal +-1000 ppm.
+static void ratioIsClamped() {
+    Sim s(2000.0, 48000.0);
+    double worst = 0.0;
+    s.runUntil(30.0, [&] { worst = std::fmax(worst, std::fabs(s.loop.ratio() - 1.0)); });
+    CHECK(worst <= 1000e-6 + 1e-12);
+    CHECK(worst > 999e-6);   // it did hit the clamp
+}
+
+int main() {
+    driftLoopHoldsDelay();
+    underrunResyncsToSameDelay();
+    rateChangeOfMaschineIsDetected();
+    ratioIsClamped();
+    printf("driftloop_test: %d failed\n", checkFailures);
+    return checkExit();
+}
