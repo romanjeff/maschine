@@ -5,8 +5,6 @@
 #include "tests/LogFolder.h"
 #include "tests/PresetFolder.h"
 
-#include "plugin/KnobText.h"
-
 #include "public.sdk/source/common/memorystream.h"
 #include "public.sdk/source/vst/hosting/hostclasses.h"
 #include "public.sdk/source/vst/hosting/parameterchanges.h"
@@ -23,7 +21,6 @@
 #include <functional>
 #include <initializer_list>
 #include <new>
-#include <optional>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -385,26 +382,8 @@ void tellsThreads(const LogFolder &logs)
 
 } // namespace
 
-/// The Bank knob shows letters, as the synths do, up to the preset's last bank.
-void bankLetters()
-{
-    namespace tp = touchingpads;
-    const auto bankText = [](const char *bank, int step) {
-        std::string error;
-        const std::optional<tp::Preset> preset = tp::parsePreset(std::string("name = X\nbank = ") + bank + "\n", error);
-        CHECK(preset.has_value());
-        return preset ? tp::knobTextOf(tp::kBank, tp::normalizedOf(step, 15), *preset) : std::string("?");
-    };
-    CHECK(bankText("none", 0) == "-" && bankText("none", 15) == "-");
-    CHECK(bankText("direct 8", 0) == "A" && bankText("direct 8", 7) == "H" && bankText("direct 8", 15) == "H");
-    CHECK(bankText("cc32 4", 1) == "B" && bankText("cc32 4", 3) == "D" && bankText("cc32 4", 9) == "D");
-    CHECK(bankText("cc32 16", 15) == "P" && bankText("direct 1", 15) == "A");
-    CHECK(tp::specOf(tp::kBank).steps + 1 == 16);  // the knob reaches all 16 banks
-}
-
 int main()
 {
-    bankLetters();
     const LogFolder logs;
     logs.use();
     onlyWhatIsAsked();

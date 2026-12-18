@@ -92,6 +92,8 @@ tp_add_test(preset core/Preset.cpp)
 target_compile_definitions(preset_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")
 # What a preset sends and when.
 tp_add_test(presetout core/Preset.cpp core/PresetOut.cpp)
+# What the knobs show as text.
+tp_add_test(knobtext core/Preset.cpp plugin/KnobText.cpp)
 # Which presets there are: built in, on the card, and from a project.
 tp_add_test(presetlist core/Preset.cpp io/PresetList.cpp ${preset_source})
 target_compile_definitions(presetlist_test PRIVATE PRESETS="${CMAKE_CURRENT_SOURCE_DIR}/presets")

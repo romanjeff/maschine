@@ -106,7 +106,7 @@ ending in `.txt`. Switch the Maschine+ **off** before you take the card out.
 name = My Synth
 pressure = poly            # poly, channel, or cc 74
 program send = no
-bank = none                # none, direct 8 (CC 0 = bank), cc32 4 (CC 0 = 0, CC 32 = bank + 1)
+bank = none                # none, direct N (CC 0 = bank), cc32 N (CC 0 = 0, CC 32 = bank + 1); N = 1-16 banks
 setup = cc 7 100           # optional, repeatable, sent when the preset loads; here: volume (CC 7) to 100
 knob = Cutoff | cc 29 61 | 0-255
 knob = Wave | cc 70 | 0-127
