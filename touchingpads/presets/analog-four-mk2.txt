@@ -1,0 +1,64 @@
+# Elektron Analog Four MKII. Made by tools/make_presets.py from docs/synths/elektron-analog-four.json.
+#
+# On the synth:
+#   MIDI CONFIG > PORT CONFIG: INPUT FROM = the port in use,
+#   RECEIVE NOTES = on, RECEIVE CC/NRPN = on
+#   MIDI CONFIG > CHANNELS: the track's channel = the channel of the Sound
+#   In each Sound: give AFTERTOUCH destinations, or pressure does nothing.
+#   For chords: KIT > POLY CONFIG gives the track several voices
+#
+# Good to know:
+#   Overdrive: clean in the middle, distorts to both sides
+#   F1 Env Depth: no effect in the middle
+#   LFO1 Speed: zero in the middle, runs backwards below it
+#   LFO1 Depth A: no effect in the middle
+
+name = Analog Four MKII
+pressure = channel
+program send = no
+bank = none
+
+# Page 2
+knob = F1 Cutoff | cc 18 50 | 0-255
+knob = F1 Reso | cc 89 | 0-127
+knob = F1 Env Depth | cc 102 | 0-127
+knob = Overdrive | cc 86 | 0-127
+knob = FiltEnv Decay | cc 109 | 0-127
+knob = Amp Release | cc 107 | 0-127
+knob = Delay Send | cc 92 | 0-127
+knob = Reverb Send | cc 93 | 0-127
+
+# Page 3
+knob = Osc1 Level | cc 69 | 0-127
+knob = Osc1 PulseW | cc 72 | 0-127
+knob = Osc2 Level | cc 78 | 0-127
+knob = Osc2 PulseW | cc 81 | 0-127
+knob = Noise Level | cc 77 | 0-127
+knob = F2 Cutoff | cc 19 51 | 0-255
+knob = F2 Reso | cc 90 | 0-127
+knob = Chorus Send | cc 91 | 0-127
+
+# Page 4
+knob = Amp Attack | cc 104 | 0-127
+knob = Amp Decay | cc 105 | 0-127
+knob = Amp Sustain | cc 106 | 0-127
+knob = LFO1 Speed | cc 116 | 0-127
+knob = FiltEnv Attack | cc 108 | 0-127
+knob = LFO1 Depth A | cc 24 56 | 0-255
+knob = FiltEnv Sust | cc 110 | 0-127
+knob = FiltEnv Rel | cc 111 | 0-127
+
+# The performance macros, to put in the place of eight other knobs: 24 is the most.
+# Elektron does not say on which channel the synth receives them. 8 comes from a
+# forum, as the usual PERF CHANNEL: try it, and change 'ch 8' if nothing moves.
+# Nothing else on the same MIDI output may listen to that channel: these knobs
+# would change its sound. A macro does nothing until it is set up in the kit.
+#
+# knob = Perf A | cc 3 | 0-127 | ch 8
+# knob = Perf B | cc 4 | 0-127 | ch 8
+# knob = Perf C | cc 8 | 0-127 | ch 8
+# knob = Perf D | cc 9 | 0-127 | ch 8
+# knob = Perf E | cc 11 | 0-127 | ch 8
+# knob = Perf F | cc 64 | 0-127 | ch 8
+# knob = Perf G | cc 65 | 0-127 | ch 8
+# knob = Perf H | cc 66 | 0-127 | ch 8

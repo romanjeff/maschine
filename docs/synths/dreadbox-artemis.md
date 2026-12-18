@@ -27,7 +27,8 @@ Factory defaults for these are not documented.
 
 - One channel, one sound. DIN and USB both carry MIDI (p.9).
 - MPE is supported: lower or upper zone, 1 to 15 channels, timbre on CC 74. The manual gives the MPE bend range as both 0-96 (p.62) and 0-48 (p.64).
-- 8 banks of 64 presets (p.11). Bank is CC 0, split evenly over 0-127, so bank A is about 0-15 and B about 16-31. Program 0-63 is implied, not stated.
+- 8 banks of 64 presets (p.11). Bank is CC 0 = bank number: A = 0, B = 1 ... H = 7; 7 and above all select H. The manual's "split across 0-127" (p.70) is wrong for firmware 1.2.x: values 8, 24, 40 ... all gave H. A program change alone selects within the current bank. Tested on hardware 2026-12-17 via TouchingPads.
+- Program change 0-63 selects the 64 presets of the current bank; 64-127 are ignored and the Artemis stays on the last preset. Tested on hardware 2026-12-17 via TouchingPads (its Artemis preset has `programs = 64`).
 
 ## CC, NRPN, 14-bit
 

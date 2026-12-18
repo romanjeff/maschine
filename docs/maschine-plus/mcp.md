@@ -175,7 +175,7 @@ Complete list of the 117 names: LAB 1721-1762. Details come from the source in t
 
 1. `get_app_info` once per session: version-dependent quirks above (MCP-SKILL 126).
 2. `get_open_dialog`, then `get_project`. Save before experiments (LAB 1822).
-3. `mcp.py schema <tool>` before first use of a tool (MCP-SKILL 120). Archive `tools/list` per Maschine version: it is the only real API spec, and a diff shows breakage after an update.
+3. `mcp.py schema <tool>` before first use of a tool (MCP-SKILL 120). Archive `tools/list` per Maschine version, locally in `device-export/<version>/tools-list.json` (git-ignored: the descriptions are NI's text, so the dump is not committed). It is the only real API spec, and a diff shows breakage after an update.
 4. Browse: `set_browser`, poll `get_browser` until not `busy`, `load_browser_item`, then `list_sounds` to read pad names instead of assuming the layout (MCP-SKILL 156-159).
 5. Write: `create_pattern`, `set_pattern` length, `add_notes` per sound.
 6. Parameters: `get_parameters`, range check (gotcha 3), set, read back. For a target, interpolate between two known points; typically 2-4 sets (MCP-SKILL 141-145).

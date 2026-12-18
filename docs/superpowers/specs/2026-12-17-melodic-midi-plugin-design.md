@@ -78,6 +78,14 @@ Pad events carry a type: 0 soft press, 1 hit, 2 and 3 their releases, 4 pressure
 
 *Arp.* The arp sends notes on its own beat, so a pad added to a running arp gets no note near its press. Such a note goes to the held pad that remembers it, or remembers it whole octaves lower. If held pads are still unknown, the plug-in waits for one arp cycle and pairs the new notes with the unknown pads in ascending order. Only then does each note follow its own pad.
 
+*Velocity as evidence* [added after the PC tests with the user's recording, 2026-12-17]. An arp note carries the velocity of its pad's *current* pressure (228 of 237 certain arp notes within 1), not of the press; an arpeggiated Harmonizer's added notes carry that of the press. This is used in two ways, both only while the learned velocity function is trusted:
+- A note whose velocity clearly does not fit a pad (more than 4 off) is not given to that pad, even if the pad remembers the pitch.
+- A note that fits exactly one held pad goes to that pad, but only while an arp is seen running on it (its own pitch sounded again within 2 s). Otherwise a pattern with a constant velocity in the same Sound would take the pad.
+
+Two pads that land in one block with equal velocity are paired low to high. After a change of the velocity setting the function is learned afresh; in simulations 3 to 9 of the next 200 presses get no pressure. The exact rules are in `touchingpads/core/PadRules.h`.
+
+Known limit: a pattern in the same Sound that plays the held pad's own pitch looks like an arp.
+
 *Anything else.* While the transport is stopped, an unmatched note follows the hardest-pressed held pad. While it plays, an unmatched note gets no pad pressure, because it is probably from the pattern. [call] A pattern note with the same pitch as a held pad does share its pressure: to the synth they are the same note.
 
 *Several instances.* Only the instance that receives the notes of a press may use pad pressure, until all pads are released. The others ignore the pads. Pads used for other things, such as choosing patterns, give no note and so no pressure.
@@ -98,7 +106,7 @@ Pad events carry a type: 0 soft press, 1 hit, 2 and 3 their releases, 4 pressure
 
 A plug-in cannot read that page, so it learns the destination. It subscribes to Maschine's ALSA output ports, which are open to other programs (199 notes seen on channel 8; after the user switched the CHANNEL page to 10, the next note came on 10 [measured]), and matches each note Maschine sends to the note the plug-in just received, by time, velocity and pitch difference. This gives the port, the channel and Transpose. Pressure therefore always follows its note out.
 
-- The last known destination is saved in the project and used until a note shows otherwise. A CC turned after changing the CHANNEL page, but before playing a note, still goes to the old place. With none known, nothing is sent.
+- The last known destination is saved in the project and used until two notes in a row agree on another place [changed after the final review, 2026-12-17: one match could be a coincidence with another Sound]. If the MIDI output is transposed, the two must differ in pitch. Pressure and CCs therefore follow a change on the CHANNEL page from the second note on; until then a CC still goes to the old place. With none known, nothing is sent.
 - If two Sounds could match, the destination stays as it was until a clear match.
 - Page 5 shows the learned port and channel as the text of a knob that does nothing when turned (Maschine hides read-only parameters [measured]).
 - Destination "None" means no notes and no pressure. MIDI goes out from its own thread, never from `process()`.

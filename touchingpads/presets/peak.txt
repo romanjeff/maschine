@@ -1,0 +1,50 @@
+# Novation Peak. Made by tools/make_presets.py from docs/synths/novation-peak.json.
+#
+# On the synth:
+#   Settings > MIDI CONTROL: MidiChan = the channel of the Sound
+#   Settings > MIDI ENABLE: CC/NRPN = Receive or Rec+Tran
+#   Settings > MIDI ENABLE: Bank/Patch = Receive or Rec+Tran, for banks and programs
+#   Bank: CC 0 = 0 and then CC 32 = bank, counted from 1 (A = 1 to D = 4), then the
+#   program change. CC 0 alone is ignored. Verified on hardware 2026-12-17.
+#   In each patch: a Mod Matrix slot with source AftTouch, a destination and
+#   some Depth. Without it, pressure does nothing.
+#   Firmware 2.2 or later, for fine steps on the knobs with two CCs
+#
+# Good to know:
+#   ModEnv1>Filter, LFO1>Filter: no effect in the middle
+#   Osc1 to Osc3 Shape: neutral in the middle
+
+name = Peak
+pressure = poly
+program send = no
+bank = cc32 4    # CC 0 = 0, then CC 32 = 1 to 4 for banks A to D; verified on hardware 2026-12-17
+
+# Page 2
+knob = Cutoff | cc 29 61 | 0-255
+knob = Resonance | cc 79 | 0-127
+knob = ModEnv1>Filter | cc 78 | 1-127
+knob = LFO1>Filter | cc 28 60 | 1-255
+knob = Amp Attack | cc 86 | 0-127
+knob = Amp Release | cc 89 | 0-127
+knob = Delay Level | cc 108 | 0-127
+knob = Reverb Level | cc 112 | 0-127
+
+# Page 3
+knob = Osc1 Level | cc 23 55 | 0-255
+knob = Osc2 Level | cc 24 56 | 0-255
+knob = Osc3 Level | cc 25 57 | 0-255
+knob = Ring Level | cc 26 58 | 0-255
+knob = Noise Level | cc 27 59 | 0-255
+knob = Osc1 Shape | cc 12 | 0-127
+knob = Osc2 Shape | cc 39 | 0-127
+knob = Osc3 Shape | cc 71 | 0-127
+
+# Page 4
+knob = LFO1 Rate | cc 30 62 | 0-255
+knob = Amp Decay | cc 87 | 0-127
+knob = Amp Sustain | cc 88 | 0-127
+knob = Overdrive | cc 80 | 0-127
+knob = ModEnv1 Attack | cc 90 | 0-127
+knob = ModEnv1 Decay | cc 91 | 0-127
+knob = ModEnv1 Sust | cc 92 | 0-127
+knob = ModEnv1 Rel | cc 93 | 0-127

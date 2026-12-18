@@ -201,7 +201,7 @@ Scan facts:
 - Writes one JSON descriptor per plug-in plus `.scan-state` into `VST/.descriptors/`. Any other `*.json` there is deleted (SYS:1176).
 - "Changed" means the size or mtime of the `.so` (VST:56-57). Previously failed plug-ins are retried (SYS:1176). Inference: editing only `Contents/Resources` does not trigger a rescan.
 - Names starting with `.` are ignored. One level of vendor folder is allowed for VST3 bundles (VST:35, 42). Unknown: for VST2.
-- No Maschine restart needed after RESCAN. A scan started over SSH or D-Bus is only picked up at the next RESCAN or restart (VST:59, SYS:1782).
+- A changed plug-in needs no Maschine restart after RESCAN. A newly added one does: on 2.4.0 a new plug-in was in LIST after RESCAN (`scanFailed` false) but did not appear in the browser until Maschine was restarted (seen 2026-12-17). A scan started over SSH or D-Bus is only picked up at the next RESCAN or restart (VST:59, SYS:1782).
 - LIST shows every plug-in found, and the reason for each failure.
 
 Ways to trigger it:

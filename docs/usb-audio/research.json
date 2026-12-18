@@ -7,7 +7,7 @@
     {
      "claim": "Maschine uses one audio device at a time. The built-in I/O and a USB interface cannot be combined through its settings.",
      "basis": "documented",
-     "evidence": "The Lua layer has one current device: NSA:getCurrentDevice()/setDevice(name), C:/Users/rjrom/maschine/device-export/3.7.3/Scripts/Shared/Helpers/NSAHelper.lua:43-81. The Maschine+ audio page has a single DEVICE field: .../Scripts/Maschine/MaschineMH1071/Components/SettingsTabs/SettingsTabMH1071Audio.lua:76-84. User reports agree: 'It's one or the other' (https://community.native-instruments.com/discussion/comment/38586), 'You can't mix and match' (https://community.native-instruments.com/discussion/comment/201754), and the same answer for outputs (https://community.native-instruments.com/discussion/comment/234421). These are users, not NI staff. I found no report of anyone combining them on the device; the suggested workaround was an external mixer.",
+     "evidence": "The Lua layer has one current device: NSA:getCurrentDevice()/setDevice(name), device-export/3.7.3/Scripts/Shared/Helpers/NSAHelper.lua:43-81. The Maschine+ audio page has a single DEVICE field: .../Scripts/Maschine/MaschineMH1071/Components/SettingsTabs/SettingsTabMH1071Audio.lua:76-84. User reports agree: 'It's one or the other' (https://community.native-instruments.com/discussion/comment/38586), 'You can't mix and match' (https://community.native-instruments.com/discussion/comment/201754), and the same answer for outputs (https://community.native-instruments.com/discussion/comment/234421). These are users, not NI staff. I found no report of anyone combining them on the device; the suggested workaround was an external mixer.",
      "impact": "Confirms the need for P or V. No hidden setting was found that solves it."
     },
     {
@@ -25,7 +25,7 @@
     {
      "claim": "Only 8 input channels of the selected device can reach Maschine at once: 4 stereo or 8 mono. Any physical channel can be assigned to those 8 slots.",
      "basis": "documented",
-     "evidence": "Manual: 'either 4 stereo inputs or 8 mono inputs', C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:807, and Ext. 1-4 at :676. The 3.7.3 script has one input page, IN 1L to IN 4R: SettingsTabMH1071Audio.lua:95-105. A user with a Behringer X32 could choose any of its 32 channels for the 8 inputs (https://community.native-instruments.com/discussion/comment/4080). Another had only 8 inputs from an 18-input MR18 (https://community.native-instruments.com/discussion/287/send-all-maschine-plus-audio-channels-to-computer-via-usb/p3).",
+     "evidence": "Manual: 'either 4 stereo inputs or 8 mono inputs', docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:807, and Ext. 1-4 at :676. The 3.7.3 script has one input page, IN 1L to IN 4R: SettingsTabMH1071Audio.lua:95-105. A user with a Behringer X32 could choose any of its 32 channels for the 8 inputs (https://community.native-instruments.com/discussion/comment/4080). Another had only 8 inputs from an 18-input MR18 (https://community.native-instruments.com/discussion/287/send-all-maschine-plus-audio-channels-to-computer-via-usb/p3).",
      "impact": "Built-in 2 + bento 6 = 8, so V fits with no spare inputs. Several multitrack Elektrons over V would exceed the limit. Either the daemon pre-mixes or switches sources, or P brings the extra channels in through a plug-in."
     },
     {
@@ -37,7 +37,7 @@
     {
      "claim": "The built-in card has line out on channels 1-2, headphones on 3-4, and 2 inputs. Plugging in the mic disables the line inputs. '+Phones' in Settings > Hardware mirrors line out to the headphones, and the Cue bus normally goes to Ext. 2.",
      "basis": "documented",
-     "evidence": "Manual overview: C:/Users/rjrom/maschine/docs/sources/manual_maschine--overview.txt:641-653. +Phones: manual_working-with-maschine-.txt:1284 and manual_connecting-maschine-.txt:491. Cue on Ext. 2 is user advice: https://community.native-instruments.com/discussion/comment/234421.",
+     "evidence": "Manual overview: docs/sources/manual_maschine--overview.txt:641-653. +Phones: manual_working-with-maschine-.txt:1284 and manual_connecting-maschine-.txt:491. Cue on Ext. 2 is user advice: https://community.native-instruments.com/discussion/comment/234421.",
      "impact": "The daemon should keep hw:Plus channels 1-4 in the same order at the start of the virtual card, so existing Master/Cue routing can stay sensible. Whether +Phones works when another device is selected is unknown."
     },
     {
@@ -73,7 +73,7 @@
     {
      "claim": "snd-aloop uses the kernel jiffies timer by default. Its timer_source option can use another sound card's timer, but then both sides need the same period size and it must suit that timer's resolution.",
      "basis": "documented",
-     "evidence": "The module's own parameter text and period-size message (strings of the snd-aloop.ko above). The cable uses the jiffies timer unless timer_source is set, aloop.c:1207-1212, and the shared-period rule is at 1248-1259. The kernel runs at HZ=1000 (C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:39).",
+     "evidence": "The module's own parameter text and period-size message (strings of the snd-aloop.ko above). The cable uses the jiffies timer unless timer_source is set, aloop.c:1207-1212, and the shared-period rule is at 1248-1259. The kernel runs at HZ=1000 (docs/maschine-plus/platform.md:39).",
      "impact": "With the default timer, wake-ups have about 1 ms granularity against a 2.9 ms period, and the loopback is a third clock to correct (inferred). Using hw:Plus as timer_source could leave only the USB card to resample, but this is untested."
     },
     {
@@ -85,7 +85,7 @@
     {
      "claim": "In V, USB inputs would behave like ordinary external inputs: selectable as a Sound's audio source and for sampling.",
      "basis": "inferred",
-     "evidence": "The manual says the input routing 'will determine which inputs can be used when sampling external sources' (manual_working-with-maschine-.txt, Audio Settings, about line 1030). A Sound's Source offers Ext. 1-4 (manual_audio-routing text:676). The recorder has external stereo and mono sources (.../Scripts/Maschine/Jam/LevelMeterSource.lua:72-84). Whether custom VSTs receive multi-output or non-stereo buses is listed as unknown in C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180.",
+     "evidence": "The manual says the input routing 'will determine which inputs can be used when sampling external sources' (manual_working-with-maschine-.txt, Audio Settings, about line 1030). A Sound's Source offers Ext. 1-4 (manual_audio-routing text:676). The recorder has external stereo and mono sources (.../Scripts/Maschine/Jam/LevelMeterSource.lua:72-84). Whether custom VSTs receive multi-output or non-stereo buses is listed as unknown in docs/maschine-plus/plugins.md:180.",
      "impact": "This is V's main advantage. In P, each stereo pair may need its own plug-in instance sharing one device connection if multi-output is unsupported, and sampling would go through internal resampling."
     }
    ],
@@ -352,7 +352,7 @@
      "claim": "The exported Lua scripts contain no special handling of multi-output plug-ins. They treat audio input as an ordinary routing parameter, so the list of sources is built in the closed application.",
      "basis": "inferred",
      "evidence": "device-export/3.7.3/Scripts/Shared/Helpers/MaschineHelper.lua:1510-1525 (TAG_AUDIO_INPUT, TAG_SIDECHAIN_INPUT). A search of Scripts for multi-out or aux terms found nothing else relevant.",
-     "impact": "Lua neither blocks nor enables multi-out. The MCP tool get_sound_routing with include_options lists valid sources (docs/maschine-plus/device/tools-list.json:1446-1472), so the bus test can be read out by script instead of from the screen."
+     "impact": "Lua neither blocks nor enables multi-out. The MCP tool get_sound_routing with include_options lists valid sources (regenerate the list with the NI MCP client: see docs/maschine-plus/mcp.md), so the bus test can be read out by script instead of from the screen."
     },
     {
      "claim": "For the direction Maschine to USB, a stereo effect is the safe choice. Sounds and Groups can be sent to any Sound or Group whose first plug-in slot holds an effect. Side-chain input exists for some plug-ins, but no documentation shows more than one extra input bus.",
@@ -493,7 +493,7 @@
     {
      "claim": "In P the consumer timestamp is taken when Maschine calls process(), which can move around inside the period. The slow loop is designed to tolerate this, but each device must be read once per block by a shared in-process object, not once per plug-in instance.",
      "basis": "inferred",
-     "evidence": "The paper requires delay to stay stable whether the client runs early or late in the cycle (adapt-resamp.pdf, section 2). Maschine runs its engine on an ALSA thread plus three workers (C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:43). Whether multi-out or non-stereo buses reach a custom VST is unknown (C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180).",
+     "evidence": "The paper requires delay to stay stable whether the client runs early or late in the cycle (adapt-resamp.pdf, section 2). Maschine runs its engine on an ALSA thread plus three workers (docs/maschine-plus/platform.md:43). Whether multi-out or non-stereo buses reach a custom VST is unknown (docs/maschine-plus/plugins.md:180).",
      "impact": "If only stereo buses work, 6 inputs means 3 plug-in instances sharing one device thread and one resampler."
     },
     {
@@ -547,7 +547,7 @@
     {
      "claim": "The same model puts the built-in output at 384-512 frames (8.7-11.6 ms) after Maschine writes a block, which is consistent with NI's measurement of about 12 ms from panel report to sound at 48 kHz.",
      "basis": "inferred",
-     "evidence": "Model: 128-256 frames waiting in the ring plus up to 256 in flight; plus up to 128 frames waiting for the next period, at 48 kHz that is about 9-13 ms. NI's measurement: C:/Users/rjrom/maschine/vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/audio.md:72-78.",
+     "evidence": "Model: 128-256 frames waiting in the ring plus up to 256 in flight; plus up to 128 frames waiting for the next period, at 48 kHz that is about 9-13 ms. NI's measurement: vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/audio.md:72-78.",
      "impact": "USB in heard on the built-in outputs: P = (240 to 240) + (384 to 512) = 624-752 frames = 14.1-17.1 ms, before converter delay. This is the number a player would feel when monitoring through Maschine."
     },
     {
@@ -565,7 +565,7 @@
     {
      "claim": "Risk for V: with timer_source, snd-aloop's ticks are delivered from an ordinary high-priority kernel workqueue, not a real-time thread. Maschine's SCHED_FIFO 84-85 threads would pre-empt it on a busy core.",
      "basis": "inferred",
-     "evidence": "https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/core/timer.c, snd_timer_interrupt ends with queue_work(system_highpri_wq, ...) for slow callbacks. The aloop.c comment says it deliberately does not set SNDRV_TIMER_IFLG_FAST, to avoid a deadlock. Thread priorities: C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:43.",
+     "evidence": "https://raw.githubusercontent.com/gregkh/linux/v5.15.189/sound/core/timer.c, snd_timer_interrupt ends with queue_work(system_highpri_wq, ...) for slow callbacks. The aloop.c comment says it deliberately does not set SNDRV_TIMER_IFLG_FAST, to avoid a deadlock. Thread priorities: docs/maschine-plus/platform.md:43.",
      "impact": "Dropouts could appear only under heavy projects, which is the hardest kind to diagnose. This is the main technical argument against V with stock snd-aloop. P does not depend on this path."
     },
     {
@@ -583,7 +583,7 @@
     {
      "claim": "Estimated resampler CPU on one E3940 core at 44.1 kHz, per direction. 96 taps: 2 ch 1.7 %, 6 ch 3.8 %, 12 ch 6.9 % (50, 110, 200 us per 128-frame block of 2902 us). 64 taps: 1.2 %, 2.7 %, 4.9 %.",
      "basis": "inferred",
-     "evidence": "I wrote a small SSE kernel with the same arithmetic as interpolated-polyphase resamplers and ran llvm-mca -mcpu=goldmont. It gave 9 cycles per 4 coefficients and 14 cycles per 8 taps per channel. Per frame: (taps/4)x9 + ch x ((taps/8)x14+20) + 30, then x 44100 / 1.6 GHz. LLVM applies its older Silvermont model here, and cache misses are ignored. The same kernel on this PC's i7-1165G7 took 0.9-1.1 % of a core for 12 ch at 96 taps. Files: C:/Users/rjrom/AppData/Local/Temp/claude/s/915429418129/scratchpad/drift/bench/k.c",
+     "evidence": "I wrote a small SSE kernel with the same arithmetic as interpolated-polyphase resamplers and ran llvm-mca -mcpu=goldmont. It gave 9 cycles per 4 coefficients and 14 cycles per 8 taps per channel. Per frame: (taps/4)x9 + ch x ((taps/8)x14+20) + 30, then x 44100 / 1.6 GHz. LLVM applies its older Silvermont model here, and cache misses are ignored. The same kernel on this PC's i7-1165G7 took 0.9-1.1 % of a core for 12 ch at 96 taps. Files: (local scratch) drift/bench/k.c",
      "impact": "CPU should not rule out either design, even at 12 channels. One multichannel resampler matters: the coefficient work is shared, so 12 channels cost about 4 times 2 channels, not 6 times. Keep one block's resampling spread out or off Maschine's worker threads if projects are heavy."
     },
     {
@@ -841,19 +841,19 @@
     {
      "claim": "Maschine's own routing has 8 input channels (4 stereo Ext. inputs) and 16 stereo outputs, mapped to whichever single interface is selected.",
      "basis": "documented",
-     "evidence": "C:/Users/rjrom/maschine/docs/sources/manual_working-with-maschine-.txt:1010,1030,1036; C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676",
+     "evidence": "docs/sources/manual_working-with-maschine-.txt:1010,1030,1036; docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676",
      "impact": "Even a perfect virtual card gives at most 8 live input channels: Plus 2 + bento 6 fits exactly, but Elektron multitrack does not. This weakens V's main advantage for the later project."
     },
     {
      "claim": "The manual says additional outputs of multi-output plug-ins appear as Input Source choices for other Sounds in the same Group. Whether this works for custom VST3s is not documented.",
      "basis": "documented",
-     "evidence": "C:/Users/rjrom/maschine/docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676; C:/Users/rjrom/maschine/docs/sources/manual_working-with-plug-ins.txt:1705; unknown stated at C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:180",
+     "evidence": "docs/sources/manual_audio-routing-remote-control-and-macro-controls.txt:676; docs/sources/manual_working-with-plug-ins.txt:1705; unknown stated at docs/maschine-plus/plugins.md:180",
      "impact": "This is the deciding question for how native P feels. Test it before writing the bridge."
     },
     {
      "claim": "Maschine's recorder has internal sources (Group and Master) besides the external stereo inputs, so audio from a bridge plug-in should be sampleable by selecting its Group.",
      "basis": "inferred",
-     "evidence": "C:/Users/rjrom/maschine/device-export/3.7.3/Scripts/Maschine/Jam/LevelMeterControlsLooper.lua:42-47,118,130-137 (isInputMaster, isInputGroup, setInternalInputGroup, SOURCE_EXTERNAL_STEREO)",
+     "evidence": "device-export/3.7.3/Scripts/Maschine/Jam/LevelMeterControlsLooper.lua:42-47,118,130-137 (isInputMaster, isInputGroup, setInternalInputGroup, SOURCE_EXTERNAL_STEREO)",
      "impact": "P likely supports sampling without Ext. inputs, with the limit that it captures the Group mix. The code is in the Jam folder; I did not confirm the same choice on the Maschine+ sampling page."
     },
     {
@@ -865,7 +865,7 @@
     {
      "claim": "snd-aloop's timing path is weak on this PREEMPT_RT system. By default it runs on jiffies (1 ms at HZ=1000). With timer_source, its callback is deliberately not 'fast' and runs from system_highpri_wq. Those kernel workers normally are not real-time threads, so Maschine's FIFO 84-85 threads could delay them.",
      "basis": "inferred",
-     "evidence": "aloop.c:225,1073 and the comment in loopback_snd_timer_open (from :1149); sound/core/timer.c:898,936 in 5.15.y; CONFIG_HZ=1000 in the image's boot config; thread priorities in C:/Users/rjrom/maschine/vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/hardware-and-kernel.md:45-53. The scheduling consequence is my inference.",
+     "evidence": "aloop.c:225,1073 and the comment in loopback_snd_timer_open (from :1149); sound/core/timer.c:898,936 in 5.15.y; CONFIG_HZ=1000 in the image's boot config; thread priorities in vendor/native-instruments-claude/plugins/maschine-plus/skills/maschine-plus-dev/references/hardware-and-kernel.md:45-53. The scheduling consequence is my inference.",
      "impact": "V risks jitter exactly when the project is heavy, and it affects ALL audio, built-in outputs included. timer_source also requires the loopback period to match the Plus period (aloop.c:706-736), so changing Maschine's buffer size would break the stream."
     },
     {
@@ -901,25 +901,25 @@
     {
      "claim": "A plug-in inside Maschine can probably open a second ALSA card, but probably cannot open Elektron gear over libusb. Sound devices are root:audio 0660 and ni-maschine is in audio; generic USB devices are 0664 root, and NI's rule opens only vendor 17cc.",
      "basis": "inferred",
-     "evidence": "references/audio.md:14-15; WSL rootfs lib/udev/rules.d/50-udev-default.rules:52; C:/Users/rjrom/maschine/docs/sources/the-maschine-plus-system.txt:799,870; service limits at :676 (LimitRTPRIO=97)",
+     "evidence": "references/audio.md:14-15; WSL rootfs lib/udev/rules.d/50-udev-default.rules:52; docs/sources/the-maschine-plus-system.txt:799,870; service limits at :676 (LimitRTPRIO=97)",
      "impact": "P1 needs no system change for class-compliant cards. Overbridge needs a udev rule or a root daemon, hence P2."
     },
     {
      "claim": "System updates wipe /etc, /usr and systemd units; /ni, /home and the SD card are kept. Plug-ins run in-process, so a crash takes Maschine down with unsaved work.",
      "basis": "documented",
-     "evidence": "C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:161-176,340; C:/Users/rjrom/maschine/docs/maschine-plus/plugins.md:34",
+     "evidence": "docs/maschine-plus/platform.md:161-176,340; docs/maschine-plus/plugins.md:34",
      "impact": "P1 survives updates untouched but has the larger blast radius. P2 and V need a reinstall script in /ni. V also needs module options reapplied."
     },
     {
      "claim": "The release image has aplay and arecord but not alsaloop or speaker-test. Those are only on the developer image, which has no Maschine.",
      "basis": "documented",
-     "evidence": "references/audio.md:88-97; C:/Users/rjrom/maschine/docs/maschine-plus/platform.md:23",
+     "evidence": "references/audio.md:88-97; docs/maschine-plus/platform.md:23",
      "impact": "The V test beside Maschine must use an arecord | aplay pipe. A proper alsaloop samplerate-mode test is possible only on the developer image."
     },
     {
      "claim": "The USB gadget route has its kernel parts: usb_f_uac2 with async feedback and a 'Capture Pitch 1000000' control for clock matching. NI's OTG tool offers only mass storage, MIDI and ethernet.",
      "basis": "documented",
-     "evidence": "WSL rootfs modules usb_f_uac2.ko, u_audio.ko, dwc3.ko; 5.15.y drivers/usb/gadget/function/u_audio.c:949 and u_uac2.h:24; C:/Users/rjrom/maschine/docs/sources/the-maschine-plus-system.txt:1124-1126,1250-1279",
+     "evidence": "WSL rootfs modules usb_f_uac2.ko, u_audio.ko, dwc3.ko; 5.15.y drivers/usb/gadget/function/u_audio.c:949 and u_uac2.h:24; docs/sources/the-maschine-plus-system.txt:1124-1126,1250-1279",
      "impact": "G is a plausible later feature for recording Maschine+ into a computer, but the gadget is just another ALSA card, so it still needs the P or V bridge. ni-system-tools drives the same gadget port and would conflict."
     }
    ],
@@ -1204,7 +1204,7 @@
    "missing": [
     "All latency, CPU and stability figures are calculations. Nothing was measured, because the device is off.",
     "The bento's USB sample rates, formats and sync type. Test 1 answers this.",
-    "Whether the release image contains snd-aloop. The release image is probably inside the 8 GB reflasher file in C:/Users/rjrom/maschine/downloads/maschine-plus-2.4.0, but I did not unpack it because test 1 answers the question quickly.",
+    "Whether the release image contains snd-aloop. The release image is probably inside the 8 GB reflasher file in downloads/maschine-plus-2.4.0, but I did not unpack it because test 1 answers the question quickly.",
     "Whether custom VST3 plug-ins get extra output buses on Maschine+ 3.7.3, and whether those buses arrive one block late.",
     "Whether a stalled audio thread in Maschine leads to a hardware watchdog reset. This matters for V.",
     "Whether Maschine marks exports as offline to plug-ins, and whether it moves MIDI notes (not just clock) to compensate for latency.",

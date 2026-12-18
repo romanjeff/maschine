@@ -23,7 +23,7 @@ Data file: `novation-peak.json`. Basis: User Guide v1.2 plus the 2.0/2.1 addenda
 ## Channel, bend, program change
 - One channel, one 8-voice part (p.35).
 - Pitch bend defaults to +/-12 semitones, up to +/-24. It is set per oscillator and stored in the patch: NRPN 0:20, 0:29, 0:38, value 64 + semitones (pp.12, 18, 40-41).
-- Program change 0-127 within banks A-D. Bank change is supported, but its CC number and values are not documented (pp.11, 35).
+- Program change 0-127 within banks A-D (pp.11, 35). Bank select: CC 0 = 0, then CC 32 = bank counted from 1 (A = 1, B = 2, C = 3, D = 4), then the program change. CC 0 = 1 alone is ignored. Tested on hardware 2026-12-17 via TouchingPads (the manual does not document the values).
 
 ## CC, CC pairs and NRPN
 The JSON has 254 documented entries: 59 plain CCs (3 are mode messages), 18 CC pairs, 176 NRPNs, and arp clock rate, which has no MIDI control.

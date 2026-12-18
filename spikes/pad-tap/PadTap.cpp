@@ -1,5 +1,7 @@
 // THROWAWAY SPIKE: a silent "instrument" that logs raw pad pressure (see Tap.h) next to the notes
 // Maschine delivers, so that the two can be compared, with the arp off and on. It sends nothing.
+// Parts of the VST3 plug-in boilerplate are adapted from Native Instruments' maschine-plus-sdk-examples
+// (Zacken), MIT licence, Copyright (c) 2026 inMusic NI GmbH. See THIRD-PARTY-NOTICES.md.
 #include "Tap.h"
 
 #include "vst/State.h"
