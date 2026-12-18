@@ -1,6 +1,7 @@
 #include "core/Ring.h"
 
 #include <algorithm>
+#include <cassert>
 #include <atomic>
 
 // ThreadSanitizer does not model fences and warns; the fences are still compiled in. Samples are relaxed atomics, so
@@ -32,13 +33,24 @@ void RingView::storeChunk(FrameIndex at, const float* frames, int count) {
 }
 
 void RingView::write(FrameIndex at, const float* frames, int count) {
+    assert(h_->capacity >= 4 && h_->channels > 0 && count >= 0);
+    if (count <= 0) return;
+    // Frames below 0 do not exist: drop them, so no slot index is ever negative.
+    if (at < 0) {
+        const int skip = int(std::min<FrameIndex>(-at, count));
+        frames += size_t(skip) * h_->channels;
+        count -= skip;
+        at += skip;
+        if (count == 0) return;
+    }
     const int guard = int(guardFrames(h_->capacity));
     const FrameIndex written = h_->written_to.load(std::memory_order_relaxed);
-    for (FrameIndex gap = at - written; gap > 0;) {  // silence for the frames skipped
-        // Only the last capacity frames of a long gap matter, but zeroing a whole ring is cheap enough and simple.
-        const int n = int(std::min<FrameIndex>(gap, guard));
-        storeChunk(at - gap, nullptr, n);
-        gap -= n;
+    // Silence for the frames skipped. Only the last capacity frames before `at` can ever be read, so a longer gap
+    // costs no more than one ring of zeros: the fill starts capacity frames before `at` (its first publish is the jump).
+    for (FrameIndex f = std::max(written, at - FrameIndex(h_->capacity)); f < at;) {
+        const int n = int(std::min<FrameIndex>(at - f, guard));
+        storeChunk(f, nullptr, n);
+        f += n;
     }
     for (int done = 0; done < count;) {
         const int n = std::min(count - done, guard);
@@ -48,6 +60,8 @@ void RingView::write(FrameIndex at, const float* frames, int count) {
 }
 
 void RingView::read(FrameIndex at, float* out, int count, bool* complete) const {
+    assert(h_->capacity >= 4 && h_->channels > 0 && count >= 0);
+    if (count <= 0) { *complete = true; return; }  // nothing asked for, nothing missing
     const uint32_t ch = h_->channels, cap = h_->capacity;
     const FrameIndex w1 = h_->written_to.load(std::memory_order_acquire);
     // Copy what may be valid: frames below w1 and not already overwritten as of w1.

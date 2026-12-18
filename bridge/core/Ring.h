@@ -34,7 +34,10 @@ class RingView {
 public:
     RingView(RingHeader* h, float* samples) : h_(h), samples_(samples) {}
 
-    // Writer only. at >= written_to - capacity. Frames between written_to and at are zero-filled so that they
+    // Writer only. at >= written_to - capacity. Frames below index 0 do not exist: write() drops them and read()
+    // reports them as silence and incomplete, so any FrameIndex is safe. Frames between written_to and at read as
+    // silence; a gap longer than capacity costs one ring of zeros, not time in proportion to the gap. (While such a
+    // Rewriting frames below written_to is allowed but not reader-safe: readers may see them torn.
     // read as silence. Rewriting frames below written_to is allowed but not reader-safe: readers may see them torn.
     void write(FrameIndex at, const float* frames, int count);
 

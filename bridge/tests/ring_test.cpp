@@ -118,6 +118,46 @@ static void gapIsSilent() {
     CHECK(isSilent(out, 10, 30));
 }
 
+static void hugeGapIsFastAndSilent() {
+    TestRing r(1000, 2);
+    writeRamp(r, 0, 100);
+    const FrameIndex at = FrameIndex(1) << 40;  // about 6 hours of frames at 48 kHz, times 23
+    writeRamp(r, at, 50);                       // would take minutes if the gap were filled frame by frame
+    const int guard = int(RingView::guardFrames(1000));
+    std::vector<float> out(2 * 1000);
+    bool complete = false;
+    r.view.read(at + 50 - 1000 + guard, out.data(), 1000 - guard - 50, &complete);  // the window below the new data
+    CHECK(complete);
+    CHECK(isSilent(out, 0, 1000 - guard - 50));
+    r.view.read(at, out.data(), 50, &complete);
+    CHECK(complete);
+    CHECK(isRamp(out, at, 50));
+    complete = true;
+    r.view.read(0, out.data(), 100, &complete);  // the old frames are gone
+    CHECK(!complete);
+    CHECK(isSilent(out, 0, 100));
+}
+
+static void negativeStartIsSafe() {
+    TestRing r(64, 2);
+    std::vector<float> in(2 * 20);
+    for (int i = 0; i < 20; ++i) for (int c = 0; c < 2; ++c) in[size_t(i) * 2 + c] = ramp(-5 + i, c);
+    r.view.write(-5, in.data(), 20);  // frames -5..-1 do not exist and are dropped
+    CHECK(r.header.written_to.load() == 15);
+    std::vector<float> out(2 * 20, 9.0f);
+    bool complete = true;
+    r.view.read(-5, out.data(), 20, &complete);
+    CHECK(!complete);
+    CHECK(isSilent(out, 0, 5));
+    CHECK(isRamp(std::vector<float>(out.begin() + 10, out.begin() + 30), 0, 10));
+    complete = true;
+    r.view.read(-100, out.data(), 10, &complete);
+    CHECK(!complete);
+    CHECK(isSilent(out, 0, 10));
+    r.view.write(-30, in.data(), 10);  // entirely below 0: nothing happens
+    CHECK(r.header.written_to.load() == 15);
+}
+
 // The writer writes ramps as fast as it can; readers look at positions around the edge of the history. A frame is
 // either exactly the ramp for its index, or silence with complete == false.
 static void concurrentReaderNeverSeesTornFrame() {
@@ -181,6 +221,8 @@ int main() {
     overwrittenIsSilentAndIncomplete();
     wrapAround();
     gapIsSilent();
+    hugeGapIsFastAndSilent();
+    negativeStartIsSafe();
     concurrentReaderNeverSeesTornFrame();
     layout();
     printf("ring_test: %d failed\n", checkFailures);
