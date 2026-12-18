@@ -95,7 +95,7 @@ Paths on the device. On the card in a PC, the same paths start at the card's roo
 Watch the log while you test: `ssh root@maschine-plus.local tail -f /run/media/mmcblk0p1/TrigCond/log.txt`.
 
 1. **Pattern.** In a new project that you have not saved, give Sound 1 a one-bar pattern with four notes, one on each beat (STEP mode: steps 1, 5, 9, 13). Keep PROB LOCK off.
-   Then rename the pattern so it starts with `TCSPIKE` (for example `TCSPIKE1`): hold PATTERN, press SHIFT + Button 5 (RENAME). Do this **before** step 3: conditions are keyed by pattern name.
+   Then rename the pattern so it starts with `TCSPIKE` (use a name no other project has, for example `TCSPIKE-test1`): hold PATTERN, press SHIFT + Button 5 (RENAME). Do this **before** step 3: conditions are keyed by pattern name.
    Log: `ARM nothing to do for g0|Pattern 1` before the rename is expected.
 2. **Native page intact (Q1).** Press EVENTS. Page 1 must look and work as before. Press RIGHT to go to page 2: knob 1 shows PROBABILITY as before, and knob 2 should now show **CONDITION** with `-` (nothing selected), or `untag` if the pattern name does not start with `TCSPIKE`.
 3. **Set conditions (Q1).** Press SELECT (Button 2). Use knob 4 (EVENT) to select event 2, then go to page 2 and turn knob 2 until it shows `1:2`. The order is OFF, FIRST, !FIRST, PRE, !PRE, 1:2, and each step needs a short turn.

@@ -306,6 +306,7 @@ local function selectedInFocus(F)
     while type(T) == "number" and T ~= Inv and T <= F.End and Guard < 256 do
         Guard = Guard + 1
         for _, N in ipairs(notesAt(F.Seq, T, true)) do Out[#Out + 1] = { t = T, n = N } end
+        if T >= F.End then break end   -- never pass an inverted range (NI never does)
         local Next = cv("firstSelTime", F.Seq, T + 1, F.End)
         if Next == T then break end
         T = Next
@@ -518,7 +519,7 @@ local function flip(E, Want, Why, Force)
         R.SelectOk = str(Ok) .. (Ok and "" or " " .. str(Err))
         local F2 = focus()
         R.NSel = cv("numSelectedInPattern", App)
-        R.Before = readSelProb(F2)
+        if type(R.NSel) == "number" and R.NSel > 0 then R.Before = readSelProb(F2) end   -- NI reads only with a selection
         R.FocusNote = ""
         if F2.SoundIndex ~= F.SoundIndex then R.FocusNote = " focusMovedTo=" .. str(F2.SoundIndex) end
 
@@ -527,7 +528,7 @@ local function flip(E, Want, Why, Force)
             local OkF = c("setFocusSound", App, F2.Group, Sound, false)
             c("selectEvents", App, F2.Pattern, F2.Group, Sound, Set)
             R.NSel = cv("numSelectedInPattern", App)
-            R.Before = readSelProb(F2)
+            R.Before = (type(R.NSel) == "number" and R.NSel > 0) and readSelProb(F2) or nil
             R.FocusNote = R.FocusNote .. " neededFocusSwitch(ok=" .. str(OkF) .. ")"
         end
 
@@ -567,7 +568,8 @@ local function flip(E, Want, Why, Force)
     log("FLIP-Q3 after  " .. obsString(Obs1))
 
     -- applied records what the event is known to hold now (nil = unknown, which shutdown treats as suspect)
-    if type(R.After) == "number" then E.applied = R.After else E.applied = nil end
+    -- only trust a read taken with exactly this one event selected
+    if R.NSel == 1 and type(R.After) == "number" then E.applied = R.After else E.applied = nil end
     E.suspect = (R.After ~= Want)
     if (not BodyOk or (Snap and not Restored)) and not S.Q2Off and not Force then
         S.Q2Off = true
@@ -625,7 +627,10 @@ end
 
 local function arm(PatternKey, Why)
     S.Pre = {}
-    S.Queue = {}
+    -- keep pending "off" restores: their entries are already deleted, so nothing else would put them back
+    local Keep = {}
+    for _, I in ipairs(S.Queue) do if I.Why == "off" then Keep[#Keep + 1] = I end end
+    S.Queue = Keep
     local L = entriesFor(PatternKey)
     if #L == 0 and S.UntagLogged ~= PatternKey then
         S.UntagLogged = PatternKey
@@ -893,8 +898,19 @@ end
 
 local function shutdown(Why)
     log("KILL " .. Why .. ": restoring user probabilities, then inert")
-    S.Queue = {}
     local Left = {}
+    -- pending "off" restores belong to entries already removed from S.Entries: do them first
+    local Pending = S.Queue
+    S.Queue = {}
+    for _, I in ipairs(Pending) do
+        if I.Why == "off" and I.E.applied ~= I.Want then
+            local Ok, Err = pcall(flip, I.E, I.Want, "kill-off", true)
+            if not Ok then log("KILL off-restore error " .. str(Err)) end
+            if not Ok or I.E.applied ~= I.Want then
+                Left[#Left + 1] = keyOf(I.E.g, I.E.pat, I.E.s, I.E.t, I.E.n)
+            end
+        end
+    end
     for K, E in pairs(S.Entries) do
         if E.applied ~= E.userProb or E.suspect then
             local Ok, Err = pcall(flip, E, E.userProb, "kill", true)
