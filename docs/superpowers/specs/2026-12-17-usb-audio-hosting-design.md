@@ -165,6 +165,15 @@ delay) are unaffected in practice.
 | NI system update | units gone: plug-ins show "bridge not installed"; run install.sh once over SSH |
 | USB bandwidth refused | that device does not start; the log and Setup say so |
 
+### 7.7 Playing a box from its own Sound (user, 2026-12-17)
+
+A Sound with a Receiver whose CHANNEL > Output > MIDI is set to the box's USB MIDI port and a track's channel is a
+channel strip for that track: Maschine itself sends the Sound's notes to the box [measured for DIN, 2026-12-17], and
+the track's audio returns into the same Sound. Pad mode with one Sound per drum track plays and mixes each track
+separately; Keyboard mode plays a melodic track, and TouchingPads can add pad pressure on the same Sound. No bridge
+code is needed for this. Pad-to-ear delay is the bridge's delay plus MIDI (about 16-20 ms with the Low profile).
+Requires the box's USB MIDI port in Overbridge mode (open point 9.4); DIN works as a fallback.
+
 ## 8. Milestones (each ends with a device test with the user)
 
 - **PC first (before M0's device steps):** two Elektron boxes connected to the user's PC and passed to Linux (WSL2)
