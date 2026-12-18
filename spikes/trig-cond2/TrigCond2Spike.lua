@@ -65,7 +65,9 @@ local S = {
     LastObs = {},
     RateSec = nil, RateTicks = 0, MaxTickCpu = 0, MaxScanCpu = 0,
     Q4Done = false, Q4Next = 1,
-    SetterA = nil, SetterAFailed = false,
+    SetterACandidates = {},   -- Q6a names found by Q4; logged only, never called
+    Q6OffSuspect = false,     -- latch reason says the setter itself is suspect: no restores either
+    SongPosFlag = false, SongPosDead = false,
     LastDefer = nil, LastDeferTick = -1000,
 }
 
@@ -253,11 +255,12 @@ local function q4Candidates(Label, Names)
         for _, Pat in ipairs(CANDIDATE_PATTERNS) do
             if Name:find(Pat) then Hits[#Hits + 1] = NT break end
         end
-        -- Q6a: a per-event probability setter on an event type (called later only if it is a function)
-        if isEventLabel(Label) and Name:find("^set") and Name:find("[Pp]robab")
-           and NT:sub(-2) == "/f" and not S.SetterA then
-            S.SetterA = Name
-            log("Q6a per-event setter candidate found: " .. Label .. " " .. Name)
+        -- Q6a: a per-event probability setter on an event type. LOG ONLY: never called by this spike (a raw setter
+        -- may skip the Access/undo layer while the audio thread reads the data). Calling one needs a later spike,
+        -- after a person has read its signature.
+        if isEventLabel(Label) and Name:find("^set") and Name:find("[Pp]robab") and NT:sub(-2) == "/f" then
+            S.SetterACandidates[#S.SetterACandidates + 1] = Label .. " " .. Name
+            log("Q6a per-event setter candidate found (NOT called): " .. Label .. " " .. Name)
         end
     end
     if #Hits > 0 then log("Q4 CANDIDATES " .. Label .. ": " .. table.concat(Hits, " ")) end
@@ -409,7 +412,8 @@ local function q4Step()
     end
     if Remaining == 0 then
         S.Q4Done = true
-        log("Q4 done; per-event setter for Q6a: " .. str(S.SetterA))
+        log("Q4 done; per-event setter candidates for Q6a (not called): " ..
+            (#S.SetterACandidates == 0 and "none" or table.concat(S.SetterACandidates, ", ")))
         flush()
     end
 end
@@ -543,9 +547,13 @@ local function loadMarkers()
     local Count = 0
     for Line in F:lines() do
         local G, Sd, T, N, Ap, U, Name = Line:match("^(%d+)\t(%d+)\t(%-?%d+)\t(%d+)\t([%d%?]+)\t([uv])\t(.*)$")
-        if G and tagged(Name) and Count < MAX_MARKERS then
-            local M = { g = tonumber(G), s = tonumber(Sd), t = tonumber(T), n = tonumber(N), pat = Name,
-                        applied = tonumber(Ap), unverified = (U == "u") }
+        local Gi, Si, Ti, Ni, Ai = tonumber(G), tonumber(Sd), tonumber(T), tonumber(N), tonumber(Ap)
+        local InRange = Gi and Si and Ti and Ni and Gi >= 0 and Gi < 64 and Si >= 0 and Si < 64 and Ti >= 0
+                        and Ni >= 0 and Ni <= 127 and (Ai == nil or (Ai >= 0 and Ai <= 100))
+        if G and not InRange then
+            log("MARKERS dropped out-of-range line: " .. Line)
+        elseif G and tagged(Name) and Count < MAX_MARKERS then
+            local M = { g = Gi, s = Si, t = Ti, n = Ni, pat = Name, applied = Ai, unverified = (U == "u") }
             S.Markers[markerKey(M)] = M
             Count = Count + 1
             if M.applied ~= MARK_PROB or M.unverified then
@@ -631,6 +639,15 @@ local function resolveTarget(M)
             break
         end
     end
+    if not T.Pattern and Pats then
+        -- last resort (restores after a scene switch): walk the group's patterns, NI's PatternHelper idiom
+        local P, Guard = mv(T.Group, "getFirstPattern"), 0
+        while P ~= nil and Guard < 256 do
+            Guard = Guard + 1
+            if paramValue(P, "getNameParameter") == M.pat then T.Pattern, T.Via = P, "walk" break end
+            P = mv(Pats, "getNext", P)
+        end
+    end
     if not T.Pattern then return nil, "pattern " .. M.pat .. " not reachable in group " .. str(M.g) end
     T.Start = paramValue(T.Pattern, "getStartParameter")
     T.Len = paramValue(T.Pattern, "getLengthParameter")
@@ -646,36 +663,22 @@ local function resolveTarget(M)
     return T
 end
 
--- Q6a: per-event setter found by Q4 (only if one exists). Returns true if it was tried.
-local function tryPerEventSetter(M, T, Want)
-    if not S.SetterA or S.SetterAFailed then return false end
-    local Seq = mv(T.Pattern, "getSoundSequence", T.Sound)
-    local Ev = Seq and cv("getNoteEventByNote", Seq, M.t, M.t, M.n, false, A.COND_GREATER_EQUAL)
-    if not Ev or mv(Ev, "getNote") ~= M.n then
-        log("Q6a skip: event object not found for " .. markerKey(M))
-        return false
-    end
-    local F0 = focus()
-    local Ok, Err = m(Ev, S.SetterA, Want)
-    local F1 = focus()
-    log("Q6a " .. S.SetterA .. "(event, " .. str(Want) .. ") ok=" .. str(Ok) .. (Ok and "" or " " .. str(Err)) ..
-        " focusChanged=" .. str(not sameFocus(F0, F1)) .. " (no reader for a non-focused event: listen)")
-    if not Ok then S.SetterAFailed = true return false end
-    M.applied, M.unverified = Want, true
-    return true
-end
+-- Q6a is log-only in this spike: per-event setter candidates found by Q4 are listed, never called.
 
--- Puts the focused pattern's selection back to the snapshot and checks everything. Returns ok, detail.
-local function restoreAfter(T, F0, Sel, TargetIsFocus)
-    if not TargetIsFocus then c("deselectAll", App, T.Pattern, T.Group) end
-    local F = focus()
-    if #Sel == 0 then
+-- Puts the selection back to the snapshot and checks everything. Returns ok, detail.
+-- Keep: the user's single selection is the marker itself; nothing was deselected, so nothing is re-selected.
+local function restoreAfter(T, F0, Sel, TargetIsFocus, Keep)
+    if not Keep then
+        if not TargetIsFocus then c("deselectAll", App, T.Pattern, T.Group) end
+        local F = focus()
+        -- always clear first: selectEvents may add to a selection (Jam StepPage deselects before it selects)
         if F.Pattern and F.Group then c("deselectAll", App, F.Pattern, F.Group) end
-    elseif #Sel == 1 then
-        local Sounds = F.Group and mv(F.Group, "getSounds")
-        local Snd = Sounds and F0.SoundIndex ~= nil and mv(Sounds, "at", F0.SoundIndex)
-        local Set = Snd and cv("getSoundNoteEvents", F.Pattern, Snd, Sel[1].t, 1, Sel[1].n)
-        if Set then c("selectEvents", App, F.Pattern, F.Group, Snd, Set) end
+        if #Sel == 1 then
+            local Sounds = F.Group and mv(F.Group, "getSounds")
+            local Snd = Sounds and F0.SoundIndex ~= nil and mv(Sounds, "at", F0.SoundIndex) or nil
+            local Set = Snd and cv("getSoundNoteEvents", F.Pattern, Snd, Sel[1].t, 1, Sel[1].n)
+            if Set then c("selectEvents", App, F.Pattern, F.Group, Snd, Set) end
+        end
     end
     local F2 = focus()
     local NF2 = cv("numSelectedInPattern", App)
@@ -690,39 +693,57 @@ end
 
 local killRestore   -- forward
 
+local function forgetMarker(M, Why)
+    local K = markerKey(M)
+    S.Markers[K] = nil
+    S.Pending[K] = nil
+    S.MarkersDirty = true
+    log("MARK forgotten " .. K .. ": " .. Why .. "; the spike will not touch it again")
+end
+
 -- Returns "done", "defer", "unresolved", "off" plus a detail string.
 local function flipMarker(M, Want, Why, Force)
-    if S.Q6Off and not Force then return "off", "latched" end
+    -- latched: only restores to 37 go on, and not even those if the latch says the setter itself is suspect
+    if S.Q6Off and not Force and (Want ~= MARK_PROB or S.Q6OffSuspect) then return "off", "latched" end
     local T, Err = resolveTarget(M)
     if not T then return "unresolved", Err end
     local F0 = focus()
     local TargetIsFocus = (F0.GroupIndex == M.g and F0.PatternName == M.pat)
     local NF0 = cv("numSelectedInPattern", App)
     if type(NF0) ~= "number" then return "defer", "focus selection count unreadable" end
+    if NF0 > 1 and not Force then
+        return "defer", "user selection is " .. str(NF0) .. " events (only a single one is restorable)"
+    end
     local Sel = {}
     if NF0 > 0 then
-        Sel = selectedInFocus(F0)
-        if NF0 > 1 or #Sel ~= 1 then
-            if not Force then return "defer", "user selection is " .. str(NF0) .. " events (only a single one is restorable)" end
+        if NF0 == 1 then Sel = selectedInFocus(F0) end
+        if #Sel ~= 1 then
+            if not Force then return "defer", "user selection is not one note of the focused sound" end
             Sel = {}
             log("FLIP " .. Why .. " forced: user selection of " .. str(NF0) .. " events will be cleared")
         end
     end
+    -- the user's single selection is the marker itself: leave it selected, no deselect, no re-select
+    local Keep = TargetIsFocus and #Sel == 1 and Sel[1].t == M.t and Sel[1].n == M.n and F0.SoundIndex == M.s
     local NP0 = nil
     if not TargetIsFocus then
         NP0 = countSelected(T.Pattern, T.Group, T.Start, T.End)
         if NP0 ~= 0 and not Force then return "defer", "target pattern has " .. str(NP0) .. " selected events" end
     end
 
-    if not Force and tryPerEventSetter(M, T, Want) then
-        S.MarkersDirty = true
-        return "done", "per-event setter"
+    S.FlipCount = S.FlipCount + 1
+    local N = S.FlipCount
+    if N <= 5 or Force then
+        -- written and flushed before the first native write, so a crash can be traced to this flip
+        log("FLIP #" .. N .. " begin " .. markerKey(M) .. " want=" .. str(Want) .. " targetIsFocus=" ..
+            str(TargetIsFocus) .. " via=" .. str(T.Via) .. " keepUserSel=" .. str(Keep) .. (Force and " FORCED" or ""))
+        flush()
     end
 
     local R = {}
     local C0 = os.clock()
     local BodyOk, BodyErr = pcall(function()
-        if NF0 > 0 and not TargetIsFocus then
+        if NF0 > 0 and not Keep then
             R.Desel = c("deselectAll", App, F0.Pattern, F0.Group)
         end
         local Ok = c("selectEvents", App, T.Pattern, T.Group, T.Sound, T.Set)
@@ -742,41 +763,75 @@ local function flipMarker(M, Want, Why, Force)
         if TargetIsFocus and R.NF1 ~= 1 then R.Abort = "focus selected count " .. str(R.NF1) return end
         -- the native setter acts on "the selection": refuse unless the only selected event we know of is the target
         if not TargetIsFocus and R.NFP1 ~= 0 then R.Abort = "focused pattern selection " .. str(R.NFP1) .. " (want 0)" return end
-        -- absolute set without reading the current value: -100 clamps to 0, then +Want (spike 1: delta is percent)
-        R.M1 = c("modifySelProb", App, -100)
-        R.RBmid = cv("getSelProb", T.Song, T.Group, false)
-        if Want > 0 then R.M2 = c("modifySelProb", App, Want) end
+
+        -- Check the current value before changing it. Focused: the reader is proven (spike 1), it is the truth.
+        -- Non-focused: the focused pattern's selection is empty now, so a value 1..100 almost certainly comes from
+        -- the target. Only an empty, -1 or 0 reading counts as "reader unusable" there.
+        local RB0 = R.RB0
+        local Valid = type(RB0) == "number" and RB0 >= 0 and RB0 <= 100
+        local Base = M.applied
+        local Usable = TargetIsFocus and Valid or (Valid and RB0 >= 1)
+        if TargetIsFocus and not Valid then R.Abort = "focused reader unreadable " .. str(RB0) return end
+        if Usable and RB0 ~= Base then
+            if (Base == nil or M.unverified) and (RB0 == MARK_PROB or (TargetIsFocus and RB0 == 0)) then
+                R.Adopted, Base = RB0, RB0      -- a value the spike itself produces: take it as the current one
+            else
+                R.Forget = "reader shows " .. str(RB0) .. " before the change, believed " .. str(Base) ..
+                           (TargetIsFocus and " (focused reader)" or " (target group reader)")
+                R.Abort = "forgot marker"
+                return
+            end
+        end
+        R.Base = Base
+
+        -- Delta in the form proven on the device (Want - current, stays in range). Only an unknown current value
+        -- uses -100 then +Want, logged as a probe: nobody has checked whether native clamps, rejects or wraps.
+        if Base == nil then
+            R.Probe = true
+            log("FLIP #" .. N .. " PROBE delta -100 then +" .. str(Want) .. " (current value unknown) " .. markerKey(M))
+            flush()
+            R.M1 = c("modifySelProb", App, -100)
+            R.RBmid = cv("getSelProb", T.Song, T.Group, false)
+            if Want > 0 then R.M2 = c("modifySelProb", App, Want) end
+        elseif Want ~= Base then
+            R.M1 = c("modifySelProb", App, Want - Base)
+        else
+            R.M1 = "noop"
+        end
         R.RB1 = cv("getSelProb", T.Song, T.Group, false)
         if not TargetIsFocus then R.RB1F = cv("getSelProb", F1.Song, F1.Group, false) end
         R.Modified = true
     end)
     local C1 = os.clock()
-    local RestOk, RestOkV, RestDetail = pcall(restoreAfter, T, F0, Sel, TargetIsFocus)
+    local RestOk, RestOkV, RestDetail = pcall(restoreAfter, T, F0, Sel, TargetIsFocus, Keep)
     local Restored = RestOk and RestOkV
     if not RestOk then RestDetail = "restore error " .. str(RestOkV) end
     local C2 = os.clock()
 
-    S.FlipCount = S.FlipCount + 1
     if not BodyOk then log("FLIP ERROR " .. str(BodyErr)) end
     log(string.format("FLIP #%d %s %s want=%d via=%s targetIsFocus=%s focusBefore=%s userSel=%s targetSelBefore=%s " ..
-        "desel=%s selectOk=%s focusChanged=%s nFocus=%s nTarget=%s nFocusPattern=%s rb0=%s rb0focus=%s " ..
-        "mod=%s/%s rbMid=%s rb1=%s rb1focus=%s abort=%s restored=%s (%s) cpu_flip=%.4f cpu_restore=%.4f%s",
-        S.FlipCount, Why, markerKey(M), Want, str(T.Via), str(TargetIsFocus), focusString(F0), str(NF0), str(NP0),
-        str(R.Desel), str(R.SelectOk), str(R.FocusChanged), str(R.NF1), str(R.NP1), str(R.NFP1), str(R.RB0), str(R.RB0F),
-        str(R.M1), str(R.M2), str(R.RBmid), str(R.RB1), str(R.RB1F), str(R.Abort), str(Restored), str(RestDetail),
-        C1 - C0, C2 - C1, Force and " FORCED" or ""))
+        "keep=%s desel=%s selectOk=%s focusChanged=%s nFocus=%s nTarget=%s nFocusPattern=%s rb0=%s rb0focus=%s " ..
+        "base=%s adopted=%s probe=%s mod=%s/%s rbMid=%s rb1=%s rb1focus=%s abort=%s restored=%s (%s) " ..
+        "cpu_flip=%.4f cpu_restore=%.4f%s",
+        N, Why, markerKey(M), Want, str(T.Via), str(TargetIsFocus), focusString(F0), str(NF0), str(NP0),
+        str(Keep), str(R.Desel), str(R.SelectOk), str(R.FocusChanged), str(R.NF1), str(R.NP1), str(R.NFP1),
+        str(R.RB0), str(R.RB0F), str(R.Base), str(R.Adopted), str(R.Probe), str(R.M1), str(R.M2), str(R.RBmid),
+        str(R.RB1), str(R.RB1F), str(R.Abort), str(Restored), str(RestDetail), C1 - C0, C2 - C1,
+        Force and " FORCED" or ""))
 
-    -- The target-group reader counts as trustworthy only if, before the change, it showed the value we know the
-    -- marker has (a verified 37 or 0). Then: after -100 it must show 0 and at the end Want, otherwise the
-    -- setter did not act on the target (and may have acted on something else). Never used as the user's value.
-    R.Trust = R.Modified and M.applied ~= nil and not M.unverified and R.RB0 == M.applied
+    if R.Forget then forgetMarker(M, R.Forget) end
+
+    -- The target-group reader counts as trustworthy only if, before the change, it showed the value the change
+    -- started from (focused: always, it is proven; non-focused: only a verified belief it confirmed).
+    -- Then it must show Want at the end, otherwise the setter did not act on the target.
+    R.Trust = R.Modified and R.Base ~= nil and R.RB0 == R.Base and (TargetIsFocus or not M.unverified)
     local Mismatch = false
     if R.Modified then
-        if R.Trust and R.RBmid == 0 and R.RB1 == Want then
+        if R.Trust and R.RB1 == Want then
             M.applied, M.unverified = Want, false
         elseif R.Trust then
             Mismatch = true
-            if type(R.RB1) == "number" and R.RB1 >= 0 then
+            if type(R.RB1) == "number" and R.RB1 >= 0 and R.RB1 <= 100 then
                 M.applied, M.unverified = R.RB1, false   -- what the trusted reader shows the note holds now
             else
                 M.applied, M.unverified = nil, true
@@ -788,24 +843,30 @@ local function flipMarker(M, Want, Why, Force)
         S.AbortStreak = 0
     end
 
-    log("FLIP #" .. S.FlipCount .. " readerTrusted=" .. str(R.Trust) .. " mismatch=" .. str(Mismatch) ..
+    log("FLIP #" .. N .. " readerTrusted=" .. str(R.Trust) .. " mismatch=" .. str(Mismatch) ..
         " now applied=" .. str(M.applied) ..
         (M.unverified and " (unverified: listen, or select the note with its group focused)" or " (verified)"))
 
     if not Force then
         local Reason = (not BodyOk and "flip error") or (R.FocusChanged and "FOCUS CHANGED") or
-                       ((not Restored) and "RESTORE FAILED") or (Mismatch and ("READ-BACK MISMATCH mid=" .. str(R.RBmid) .. " end=" .. str(R.RB1) ..
-                       " (setter did not reach the target)")) or nil
-        if not Reason and R.Abort then
+                       ((not Restored) and "RESTORE FAILED") or (Mismatch and ("READ-BACK MISMATCH rb0=" .. str(R.RB0) ..
+                       " mid=" .. str(R.RBmid) .. " end=" .. str(R.RB1) .. " (setter did not reach the target)")) or nil
+        if not Reason and R.Abort and not R.Forget then
             S.AbortStreak = S.AbortStreak + 1
             if S.AbortStreak >= 3 then Reason = "3 aborts in a row (" .. R.Abort .. ")" end
         end
         if Reason and not S.Q6Off then
             S.Q6Off = true
+            S.Q6OffSuspect = Mismatch
             S.Pending = {}
             log("!!!!! Q6 FLIPS LATCHED OFF: " .. Reason .. ". Restoring markers to 37 through the kill path. !!!!!")
             flush()
             killRestore("latch")
+        elseif Reason and not S.Q6OffSuspect then
+            -- a restore while latched went wrong as well: no more restores except the kill switch
+            S.Q6OffSuspect = true
+            log("!!!!! Q6 restore while latched failed: " .. Reason .. ". Only the kill switch restores now. !!!!!")
+            flush()
         end
     end
     return "done", R.Abort or "ok"
@@ -844,7 +905,8 @@ killRestore = function(Why)
         if M.applied ~= MARK_PROB or M.unverified then
             local Ok, Res, Detail = pcall(flipMarker, M, MARK_PROB, "kill-" .. Why, true)
             if not Ok then log("KILL restore error " .. str(Res)) end
-            if not Ok or Res ~= "done" or M.applied ~= MARK_PROB then
+            -- a marker forgotten during the restore (the user changed it) is not ours any more: not "left"
+            if not Ok or (S.Markers[K] ~= nil and (Res ~= "done" or M.applied ~= MARK_PROB)) then
                 Left[#Left + 1] = K .. " (" .. str(Ok and Detail or Res) .. ")"
             end
         end
@@ -948,20 +1010,35 @@ local function updateGroup(C, I, Full)
     end
     if not P or not S.Playing or type(Start) ~= "number" or type(Len) ~= "number" or Len <= 0 then return end
     if type(C.PlayPos) ~= "number" then return end
-
-    local Pos = cv("patternPos", C.Song, P, C.PlayPos)
-    local Valid = type(Pos) == "number" and Pos ~= A.INV and Pos >= Start and Pos < Start + Len
-    if not C.Idea then
-        -- GUESS: patternCurrentPlayPosition is used by NI only in Idea Space. Estimate for comparison:
-        -- section start = play position when the section was first seen, rounded down to a bar.
+    local Pos, Valid
+    if C.Idea then
+        -- the only context NI uses it in (TouchstripControllerMK3): Idea Space playing, getPlayingPattern's result
+        Pos = cv("patternPos", C.Song, P, C.PlayPos)
+        Valid = type(Pos) == "number" and Pos ~= A.INV and Pos >= Start and Pos < Start + Len
+    else
+        -- Song mode: estimate only. Section start = play position when the section was first seen, rounded down
+        -- to a bar. NI never calls patternCurrentPlayPosition outside Idea Space, so the native value is probed
+        -- only with the TrigCond2/songpos flag file, once per section change and group, logged and flushed first;
+        -- the first invalid result stops the probe for the session. The estimate is used either way.
         local Anchor = St.AnchorPos or C.PlayPos
         if type(C.TicksPerBar) == "number" and C.TicksPerBar > 0 then Anchor = Anchor - (Anchor % C.TicksPerBar) end
         local Est = Start + ((C.PlayPos - Anchor) % Len)
-        if Full and S.Tick % 50 == 0 then
-            log("G" .. (I + 1) .. " SONGPOS native=" .. str(Pos) .. " valid=" .. str(Valid) .. " estimate=" .. str(Est) ..
-                " playPos=" .. str(C.PlayPos))
+        if S.SongPosFlag and not S.SongPosDead and not St.SongProbed then
+            St.SongProbed = true
+            log("G" .. (I + 1) .. " SONGPOS probe patternCurrentPlayPosition section=" .. str(C.SectionName) ..
+                " pattern=" .. str(Name) .. " playPos=" .. str(C.PlayPos))
+            flush()
+            local NPos = cv("patternPos", C.Song, P, C.PlayPos)
+            local NValid = type(NPos) == "number" and NPos ~= A.INV and NPos >= Start and NPos < Start + Len
+            log("G" .. (I + 1) .. " SONGPOS native=" .. str(NPos) .. " valid=" .. str(NValid) .. " estimate=" .. str(Est))
+            if not NValid then
+                S.SongPosDead = true
+                log("SONGPOS native invalid: no more probes this session")
+            end
+        elseif Full and S.Tick % 50 == 0 then
+            log("G" .. (I + 1) .. " SONGPOS estimate=" .. str(Est) .. " playPos=" .. str(C.PlayPos))
         end
-        if not Valid then Pos, Valid = Est, true end
+        Pos, Valid = Est, true
     end
     if not Valid then
         if Full and S.Tick % 250 == 0 then log("G" .. (I + 1) .. " POS invalid " .. str(Pos)) end
@@ -1043,6 +1120,8 @@ local function onTick()
         S.Started = true
         log("=== TrigCond2Spike start ===")
         resolveApi()
+        S.SongPosFlag = fileExists(DIR .. "songpos")
+        log("SONGPOS native probe in song mode: " .. (S.SongPosFlag and "ON (TrigCond2/songpos present)" or "off"))
         loadMarkers()
         local F = focus()
         log("START focus " .. focusString(F) .. " playing=" .. str(isPlaying()))

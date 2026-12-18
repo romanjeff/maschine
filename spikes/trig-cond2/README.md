@@ -1,9 +1,12 @@
 # Trig conditions spike 2: groups, scenes, API discovery (throwaway)
 
-Status 2026-12-17: written and checked on the PC only: `luac5.4 -p` on both generated files, and a smoke run in
-plain Lua 5.4 against a stub model (two groups, one scene) with two selection models: "selection is global"
-(the flip alternates 37/0/37/0, the user's selection in group A is kept) and "selection is per focused pattern"
-(the first flip is caught by the read-back and latches off, the note stays at 37).
+Status 2026-12-18: written and checked on the PC only: a Lua 5.4 syntax check of both generated files, and a smoke
+run in plain Lua 5.4 against a stub model (two groups, one scene) with four selection models: selection global or
+per focused pattern, `selectEvents` replacing or adding to the selection. Global: the flip alternates 37/0/37/0
+and the user's single selection (in group A, or another note in the focused group B) is kept. Per focused
+pattern: the first flip is caught by the read-back and latches off, the note stays at 37.
+Revised after a crash-safety review: Q6a is log-only, song mode uses only the estimate, probability deltas stay
+in range, the current value is checked before each change.
 **Nothing here has run on the Maschine+ yet.** Not product code: delete when the questions are answered.
 
 Target: Maschine 3.7.3, controller scripts `MaschineMH1071`. Background: [spike 1](../trig-cond/README.md),
@@ -18,7 +21,7 @@ at the same time. Spike 2 asks whether that is reachable. It changes **no UI**: 
 
 | Q | Question | What the spike does |
 |---|---|---|
-| Q4 API discovery | Is there a per-event id or user field, a per-event probability setter, or a way to address events of a pattern that is not focused? | Logs, once, the raw name lists of: a note event, EventPattern, Sequence, EventSet, Group, Groups, Patterns, Sound, Sounds, Song, Scene, a scene's pattern reference, Scenes, Section, Sections, ArrangerState, Workspace, StateCache, TransportInfo, App; and of every `NI.DATA` table whose name contains Event, Pattern, Scene, Section, Arranger, Song, Selection, Transport, Probab, Sequence, IdeaSpace, Clip, Note, Group, Sound, Workspace or Step. Names that look relevant are repeated on `Q4 CANDIDATES` lines. Nothing found is ever called, with one exception (Q6a) |
+| Q4 API discovery | Is there a per-event id or user field, a per-event probability setter, or a way to address events of a pattern that is not focused? | Logs, once, the raw name lists of: a note event, EventPattern, Sequence, EventSet, Group, Groups, Patterns, Sound, Sounds, Song, Scene, a scene's pattern reference, Scenes, Section, Sections, ArrangerState, Workspace, StateCache, TransportInfo, App; and of every `NI.DATA` table whose name contains Event, Pattern, Scene, Section, Arranger, Song, Selection, Transport, Probab, Sequence, IdeaSpace, Clip, Note, Group, Sound, Workspace or Step. Names that look relevant are repeated on `Q4 CANDIDATES` lines. Nothing found is ever called, Q6a included |
 | Q5 Per-group playback | Can a timer follow, for every group, which pattern plays now and count its passes? | Full scan of all groups every 100 ms (5 timer ticks); groups that play a marker pattern are also followed on every tick. Per group: mode (`idea` = Idea Space, `song` = arranger), scene, section, pattern name, start, length, position, pass counter. Pass counter resets on a change of pattern, scene or section, and on PLAY |
 | Q6 Flip in a non-focused group | Can the probability of a note in **another** group's playing pattern alternate between passes **without changing focus**? | Only for notes you set to exactly **37 %** in a pattern named `TCSPIKE...` (the marker). Odd passes of that group's pattern play it at 37 %, even passes at 0 %. Only while the transport plays. Restored to 37 on STOP and on the kill switch |
 
@@ -41,27 +44,41 @@ Markers are kept in `TrigCond2/markers.txt` with their last state, so a reload c
 
 ### How a flip works (Q6), and what stops it
 Tried in this order:
-- **(a)** a per-event probability setter, only if Q4 finds one on a note-event type whose name starts with `set`
-  and contains `Probab`. Called as `event:<name>(value)`, logged with its arguments. Expected: none exists.
+- **(a)** log only: a function on a note-event type whose name starts with `set` and contains `Probab` is logged
+  as `Q6a per-event setter candidate found (NOT called)`. It is **never called** here: a raw setter may skip the
+  Access/undo layer while the audio thread reads the data, so a crash is likelier than a catchable Lua error.
+  If one shows up, a later spike calls it after a person has read its signature, behind its own flag file
+  (for example `TrigCond2/q6a`), with a flushed log line before the call. Expected: none exists.
 - **(b)** with the target pattern's objects fetched fresh in this tick (no object is kept between ticks):
   1. Your selection in the focused pattern must be empty or exactly one note, and the target pattern must have
      nothing selected. Otherwise the flip waits: `FLIP DEFER`.
-  2. If you have one note selected, it is deselected first, so the setter cannot change it.
+  2. If you have one note selected, it is deselected first (also in the focused pattern: `selectEvents` may add
+     to a selection), so the setter cannot change it. If your one selected note is the marker itself, it stays
+     selected and nothing is deselected or re-selected.
   3. `SelectionAccess.selectEvents(App, TargetPattern, TargetGroup, Sound, EventSet)` selects the marker.
   4. Checks: did focus change? Is exactly one note selected in the target pattern? Is nothing selected in the
      focused pattern? If any answer is wrong, nothing is changed (`abort=`).
-  5. `modifySelectedNoteEventsProbability(App, -100)`, then `(App, +37)` for 37. This sets the value without
-     reading the current one (it relies on the value stopping at 0).
-  6. Read-back with `getSelectedNoteEventsProbability(Song, TargetGroup, false)`. It counts as trustworthy only
-     if, before the change, it showed the value the marker is known to have. Then it must show 0 after -100
-     and the wanted value at the end.
-  7. The target pattern is deselected, your selection is put back, and focus, your selection and the target's
-     selection are compared with the state before.
+  5. Current value check with `getSelectedNoteEventsProbability(Song, TargetGroup, false)` before any change.
+     Focused target: the reader is proven, so any value other than the one the spike believes aborts and
+     forgets the marker (`MARK forgotten ... reader shows`). Non-focused: a value 1..100 that differs does the
+     same; an empty, -1 or 0 reading counts as "reader unusable" and the change goes ahead unverified.
+  6. `modifySelectedNoteEventsProbability(App, Want - current)`: the in-range delta form proven by spike 1
+     (NI only ever passes small deltas). Only when the current value is unknown (after a mismatch, or `?` in
+     `markers.txt`) does it use -100 then +Want, logged and flushed first as `FLIP #n PROBE delta -100`.
+  7. Read-back with the same reader. It counts as trustworthy only if, before the change, it showed the value
+     the change started from (always for the focused group). Then it must show the wanted value at the end.
+  8. The target pattern and the focused pattern are deselected, your selection is put back, and focus, your
+     selection and the target's selection are compared with the state before.
+
+The first 5 flips and every forced (kill) flip write and flush `FLIP #n begin ...` before the first native write,
+so a crash can be traced to the call that caused it.
 
 Flips **latch off for the session** (log `!!!!! Q6 FLIPS LATCHED OFF`) if focus changed, the restore did not
 match, a trusted read-back disagrees (the setter did not reach the target, and may have reached something
 else), a flip raised an error, or three flips in a row aborted. The latch then sets every marker back to 37
-through the kill path.
+through the kill path. While latched, restores to 37 (STOP, scene change, load) still run, unless the latch reason
+was a read-back mismatch (the setter itself is suspect) or a restore while latched also went wrong; then only the
+kill switch restores.
 
 ### API names used
 All appear in NI's 3.7.3 scripts with the same arguments, except where marked GUESS. The generator stops if one
@@ -72,13 +89,14 @@ of the marked lines moved.
 | `TransportAccess.getPlayPosition(App)`, `SongAlgorithms.isIdeaSpacePlaying(Song)`, `IdeaSpaceAlgorithms.getPlayingPattern(Song, Group)`, `IdeaSpaceAlgorithms.patternCurrentPlayPosition(Song, Pattern, PlayPos)`, `Song:getIdeaSpacePlayingScene()` | `MaschineMK3/TouchstripControllerMK3.lua` (the touch strip's play position, per focused group) |
 | `TransportAccess.getPlayingSection(App)`, `Section:getScene()` | `Shared/Helpers/ArrangerHelper.lua` `getPlayingScene` |
 | `SceneAccess.getPattern(Scene, Group)` | `Maschine/Helper/PatternHelper.lua` |
-| `SectionAlgorithms.getName(Section)`, `Song:getScenes():calcIndex(Scene)`, `Song:getTicksPerBar()`, `Group:getPatterns():getFocusObject()` | ArrangerHelper, IdeaSpaceBase, PatternHelper, ... |
+| `SectionAlgorithms.getName(Section)`, `Song:getScenes():calcIndex(Scene)`, `Song:getTicksPerBar()`, `Group:getFirstPattern()`, `Group:getPatterns():getNext(P)` | ArrangerHelper, IdeaSpaceBase, PatternHelper, ... |
+| `Group:getPatterns():getFocusObject()` | In the 3.7.3 API name list (Patterns has it), **not called by any NI script** |
 | `EventPatternTools.getSelectedNoteEventsProbability(Song, Group, false)`, `SequenceAlgorithms.getNumSelectedNoteEventsInRange(Seq, Begin, End)` | `Shared/Helpers/EventsHelper.lua` |
 | `EventPatternTools.modifySelectedNoteEventsProbability(App, Delta)` | `MaschineStudio/Pages/EventsPageStudio.lua` |
 | `SelectionAccess.selectEvents(App, Pattern, Group, Sound, EventSet)`, `deselectAllEvents(App, Pattern, Group)` | `Jam/Pages/StepPage.lua` |
 | `Pattern:getSoundSequence(Sound)`, `EventPatternAccess.getSoundNoteEvents(Pattern, Sound, Tick, 1, Note)` | StepHelper, Jam StepPage; length 1 proven on the device by spike 1 |
 | Spike 1 helpers: `getNoteEventByNote(Seq, t, t, ...)`, `getFirstSelectedNoteEventInRangeTime`, focus getters | EventsHelper; the `(t, t)` form proven by spike 1 |
-| GUESS: `patternCurrentPlayPosition` in **song** mode | NI calls it only in Idea Space. In song mode the spike logs it next to its own estimate (`SONGPOS native=... estimate=...`, estimate = play position since the section was first seen, rounded down to a bar) and uses the estimate if the native value is out of range |
+| GUESS, off by default: `patternCurrentPlayPosition` in **song** mode | NI calls it only in Idea Space, with `getPlayingPattern`'s result. In song mode the spike uses only its own estimate (play position since the section was first seen, rounded down to a bar; `SONGPOS estimate=` every 1 s). With the flag file `TrigCond2/songpos` it probes the native call once per section change and group, after a flushed `SONGPOS probe` line, logs `SONGPOS native=... valid=... estimate=...`, and stops probing for the session after the first invalid result |
 | GUESS: `getSelectedNoteEventsProbability(Song, Group, false)` reads the selection in **that** group's pattern | That is what Q6 step 6 checks before trusting it |
 
 ## Build
@@ -123,7 +141,7 @@ Ticks: 960 per quarter note, 3840 per 4/4 bar. Group A is `g0`/`G1`, sound 1 is 
    PROBABILITY to **37**. Leave it selected for 2 s. Log: `MARK learned g1|TCSPIKE-b|s0|t1920|n<pitch>`.
    Press NONE so nothing is selected.
 4. **Q4.** Nothing to do. If no note existed when the spike started, the `NoteEvent` and `EventSet` dumps appear
-   now (`Q4 OBJ NoteEvent`). `Q4 done; per-event setter for Q6a: nil` is the expected result.
+   now (`Q4 OBJ NoteEvent`). `Q4 done; per-event setter candidates for Q6a (not called): none` is the expected result.
 5. **Play with A focused (Q5, Q6).** Select Group A. Press PLAY for at least 8 bars. Listen to B's beat-3 note in bar 1:
    B pass 1 plays it (37 %, so about one time in three), pass 2 never, pass 3 about one in three, ...
    37 % is hard to judge by ear, so the log is what counts:
@@ -139,10 +157,14 @@ Ticks: 960 per quarter note, 3840 per 4/4 bar. Group A is `g0`/`G1`, sound 1 is 
    Focus Group A, PLAY in Scene 1, then switch to Scene 2 while playing.
    Log: `G1 CHANGE ... scene=Scene 2 ... pattern=TCSPIKE-a2` and `G2 CHANGE ... scene=Scene 2 ... pattern=TCSPIKE-b`,
    both counters back to 1, and B's flips continue from pass 1 (`arm-change`).
-   Optional: a Scene 3 where Group B plays a new pattern without a marker: log `left-change` restore of the marker.
+   Optional: a Scene 3 where Group B plays a new pattern without a marker: log `left-change` restore of the marker
+   (`via=walk`: the old pattern is found by walking the group's patterns).
 9. **Arranger (if easy).** Switch to the arranger (song view), make a section with Scene 1 and one with Scene 2, PLAY from
-   the start. Log: `mode=song`, `section=...`, and every 1 s `SONGPOS native=... estimate=...` per group. Note whether
-   `native` is valid and agrees with `estimate`, and whether pass counters reset at section changes.
+   the start. Log: `mode=song`, `section=...`, and every 1 s `SONGPOS estimate=...` per group. Note whether pass
+   counters reset at section changes and wrap in time with the music.
+   Optional, last: STOP, `touch /run/media/mmcblk0p1/TrigCond2/songpos`, RELOAD, play the arrangement again. Each
+   section change logs `SONGPOS probe` then `SONGPOS native=... valid=... estimate=...`. If Maschine crashes,
+   the last log line is the probe: report that, delete the flag file.
 10. **Kill switch.** While it plays: `touch /run/media/mmcblk0p1/TrigCond2/off`. Within 2 s: `KILL restore (off) done, 0 left`.
     If it says `KILL left N`, set those notes back to 37 by hand. Then RELOAD: no new log lines.
 
@@ -157,10 +179,10 @@ Maschine process, so cpu values are an upper bound.
 | `API resolved; missing:` | names that are not functions on this Maschine |
 | `Q4`, `Q4 OBJ`, `Q4 CANDIDATES`, `Q4 done` | name lists: `name/f` function, `/t` table, `/u` userdata, `/n` number, `/s` string, `/b` boolean. `<mt>` = metatable |
 | `G<n> CHANGE`, `G<n> <pattern> pass=` | Q5 per-group pattern changes and wraps |
-| `SONGPOS`, `POS invalid` | Q5 song-mode position, native vs estimate |
+| `SONGPOS`, `POS invalid` | Q5 position: song-mode estimate, native probe only with the `songpos` flag file; Idea Space native position invalid |
 | `PLAY start`, `STOP`, `TIMER` | transport; timer rate with the largest tick and scan cost |
 | `MARK learned / observed / forgotten` | Q6 markers |
-| `FLIP #`, `FLIP DEFER`, `FLIP UNRESOLVED`, `Q6a` | Q6 attempts |
+| `FLIP #`, `FLIP #n begin`, `FLIP #n PROBE`, `FLIP DEFER`, `FLIP UNRESOLVED`, `Q6a` | Q6 attempts (`Q6a` lines are names only) |
 | `!!!!! Q6 FLIPS LATCHED OFF`, `KILL` | the experiment stopped itself, or the kill switch ran |
 | `ERROR` | a hook failed and switched the spike off |
 
@@ -179,9 +201,10 @@ Maschine process, so cpu values are an upper bound.
 | A stale object pointer is used after you delete a group or pattern (crash) | No Maschine object is kept between ticks: only indices and names. Everything is fetched again, sizes checked before `at()` |
 | A nil argument reaches C++ as a null pointer | The call helpers refuse any nil argument |
 | The setter changes one of **your** notes (it acts on "the selection") | Your single selected note is deselected before; the setter runs only if the target is the only selected note the spike can see (target pattern 1, focused pattern 0). Not checked: selections in patterns that are neither playing nor focused, so use an empty project |
+| The marker changed under the spike (you turned it, or replaced the note) | The current value is read before each change; a different value forgets the marker instead of overwriting it |
 | Focus or selection changes under you | Compared before and after every flip; any change latches flips off. Multi-selections are never touched (DEFER) except by the kill switch |
 | A note other than the marker changes | Only notes learned at exactly 37 from your own selection, in `TCSPIKE...` patterns; forgotten if you set them to anything else |
-| A marker left at 0 | Restored on STOP, on scene/pattern change, on the kill switch and on latch; `markers.txt` lets a reload restore it. A timer-error latch does not restore (state untrusted): RELOAD without the `off` file, or set it by hand |
+| A marker left at 0 | Restored on STOP, on scene/pattern change, on the kill switch and on latch; `markers.txt` lets a reload restore it (lines out of range are dropped). A timer-error latch does not restore (state untrusted): RELOAD without the `off` file, or set it by hand |
 | Undo fills with flips | Spike 1: about 50 flips = 1 undo step. Test project only |
 | The UI stalls | At most one flip per tick; full scan every 100 ms; per-tick cost logged in `TIMER` lines |
 | Known crashers | No `ParameterAccess`, no `os.execute`, nothing under `/dev` |
