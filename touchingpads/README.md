@@ -8,7 +8,8 @@ A plug-in for the Maschine+ that makes no sound. It turns the pads and knobs int
 
 Maschine itself sends the notes, pitch bend and mod wheel, as set on the Sound's CHANNEL > Output > MIDI page. The
 plug-in finds out where they go from the notes you play, and sends to the same port and channel. Use one Sound for each
-synth.
+synth. Choose the synth's port there (for DIN, Maschine Plus MIDI 1), never the port named TouchingPads: that one feeds the
+Sound's notes into the plug-in, so nothing reaches the synth and the plug-in has nothing to follow (seen 2026-12-17).
 
 ## Install and update
 
@@ -149,7 +150,7 @@ update".
 **No pressure**
 
 1. Output on page 5 must show a port and channel. If it says "play two notes" or "(not connected)", check the port on
-   CHANNEL > Output > MIDI and the cable, then play two notes (see "Why two notes" above). If it says "no MIDI", restart Maschine.
+   CHANNEL > Output > MIDI (the synth's port, not TouchingPads) and the cable, then play two notes (see "Why two notes" above). If it says "no MIDI", restart Maschine.
 2. Turn a knob on page 2. If the synth ignores that too, check its channel and whether it receives CCs.
 3. If the knobs work: is aftertouch assigned to something in the synth's sound? Does Pressure mode suit the synth? Is
    Pressure start too high?
