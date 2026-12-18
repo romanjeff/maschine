@@ -40,7 +40,7 @@ Not by selecting anything. When you focus a `TCSPIKE...` pattern, select exactly
 probability to 37, and that stays for 1 s, the spike stores the note (group, pattern name, sound, tick, pitch):
 log `MARK learned`. It never reads the probability from a note it has changed. If you later select a marker and
 it shows anything other than 0 or 37, the spike forgets it (`MARK forgotten`) and never touches it again.
-Markers are kept in `TrigCond2/markers.txt` with their last state, so a reload can put a note left at 0 back to 37.
+Markers are kept in `TrigCond2/markers.txt` with their last state, so a reload can put a note left at 0 back to 37. A marker loaded from that file is only ever restored to 37, never flipped to 0, until you select it and it reads 37 again (`MARK re-learned`). A clean kill switch (`0 left`) deletes the file, so markers never carry into another project. After a READ-BACK MISMATCH the setter is treated as suspect: neither the latch nor the kill switch runs it again; the log lists the markers to set back to 37 by hand.
 
 ### How a flip works (Q6), and what stops it
 Tried in this order:

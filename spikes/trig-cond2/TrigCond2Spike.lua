@@ -553,7 +553,7 @@ local function loadMarkers()
         if G and not InRange then
             log("MARKERS dropped out-of-range line: " .. Line)
         elseif G and tagged(Name) and Count < MAX_MARKERS then
-            local M = { g = Gi, s = Si, t = Ti, n = Ni, pat = Name, applied = Ai, unverified = (U == "u") }
+            local M = { g = Gi, s = Si, t = Ti, n = Ni, pat = Name, applied = Ai, unverified = (U == "u"), loaded = true }
             S.Markers[markerKey(M)] = M
             Count = Count + 1
             if M.applied ~= MARK_PROB or M.unverified then
@@ -582,6 +582,10 @@ local function learnTick()
             S.LastObs[K] = P
             log("MARK observed " .. K .. " value=" .. str(P) .. " believed=" .. str(M.applied) ..
                 (M.unverified and " (unverified)" or ""))
+        end
+        if P == MARK_PROB and M.loaded then
+            M.loaded = nil
+            log("MARK re-learned " .. K .. " (loaded from markers.txt, now seen at 37): flips allowed")
         end
         if type(P) == "number" and P > 0 and P ~= MARK_PROB then
             S.Markers[K] = nil
@@ -705,6 +709,8 @@ end
 local function flipMarker(M, Want, Why, Force)
     -- latched: only restores to 37 go on, and not even those if the latch says the setter itself is suspect
     if S.Q6Off and not Force and (Want ~= MARK_PROB or S.Q6OffSuspect) then return "off", "latched" end
+    -- a marker loaded from markers.txt is never flipped away from 37 until the user's selection shows it at 37 again
+    if M.loaded and Want ~= MARK_PROB then return "defer", "loaded marker not re-learned yet" end
     local T, Err = resolveTarget(M)
     if not T then return "unresolved", Err end
     local F0 = focus()
@@ -901,6 +907,16 @@ end
 
 killRestore = function(Why)
     local Left = {}
+    if S.Q6OffSuspect then
+        -- the setter just failed to reach its target: never run it again, list the markers for repair by hand
+        for K, M in pairs(S.Markers) do
+            if M.applied ~= MARK_PROB or M.unverified then Left[#Left + 1] = K .. " (believed " .. str(M.applied) .. ")" end
+        end
+        log("KILL (" .. Why .. ") setter is SUSPECT: no flips. Set these to 37 by hand on Events page 2: " ..
+            (#Left > 0 and table.concat(Left, " ") or "none"))
+        flush()
+        return
+    end
     for K, M in pairs(S.Markers) do
         if M.applied ~= MARK_PROB or M.unverified then
             local Ok, Res, Detail = pcall(flipMarker, M, MARK_PROB, "kill-" .. Why, true)
@@ -917,6 +933,12 @@ killRestore = function(Why)
         log("KILL left " .. #Left .. " markers NOT verified at 37 (check them on Events page 2 by hand): " .. table.concat(Left, " "))
     end
     log("KILL restore (" .. Why .. ") done, " .. #Left .. " left")
+    if #Left == 0 and Why == "off" then
+        -- clean: nothing to restore after a RELOAD, so markers.txt must not carry these keys into another project
+        S.Markers = {}
+        pcall(function() os.remove(MARK_PATH) end)
+        log("KILL clean: markers.txt removed")
+    end
     flush()
 end
 
