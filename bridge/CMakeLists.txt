@@ -28,7 +28,7 @@ target_compile_options(samplerate_static PRIVATE -w)
 set_target_properties(samplerate_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # What the plug-ins and the daemon share: no GPL code, no I/O.
-add_library(bridge_core STATIC core/Frames.cpp)
+add_library(bridge_core STATIC core/Frames.cpp core/Ring.cpp)
 target_include_directories(bridge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(bridge_core PUBLIC cxx_std_20)
 target_compile_options(bridge_core PRIVATE -Wall -Wextra)
@@ -49,3 +49,4 @@ function(bridge_add_test name)
 endfunction()
 
 bridge_add_test(frames)
+bridge_add_test(ring)

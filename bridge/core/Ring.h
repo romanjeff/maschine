@@ -1,0 +1,54 @@
+// Single-writer, many-reader ring of interleaved float frames, addressed by absolute frame index.
+// Lock-free; the reader side never allocates, locks, waits or makes a system call.
+#pragma once
+
+#include "core/Frames.h"
+
+#include <atomic>
+#include <cstdint>
+#include <type_traits>
+
+namespace bridge {
+
+// Lives inside shared memory: standard-layout, no pointers, lock-free atomic only. Never copy it by value;
+// whoever owns the memory sets it up in place (written_to = 0).
+struct RingHeader {
+    std::atomic<FrameIndex> written_to;   // frames [0, written_to) have been written; the writer publishes it
+    uint32_t capacity;                    // frames
+    uint32_t channels;
+};
+static_assert(std::atomic<FrameIndex>::is_always_lock_free, "ring position must be lock-free in shared memory");
+static_assert(std::is_standard_layout_v<RingHeader>, "RingHeader is shared between processes");
+
+// A view onto memory the caller owns (header and capacity * channels floats, 4-byte aligned).
+//
+// How readers stay correct without a lock (a seqlock, with the frame counter as the sequence):
+//  - The writer works in chunks of at most guardFrames(). It stores a chunk's samples, then publishes written_to
+//    (release). A chunk in flight may overwrite frames [W, W + guard - capacity) where W is the published value.
+//  - A reader loads written_to (acquire), copies, then loads it again (W2). Frame f of the copy is good only if
+//    f < W1 and f >= W2 + guard - capacity; anything else is zeroed and reported incomplete.
+//  So the usable history is capacity - guardFrames() frames behind written_to.
+//  Samples are accessed as relaxed atomics (std::atomic_ref<float>): a reader may copy a sample while the writer
+//  stores it, which would be a data race otherwise; the value is then discarded by the check above.
+class RingView {
+public:
+    RingView(RingHeader* h, float* samples) : h_(h), samples_(samples) {}
+
+    // Writer only. at >= written_to - capacity. Frames between written_to and at are zero-filled so that they
+    // read as silence. Rewriting frames below written_to is allowed but not reader-safe: readers may see them torn.
+    void write(FrameIndex at, const float* frames, int count);
+
+    // Copies [at, at+count) into out; frames never written or already overwritten read as 0 and set *complete=false.
+    void read(FrameIndex at, float* out, int count, bool* complete) const;
+
+    // Largest chunk the writer has in flight, the same for writer and readers: min(kMaxBlock, capacity / 4).
+    static uint32_t guardFrames(uint32_t capacity) { return capacity / 4 < uint32_t(kMaxBlock) ? capacity / 4 : uint32_t(kMaxBlock); }
+
+private:
+    void storeChunk(FrameIndex at, const float* frames, int count);  // frames == nullptr: silence
+
+    RingHeader* h_;
+    float* samples_;
+};
+
+} // namespace bridge
