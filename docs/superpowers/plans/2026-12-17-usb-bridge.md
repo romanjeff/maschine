@@ -42,11 +42,11 @@
 ```
 bridge/
   CMakeLists.txt  build.sh  sanitize.sh  README.md
-  core/    Frames.h  Ring.{h,cpp}  Layout.h  Dll.{h,cpp}  Resampler.{h,cpp}  DriftLoop.{h,cpp}  DeviceEngine.{h,cpp}
+  core/    Frames.h  Ring.{h,cpp}  Layout.h  Dll.{h,cpp}  Resampler.{h,cpp}  DriftLoop.{h,cpp}  Backend.h
   shm/     Segment.{h,cpp}  ClockShare.{h,cpp}  BridgeClient.{h,cpp}      (used by plug-ins and bridged)
-  daemon/  LICENSE-GPLv3  main.cpp  Supervisor.{h,cpp}  Config.{h,cpp}  Backend.h  SimBackend.{h,cpp}
+  daemon/  LICENSE-GPLv3  main.cpp  Supervisor.{h,cpp}  Config.{h,cpp}  DeviceEngine.{h,cpp}  SimBackend.{h,cpp}
            AlsaBackend.{h,cpp}  OverbridgeBackend.{h,cpp}  ObDevices.{h,cpp}  Log.{h,cpp}
-           units/bridged.service  units/bridged-worker@.service  install.sh  uninstall.sh
+           units/bridged.service  install.sh  uninstall.sh
   plugin/  Receiver.cpp  ReceiverParams.h
   tools/   hostclock.cpp        (plays Maschine on the PC: loads the Receiver, ticks 128-frame blocks in real time, writes WAV)
   tests/   Check.h  one *_test.cpp per unit
@@ -170,7 +170,9 @@ public:
     // when Maschine supplies continuousTimeSamples, else by a 1 ms window on CLOCK_MONOTONIC).
     FrameIndex blockStart(int block_frames, double rate, int64_t continuous_time_samples_or_minus1);
 };
-// bridged reads Maschine's clock from /dev/shm/bridge-clock (written by ClockShare, rate + {now, frame} pairs).
+// bridged creates /dev/shm/bridge-clock (fixed size, group audio, 0660) at start; ClockShare maps it writable and
+// publishes rate and {now, frame} pairs; bridged's workers read it. If it is missing, Receivers show "not installed"
+// (no /ni/bridge) or "bridge not running".
 class BridgeClient {          // plug-in side; never blocks, never allocates in read()
 public:
     void attach(const std::string &device_serial);   // outside process(): maps or remaps the segment, checks magic/version/size
@@ -188,7 +190,7 @@ public:
 
 ### Task 5: Back-end interface and simulated device
 
-**Files:** Create `daemon/Backend.h`, `daemon/SimBackend.{h,cpp}`. Test `tests/simbackend_test.cpp`.
+**Files:** Create `core/Backend.h` (plain C++, no Linux header), `daemon/SimBackend.{h,cpp}`. Test `tests/simbackend_test.cpp`.
 
 **Interfaces produced:**
 ```cpp
@@ -215,7 +217,7 @@ public:
 
 ### Task 6: Device engine
 
-**Files:** Create `core/DeviceEngine.{h,cpp}` (the glue may include `daemon/Backend.h`'s plain structs only through a core-side copy of the types). Test `tests/engine_test.cpp`.
+**Files:** Create `daemon/DeviceEngine.{h,cpp}` (it uses `shm/Segment`, so it is not core). Test `tests/engine_test.cpp`.
 
 **Interfaces produced:**
 ```cpp
@@ -239,7 +241,7 @@ Only `sources_in_use` are resampled; the others' rings stay silent.
 { "devices": [ { "match": "Syntakt", "enabled": true, "mode": "overbridge", "profile": "low",
                  "sources": ["Main", "Track 1", "Track 2"], "name": "Syntakt" } ] }
 ```
-`profile`: `low` | `safe`; `mode`: `overbridge` | `class-compliant`; `sources` empty = all. Log `/ni/bridge/logs/bridged-<date>.log`, 5 MB cap. Units: `bridged.service` (supervisor, Restart=always), `bridged-worker@.service` not used by default (workers are child processes) — keep only `bridged.service`. Worker threads: USB/ALSA FIFO 80, resampling SCHED_OTHER nice -5.
+`profile`: `low` | `safe`; `mode`: `overbridge` | `class-compliant`; `sources` empty = all. Log `/ni/bridge/logs/bridged-<date>.log`, 5 MB cap. Unit: only `bridged.service` (supervisor, Restart=always); workers are its child processes. Worker threads: USB/ALSA FIFO 80, resampling SCHED_OTHER nice -5.
 - [ ] **Step 1: Write the failing tests:** `configErrorDisablesOnlyThatDevice` (Review Focus 5, the log line names the line number), `unknownKeysAreReportedNotFatal`, `crashedWorkerRestartsWithBackoff` (worker = SimBackend that aborts), `installIsIdempotent` (run install.sh twice into a temp root with `DESTROOT`; same files, unit enabled once).
 - [ ] **Steps 2–5:** run, implement, build.sh, commit `feat: bridged supervisor and config`.
 
@@ -257,7 +259,7 @@ Only `sources_in_use` are resampled; the others' rings stay silent.
 **Files:** Create `daemon/OverbridgeBackend.{h,cpp}`, `daemon/ObDevices.{h,cpp}`. Tests `tests/overbridge_test.cpp`.
 
 **Decisions:** Port Overwitch's engine (v2 interrupt transfers first, v3 isochronous for Tonverk second, both in this task) into `OverbridgeBackend`; keep its frame layout, transfer sizes and blocks-per-transfer setting (profile low = 10, safe = 24). `ObDevices` embeds the pinned `devices.json` and maps track names to `SourceInfo`/destinations, marking `needs_trig` for Analog Four MKII "Synth Track 1-4 Input" and Syntakt "Track 9-12 Input". Size 3 and 4 byte samples both supported (Digitone II). Libusb is the SDK's (device's) dynamic one; `bridged` is a separate process, so TouchingPads' one-libusb check is unaffected.
-- [ ] **Step 1: Write the failing tests:** `decodesV2TransferIntoTracks` and `encodesV2Destinations` (hand-made transfers from Overwitch's layout for Syntakt and Digitone II, including 3-byte tracks); `deviceTableNamesMatchManual` (Syntakt destinations are exactly Main L/R, Analog FX L/R, Track 9-12; Digitone II Main, Delay, Reverb, Chorus; Heat +FX FX Send L/R and Main L/R); `unknownPidIsRefusedWithName`.
+- [ ] **Step 1: Write the failing tests:** `bandwidthRefusalIsReported` (a libusb submit failing with ENOSPC or LIBUSB_ERROR_NO_MEM sets state "not connected", logs "USB bandwidth refused" and does not retry faster than every 30 s; spec 7.6), `decodesV2TransferIntoTracks` and `encodesV2Destinations` (hand-made transfers from Overwitch's layout for Syntakt and Digitone II, including 3-byte tracks); `deviceTableNamesMatchManual` (Syntakt destinations are exactly Main L/R, Analog FX L/R, Track 9-12; Digitone II Main, Delay, Reverb, Chorus; Heat +FX FX Send L/R and Main L/R); `unknownPidIsRefusedWithName`.
 - [ ] **Steps 2–5:** run, implement, build.sh + sanitize.sh, commit `feat: Overbridge back end`.
 
 ### Task 10: ALSA back end (class-compliant)
