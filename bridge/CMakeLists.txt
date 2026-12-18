@@ -47,6 +47,11 @@ target_compile_options(bridge_shm PRIVATE -Wall -Wextra)
 target_link_libraries(bridge_shm PUBLIC bridge_core)
 set_target_properties(bridge_shm PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# The simulated device, for the device-engine tests (daemon side, GPLv3).
+add_library(bridge_sim STATIC daemon/SimBackend.cpp)
+target_compile_options(bridge_sim PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_sim PUBLIC bridge_core pthread)
+
 # The daemon (GPLv3, see daemon/LICENSE-GPLv3).
 add_executable(bridged daemon/main.cpp)
 target_compile_options(bridged PRIVATE -Wall -Wextra)
@@ -71,3 +76,5 @@ bridge_add_test(segment)
 target_link_libraries(segment_test PRIVATE bridge_shm)
 bridge_add_test(client)
 target_link_libraries(client_test PRIVATE bridge_shm)
+bridge_add_test(simbackend)
+target_link_libraries(simbackend_test PRIVATE bridge_sim)
