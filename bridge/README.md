@@ -5,7 +5,8 @@
 - `core/`: code shared by the daemon and the plug-ins. No third-party code, no I/O.
 - `shm/`: shared memory between `bridged` and the plug-ins (device segments, the clock share, the plug-in side
   client); library `bridge_shm`, which links `bridge_core` only.
-- `daemon/`: `bridged`. GPLv3 (see `daemon/LICENSE-GPLv3`; the engine port also carries the MIT notice in `daemon/LICENSE-Overwitch-engine-MIT`): the only place Overwitch-derived code may go.
+- `daemon/`: `bridged`. Back ends: Overbridge (`OverbridgeBackend`, libusb) and class-compliant USB audio
+  (`AlsaBackend`, `hw:<card>` through ALSA, the card found through sysfs: `UsbSysfs`). GPLv3 (see `daemon/LICENSE-GPLv3`; the engine port also carries the MIT notice in `daemon/LICENSE-Overwitch-engine-MIT`): the only place Overwitch-derived code may go.
   `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
   `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
   removes it.
@@ -19,11 +20,13 @@
   writes both outputs to a 4-channel WAV and prints the largest difference between them.
 - `third_party/samplerate/config.h`: our own config for libsamplerate; none of its build system is run.
 - `tests/`: one program per `*_test.cpp`; `build.sh` runs them with the SDK loader, `sanitize.sh` with gcc's sanitizers.
+  `alsa_test` opens ALSA's null and file PCMs from an ALSA configuration it writes to a temporary folder (never the
+  system's); on the PC, `sanitize.sh` needs `libasound2-dev` in WSL for it.
 
 Build and test (WSL):
 
-    MSYS_NO_PATHCONV=1 wsl -u root bash /mnt/c/<repository>/bridge/build.sh      # ends with ALL OK
-    MSYS_NO_PATHCONV=1 wsl -u root bash /mnt/c/<repository>/bridge/sanitize.sh   # ends with SANITIZERS OK
+    MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -u root -e bash /mnt/c/<repository>/bridge/build.sh      # ends with ALL OK
+    MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -u root -e bash /mnt/c/<repository>/bridge/sanitize.sh   # ends with SANITIZERS OK
 
 Third-party sources live in the git-ignored `vendor/` of the main checkout (`BRIDGE_VENDOR` overrides the path),
 NI's examples (`vendor/maschine-plus-sdk-examples`) included. The VST3 SDK is the checkout NI's examples fetched

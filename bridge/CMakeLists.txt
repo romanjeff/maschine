@@ -98,7 +98,7 @@ target_link_libraries(engine_test PRIVATE bridge_engine bridge_sim bridge_shm)
 
 # bridged's own parts (GPLv3): config.json, the log, the supervisor and its workers. No libusb here, so that the
 # tests build on the PC without it; the libusb hotplug watcher is in bridged only.
-add_library(bridge_daemon STATIC daemon/Config.cpp daemon/Log.cpp daemon/Realtime.cpp daemon/Supervisor.cpp
+add_library(bridge_daemon STATIC daemon/Config.cpp daemon/Log.cpp daemon/Realtime.cpp daemon/Supervisor.cpp daemon/UsbSysfs.cpp
     daemon/Worker.cpp daemon/Daemon.cpp)
 target_compile_options(bridge_daemon PRIVATE -Wall -Wextra)
 target_link_libraries(bridge_daemon PUBLIC bridge_engine bridge_shm bridge_core pthread)
@@ -191,6 +191,16 @@ target_link_libraries(bridged PRIVATE bridge_ob)
 
 bridge_add_test(overbridge)
 target_link_libraries(overbridge_test PRIVATE bridge_ob bridge_engine bridge_shm)
+
+# The ALSA back end (Task 10, GPLv3): class-compliant USB audio through snd-usb-audio. Links ALSA; bridged and
+# alsa_test only, never a plug-in (R53, build.sh checks).
+add_library(bridge_alsa STATIC daemon/AlsaBackend.cpp daemon/AlsaPcmLib.cpp)
+target_compile_options(bridge_alsa PRIVATE -Wall -Wextra)
+target_link_libraries(bridge_alsa PUBLIC bridge_ob bridge_daemon bridge_core asound pthread)
+target_link_libraries(bridged PRIVATE bridge_alsa)
+
+bridge_add_test(alsa)
+target_link_libraries(alsa_test PRIVATE bridge_alsa bridge_engine bridge_shm)
 
 bridge_add_test(config)
 target_link_libraries(config_test PRIVATE bridge_daemon)

@@ -89,7 +89,7 @@ objdump -p $so | grep -E 'NEEDED.*(usb|asound|samplerate)' && fail "the plug-in 
 link=$(ninja -C $B -t commands Bridge | grep -- "-o VST3/Release/Bridge.vst3/Contents/x86_64-linux/Bridge.so" || true)
 # grep >/dev/null, not grep -q: with pipefail, -q stops reading early and the SIGPIPE of the writer fails the pipe.
 echo "$link" | grep libbridge_shm.a >/dev/null || fail "no link command of the plug-in found"
-echo "$link" | grep -oE 'lib(samplerate_static|bridge_dsp|bridge_engine|bridge_daemon|bridge_sim|bridge_ob)\.a|-l(usb|asound)[^ ]*' \
+echo "$link" | grep -oE 'lib(samplerate_static|bridge_dsp|bridge_engine|bridge_daemon|bridge_sim|bridge_ob|bridge_alsa)\.a|-l(usb|asound)[^ ]*' \
     && fail "the plug-in links resampler, USB, ALSA or bridged code"
 # A "unique" (STB_GNU_UNIQUE) symbol pins a library in memory for good: a host that unloads and loads the plug-in
 # again would keep the old copy (and its counter). None may be left.

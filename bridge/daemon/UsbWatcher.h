@@ -3,8 +3,9 @@
 //
 // libusb calls the hotplug callback inside its event handling (and, for the devices present at start, inside
 // register); there it only takes a reference to the device. The watcher's own thread then reads the descriptors
-// (vid, pid, bus, address, an audio-class interface, and the serial and product strings, which needs the device
-// opened briefly) and calls the supervisor's callback.
+// (vid, pid, bus, address, an audio-class and an audio-streaming interface from libusb's cached descriptors; the
+// serial and product strings from sysfs (UsbSysfs.h), so no device is opened; only without a sysfs entry is the
+// device opened briefly to ask for them) and calls the supervisor's callback.
 // Untested here beyond compiling (ruling R3); Tasks 9 and 10 exercise it with real devices.
 #pragma once
 

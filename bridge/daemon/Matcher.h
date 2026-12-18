@@ -20,6 +20,7 @@ struct UsbDeviceInfo {
     std::string serial, product;   // the device's string descriptors; may be empty
     int bus = 0, address = 0;
     bool has_audio_class = false;  // an interface of class 1 (audio)
+    bool has_audio_streaming = false;   // an interface of class 1, subclass 2 (audio streaming; Task 10)
 };
 
 struct DeviceMatcher {

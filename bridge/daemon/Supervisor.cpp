@@ -216,7 +216,7 @@ void Supervisor::spawn(WorkerRecord& w, const std::string& id, double now) {
     const UsbDeviceInfo& u = w.info;
     char usb[64];
     snprintf(usb, sizeof usb, "%04x:%04x:%d:%d:%d", unsigned(u.vid), unsigned(u.pid), u.bus, u.address,
-             u.has_audio_class ? 1 : 0);
+             (u.has_audio_class ? 1 : 0) | (u.has_audio_streaming ? 2 : 0));
     std::vector<std::string> args = o_.worker_command;
     for (const std::string& s : {std::string("--worker"), id, std::string("--serial"), u.serial,
                                  std::string("--product"), u.product, std::string("--usb"), std::string(usb),

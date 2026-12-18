@@ -1,6 +1,8 @@
 // See UsbWatcher.h.
 #include "daemon/UsbWatcher.h"
 
+#include "daemon/UsbSysfs.h"
+
 #include <libusb-1.0/libusb.h>
 
 namespace bridge {
@@ -99,13 +101,27 @@ UsbDeviceInfo UsbWatcher::read(libusb_device* dev) {
     if (libusb_get_device_descriptor(dev, &d) != 0) return u;
     u.vid = d.idVendor;
     u.pid = d.idProduct;
-    for (uint8_t c = 0; c < d.bNumConfigurations && !u.has_audio_class; ++c) {
+    // The descriptors libusb keeps (read from sysfs/usbfs at enumeration): no request to the device.
+    for (uint8_t c = 0; c < d.bNumConfigurations && !u.has_audio_streaming; ++c) {
         libusb_config_descriptor* cfg = nullptr;
         if (libusb_get_config_descriptor(dev, c, &cfg) != 0 || !cfg) continue;
         for (int i = 0; i < cfg->bNumInterfaces; ++i)
-            for (int a = 0; a < cfg->interface[i].num_altsetting; ++a)
-                if (cfg->interface[i].altsetting[a].bInterfaceClass == LIBUSB_CLASS_AUDIO) u.has_audio_class = true;
+            for (int a = 0; a < cfg->interface[i].num_altsetting; ++a) {
+                const libusb_interface_descriptor& itf = cfg->interface[i].altsetting[a];
+                if (itf.bInterfaceClass != LIBUSB_CLASS_AUDIO) continue;
+                u.has_audio_class = true;
+                if (itf.bInterfaceSubClass == 2) u.has_audio_streaming = true;   // audio streaming
+            }
         libusb_free_config_descriptor(cfg);
+    }
+    // The strings from sysfs (R47): the kernel read them when it enumerated the device, so nothing is opened and no
+    // request reaches the device (an Overbridge box or a busy interface is left alone). Only if sysfs has no entry
+    // for the device (not mounted) is it opened to ask, as before.
+    UsbSysfsDevice s;
+    if (usbDeviceFromSysfs("/sys", u.bus, u.address, s) && s.vid == u.vid && s.pid == u.pid) {
+        u.serial = s.serial;
+        u.product = s.product;
+        return u;
     }
     libusb_device_handle* h = nullptr;
     if (libusb_open(dev, &h) == 0) {

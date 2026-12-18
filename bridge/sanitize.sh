@@ -90,7 +90,9 @@ check thread thread __tsan_init
 
 echo "===== not checked"
 echo "  bridged's main(), its libusb hotplug watcher (UsbWatcher.cpp) and the Overbridge libusb layer (ObUsbLibusb.cpp:"
-echo "  overbridge_test runs the back end against a fake), and anything that needs a USB device or ALSA;"
+echo "  overbridge_test runs the back end against a fake), and anything that needs a USB device or a sound card:"
+echo "  alsa_test runs the ALSA back end and alsa-lib's AlsaPcm against ALSA's null and file PCMs and a fake, and the"
+echo "  sysfs card mapping on a fake tree, but never hw:<card>, the real /sys, or the matcher's make();"
 echo "  hostclock (build.sh runs it briefly); the plug-in is checked through receiver_test;"
 echo "  the supervisor and workers are checked through supervisor_test, which runs them as child processes"
 [ -z "$bad" ] || fail "$bad"

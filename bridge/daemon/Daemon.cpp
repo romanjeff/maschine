@@ -25,6 +25,7 @@ void usage() {
     fprintf(stderr,
             "usage: bridged [--config FILE] [--shm-dir DIR] [--log-dir DIR] [--stderr]\n"
             "       bridged --worker ID --serial S --product P --usb VID:PID:BUS:ADDRESS:AUDIO [the same options]\n"
+            "         (AUDIO: 1 = an audio interface, + 2 = an audio streaming interface)\n"
             "       bridged --version\n");
 }
 
@@ -38,7 +39,8 @@ bool parseUsb(const std::string& s, UsbDeviceInfo& u) {
     u.pid = uint16_t(pid);
     u.bus = bus;
     u.address = address;
-    u.has_audio_class = audio != 0;
+    u.has_audio_class = (audio & 1) != 0;       // bit 0: an audio interface
+    u.has_audio_streaming = (audio & 2) != 0;   // bit 1: an audio streaming interface
     return true;
 }
 
