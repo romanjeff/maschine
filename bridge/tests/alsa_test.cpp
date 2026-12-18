@@ -4,6 +4,7 @@
 #include "daemon/AlsaBackend.h"
 #include "daemon/AlsaPcmLib.h"
 #include "daemon/DeviceEngine.h"
+#include "daemon/Log.h"
 #include "daemon/ObDevices.h"
 #include "daemon/UsbSysfs.h"
 #include "tests/Check.h"
@@ -94,13 +95,16 @@ public:
     int opens = 0, closes = 0, starts = 0, recovers = 0, reads = 0, writes = 0, lastPrefill = -1;
     double* clock = nullptr;     // `now` of a read
     bool isOpen = false;
+    Request lastRequest;
 
-    Status open(const Request&, Setup& s, std::string& why) override {
+    Status open(const Request& req, Setup& s, std::string& why) override {
         ++opens;
+        lastRequest = req;
         if (unplugged) { why = "no ALSA card for the device"; return Status::Gone; }
         const Status st = next(openResults);
         if (st != Status::Ok) { why = "fake open refused"; return st; }
         s = grant;
+        if (!req.playback) s.playback = Direction{};   // capture only, as AlsaLibPcm opens it
         isOpen = true;
         return Status::Ok;
     }
@@ -540,12 +544,28 @@ static void opensNullPcmAndDeliversTimestamps() {
     CHECK(tcalls.load() == after);   // nothing after stop()
     printf("opensNullPcmAndDeliversTimestamps (thread): %d reads, stopped in %.1f ms\n", after, took * 1e3);
 
-    // No such PCM: refused with a reason, no back end.
+    // No such PCM: refused with a reason, no back end. alsa-lib's own message ("Unknown PCM") goes to bridged's log,
+    // not to stderr.
     lines.clear();
-    std::unique_ptr<AlsaBackend> none = makeAlsaBackend(bento(), req, libPcm(rc, "bridge_no_such_pcm", ""), h);
-    CHECK(none == nullptr);
+    TempDir logDir;
+    std::string logged;
+    {
+        Log::Options lo;
+        lo.dir = logDir.path;
+        lo.tag = "alsa_test";
+        Log log(lo);
+        Log::setGlobal(&log);
+        std::unique_ptr<AlsaBackend> none = makeAlsaBackend(bento(), req, libPcm(rc, "bridge_no_such_pcm", ""), h);
+        log.flush();
+        Log::setGlobal(nullptr);
+        CHECK(none == nullptr);
+        logged = readFile(log.currentPath());
+    }
     CHECK(!lines.empty());
+    CHECK(logged.find("Unknown PCM bridge_no_such_pcm") != std::string::npos);
     if (!lines.empty()) printf("opensNullPcmAndDeliversTimestamps (no PCM): %s\n", lines[0].c_str());
+    printf("opensNullPcmAndDeliversTimestamps (no PCM): alsa-lib said in the log: %s",
+           logged.empty() ? "(nothing)\n" : logged.substr(logged.find(']') + 2).c_str());
 }
 
 // Known samples through alsa-lib's file plug-in, both ways, in the bento's format and in S16_LE.
@@ -574,10 +594,18 @@ static void filePcmCarriesSamples() {
         AlsaBackend::Hooks h;
         h.log = [&](const char* s) { lines.push_back(s); };
         h.manual = true;
+        // alsa-lib's messages go to the log; its debug messages (the file plug-in has some on every read, e.g.
+        // "invalid frames 0") must not: they are off by default, and stay off.
+        TempDir logDir;
+        Log::Options lo;
+        lo.dir = logDir.path;
+        lo.tag = "alsa_test";
+        Log log(lo);
+        Log::setGlobal(&log);
         std::unique_ptr<AlsaBackend> b =
             makeAlsaBackend(bento(), req, libPcm(rc, "bridge_file_capture", "bridge_file_playback"), h);
         CHECK(b != nullptr);
-        if (!b) { for (auto& l : lines) printf("  %s\n", l.c_str()); continue; }
+        if (!b) { Log::setGlobal(nullptr); for (auto& l : lines) printf("  %s\n", l.c_str()); continue; }
         CHECK(b->setup().capture.format == fmt && b->setup().playback.format == fmt);
         const int period = b->setup().period_frames;
 
@@ -597,15 +625,21 @@ static void filePcmCarriesSamples() {
         CHECK(b->start(cb, why));
         for (int i = 0; i < 40 && got.size() < expect.size(); ++i) b->poll();
         b->stop();   // closes: the file plug-in writes out.raw
+        log.flush();
+        Log::setGlobal(nullptr);
+        const std::string logged = log.currentPath().empty() ? std::string() : readFile(log.currentPath());
+        CHECK(logged.find("ALSA lib") == std::string::npos);
+        if (logged.find("ALSA lib") != std::string::npos) printf("  log: %.200s\n", logged.c_str());
 
         // alsa-lib's file plug-in keeps delivering (the null slave's) frames after in.raw ends, so a read or two may
         // go beyond it: the first `total` frames are in.raw's, exactly.
         CHECK(got.size() >= expect.size());
         CHECK(got.size() >= expect.size() && std::equal(expect.begin(), expect.end(), got.begin()));
         CHECK(sent * inCh == int(got.size()));   // playback follows capture frame for frame
-        // out.raw: the prefill (2 periods of silence), then every frame wantPlayback gave.
+        // out.raw: the prefill (silence: the buffer less one period), then every frame wantPlayback gave.
         const std::string out = readFile(dir.file("out.raw"));
-        const size_t prefill = size_t(AlsaBackend::kPrefillPeriods * period * outCh * bytes);
+        CHECK(b->setup().buffer_frames == 4 * period);
+        const size_t prefill = size_t((b->setup().buffer_frames - period) * outCh * bytes);
         CHECK(out.size() == prefill + size_t(sent * outCh * bytes));
         bool silent = out.size() >= prefill, match = out.size() == prefill + size_t(sent * outCh * bytes);
         for (size_t i = 0; silent && i < prefill; ++i) silent = out[i] == 0;
@@ -645,12 +679,13 @@ static void enodevReportsDisconnect() {
     CHECK(engine.start(why));
     h.backend->poll();
     CHECK(h.backend->attempts() == 1 && h.backend->streaming());
-    CHECK(h.pcm->starts == 1 && h.pcm->lastPrefill == 2 * 48);
+    CHECK(h.pcm->starts == 1);
     CHECK(h.count("streaming") == 1);
     h.pcm->ready = 3;
     h.t = 0.5;
     h.backend->poll();
-    CHECK(h.pcm->reads == 3 && h.pcm->writes == 3);
+    // DeviceEngine (Part 1) gives no wantPlayback: playback is not opened, so nothing is written.
+    CHECK(h.pcm->reads == 3 && h.pcm->writes == 0 && !h.pcm->lastRequest.playback);
     CHECK(seg->header().state.load() != 3);
 
     // The device leaves (its PCM answers -ENODEV / -EBADFD, as a closed one does): not connected, once.
@@ -726,10 +761,11 @@ static void xrunRecoversWithoutDisconnect() {
     Backend::Callbacks cb;
     cb.connection = [&](bool c) { (c ? up : down)++; };
     cb.captured = [&](const float*, int, double) { ++captured; };
+    cb.wantPlayback = [](float*, int, double) { return 0; };   // playback open: its underrun is tested below
     std::string why;
     CHECK(h.backend->start(cb, why));
     h.backend->poll();
-    CHECK(h.backend->streaming());
+    CHECK(h.backend->streaming() && h.pcm->lastRequest.playback);
     h.pcm->ready = 2;
     h.backend->poll();
     CHECK(captured == 2);
@@ -738,7 +774,7 @@ static void xrunRecoversWithoutDisconnect() {
     h.t = 1.0;
     h.pcm->readResults = {AlsaPcm::Status::Xrun};
     h.backend->poll();
-    CHECK(h.pcm->recovers == 1 && h.pcm->lastPrefill == 2 * 48);
+    CHECK(h.pcm->recovers == 1 && h.pcm->lastPrefill == 3 * 48);   // the buffer (4 periods) less one
     CHECK(h.backend->xruns() == 1);
     CHECK(h.backend->streaming());
     CHECK(down == 0);
@@ -799,6 +835,25 @@ static void stalledCaptureRestartsStream() {
     CHECK(h.pcm->closes == 1);
     h.backend->stop();
 
+    // wait() says capture is ready, but read() keeps giving nothing: the same rule (and no busy loop).
+    Harness r;
+    down = 0;
+    CHECK(r.backend->start(cb, why));
+    r.backend->poll();
+    r.pcm->ready = 1;
+    r.backend->poll();
+    r.pcm->readResults.assign(1000, AlsaPcm::Status::Again);   // the fake's wait() is Ok while these last
+    for (int i = 1; i <= 199; ++i) {
+        r.t = 0.01 * i;
+        r.backend->poll();
+    }
+    CHECK(r.backend->streaming() && down == 0);
+    r.t = 2.01;
+    r.backend->poll();
+    CHECK(!r.backend->streaming() && down == 1);
+    CHECK(r.count("no capture data") == 1);
+    r.backend->stop();
+
     // A later open granting something else than the first (the probe) is refused.
     Harness c;
     c.pcm->grant.rate = 44100;
@@ -808,6 +863,109 @@ static void stalledCaptureRestartsStream() {
     CHECK(c.count("changed") == 1);
     c.backend->stop();
     printf("stalledCaptureRestartsStream: %s\n", h.lines.empty() ? "-" : h.lines.back().c_str());
+}
+
+// Review F1: an unused playback must not be able to stop capture, and a used one has the buffer less one period of
+// margin (a playback underrun stops linked capture too).
+static void unusedPlaybackIsNotOpened() {
+    // Fake PCM: no wantPlayback (DeviceEngine in Part 1) opens capture only; a playback underrun cannot happen.
+    Harness h;
+    std::string why;
+    int captured = 0, down = 0;
+    Backend::Callbacks cb;
+    cb.captured = [&](const float*, int, double) { ++captured; };
+    cb.connection = [&](bool c) { down += !c; };
+    CHECK(h.backend->start(cb, why));
+    h.backend->poll();
+    CHECK(h.backend->streaming() && !h.pcm->lastRequest.playback);
+    CHECK(h.count("playback not opened") == 1);
+    h.pcm->writeResults = {AlsaPcm::Status::Xrun};   // would stop capture, if playback were written
+    h.pcm->ready = 4;
+    h.backend->poll();
+    CHECK(captured == 4 && h.pcm->writes == 0 && h.pcm->recovers == 0 && h.backend->xruns() == 0 && down == 0);
+    CHECK(h.backend->describe().destinations.size() == 1);   // still described (the probe saw it)
+    h.backend->stop();
+
+    // With wantPlayback: playback is opened and prefilled to the buffer less one period (3 of 4).
+    Harness p;
+    cb.wantPlayback = [](float*, int, double) { return 0; };
+    CHECK(p.backend->start(cb, why));
+    p.backend->poll();
+    CHECK(p.backend->streaming() && p.pcm->lastRequest.playback);
+    CHECK(p.pcm->lastPrefill == 192 - 48);
+    CHECK(AlsaBackend::prefillFrames(bentoSetup()) == 144);
+    p.pcm->ready = 2;
+    p.backend->poll();
+    CHECK(p.pcm->writes == 2);
+    p.backend->stop();
+
+    // alsa-lib, file PCMs: without wantPlayback the playback PCM is never opened (out.raw is never written).
+    TempDir dir;
+    const std::string rc = writeAsoundrc(dir);
+    writeFile(dir.file("in.raw"), std::string(size_t(480 * 6 * 3), '\x11'));
+    AlsaPcm::Request req = alsaRequest(Profile::Low);
+    req.capture_channels = 6;
+    req.playback_channels = 2;
+    req.formats = {SampleFormat::S24_3LE};
+    AlsaBackend::Hooks hk;
+    std::vector<std::string> lines;
+    hk.log = [&](const char* s) { lines.push_back(s); };
+    hk.manual = true;
+    std::unique_ptr<AlsaBackend> b =
+        makeAlsaBackend(bento(), req, libPcm(rc, "bridge_file_capture", "bridge_file_playback"), hk);
+    CHECK(b != nullptr);
+    if (!b) return;
+    // The probe opened (and closed) playback once; out.raw from that is empty. Start afresh without it.
+    remove(dir.file("out.raw").c_str());
+    int frames = 0;
+    Backend::Callbacks fc;
+    fc.captured = [&](const float*, int count, double) { frames += count; };
+    CHECK(b->start(fc, why));
+    for (int i = 0; i < 20; ++i) b->poll();
+    b->stop();
+    struct stat st{};
+    const bool outWritten = stat(dir.file("out.raw").c_str(), &st) == 0 && st.st_size > 0;
+    CHECK(frames > 0 && !outWritten);
+    printf("unusedPlaybackIsNotOpened: capture only %d frames, out.raw %s; with wantPlayback prefill %d frames\n",
+           frames, outWritten ? "WRITTEN" : "not written", p.pcm->lastPrefill);
+}
+
+// Review F5: alsa-lib's recover() on real (null) PCMs: drop, prepare, prefill and start again; and resume.
+static void libPcmRecovers() {
+    TempDir dir;
+    const std::string rc = writeAsoundrc(dir);
+    std::unique_ptr<AlsaLibPcm> pcm = libPcm(rc, "bridge_null_capture", "bridge_null_playback");
+    AlsaPcm::Request req = alsaRequest(Profile::Low);
+    req.capture_channels = 2;
+    req.playback_channels = 2;
+    req.formats = {SampleFormat::S16_LE};
+    AlsaPcm::Setup s;
+    std::string why;
+    CHECK(pcm->open(req, s, why) == AlsaPcm::Status::Ok);
+    const int prefill = AlsaBackend::prefillFrames(s);
+    CHECK(pcm->start(prefill) == AlsaPcm::Status::Ok);
+    std::vector<uint8_t> buf(size_t(s.period_frames) * 2 * 2);
+    std::vector<uint8_t> out(buf.size(), 0);
+    auto readsAndWrites = [&]() {
+        int got = 0, written = 0;
+        double now = 0;
+        bool hw = false;
+        AlsaPcm::Status st = pcm->wait(100);
+        if (st != AlsaPcm::Status::Ok) return false;
+        st = pcm->read(buf.data(), s.period_frames, got, now, hw);
+        if (st != AlsaPcm::Status::Ok || got <= 0) return false;
+        return pcm->write(out.data(), got, written) == AlsaPcm::Status::Ok;
+    };
+    CHECK(readsAndWrites());
+    CHECK(pcm->recover(AlsaPcm::Status::Xrun, prefill) == AlsaPcm::Status::Ok);
+    CHECK(readsAndWrites());
+    CHECK(pcm->recover(AlsaPcm::Status::Suspended, prefill) == AlsaPcm::Status::Ok);
+    CHECK(readsAndWrites());
+    // A closed object: not usable, and recover() does not reopen it.
+    pcm->close();
+    CHECK(pcm->recover(AlsaPcm::Status::Xrun, prefill) == AlsaPcm::Status::Failed);
+    printf("libPcmRecovers: xrun and suspend recovered on null PCMs (period %d, prefill %d, linked %s)\n",
+           s.period_frames, prefill, s.linked ? "yes" : "no");
 }
 
 static void describesPairsAndRates() {
@@ -825,7 +983,23 @@ static void describesPairsAndRates() {
     }
     const AlsaPcm::Request low = alsaRequest(Profile::Low), safe = alsaRequest(Profile::Safe);
     CHECK(low.period_us == 1000 && safe.period_us == 2000 && low.periods == safe.periods);
-    CHECK(low.formats.size() == 4);
+    CHECK(low.formats.size() == 4 && low.playback);
+
+    // The rate (R48): 48 kHz when offered, else the highest offered up to 96 kHz; reported with the period.
+    auto offers = [](std::vector<unsigned> rates) {
+        return [rates](unsigned r) { return std::find(rates.begin(), rates.end(), r) != rates.end(); };
+    };
+    CHECK(chooseAlsaRate(offers({44100, 48000, 96000, 192000})) == 48000);
+    CHECK(chooseAlsaRate(offers({44100, 96000, 192000})) == 96000);
+    CHECK(chooseAlsaRate(offers({44100, 88200})) == 88200);
+    CHECK(chooseAlsaRate(offers({32000, 44100})) == 44100);
+    CHECK(chooseAlsaRate(offers({8000})) == 8000);
+    CHECK(chooseAlsaRate(offers({176400, 192000})) == 0);
+    CHECK(chooseAlsaRate(offers({})) == 0);
+    s.rate = 44100;
+    s.period_frames = 44;
+    const DeviceDescription r = alsaDescribe(u, s);
+    CHECK(r.rate == 44100.0 && r.transfer_frames == 44);
     printf("describesPairsAndRates: ok\n");
 }
 
@@ -839,6 +1013,8 @@ int main() {
     enodevReportsDisconnect();
     xrunRecoversWithoutDisconnect();
     stalledCaptureRestartsStream();
+    unusedPlaybackIsNotOpened();
+    libPcmRecovers();
     printf("alsa_test: %d failed\n", checkFailures);
     return checkExit();
 }

@@ -8,10 +8,12 @@
 // drift and resampling). RW interleaved access. Sample formats S16_LE, S24_3LE, S24_LE and S32_LE either way,
 // converted here (decodeSamples / encodeSamples). Rate: 48000 if the device offers it, else the highest it offers up
 // to 96000; reported in the description. Period 1 ms where the device allows it (else the nearest it allows),
-// buffer 4 periods; profile safe doubles both. transfer_frames = the period the device gave. Capture is required;
-// playback, if the card has it, is linked to capture (snd_pcm_link, where the driver allows it), runs at the same
-// rate and period, starts prefilled with 2 periods of silence, and gets as many frames as each capture read
-// delivered (silence without wantPlayback).
+// buffer 4 periods; profile safe doubles both. transfer_frames = the period the device gave. Capture is required.
+// Playback is opened only if the card has it and start() was given a wantPlayback (an unfed playback could only
+// underrun and stop or restart capture; DeviceEngine in Part 1 gives none, so the outputs are described but not
+// opened). Then it is linked to capture (snd_pcm_link, where the driver allows it), runs at the same rate and
+// period, starts prefilled with silence to the buffer less one period (prefillFrames), and gets as many frames as
+// each capture read delivered.
 //
 // Clock samples (R50). Timestamps are CLOCK_MONOTONIC (tstamp type MONOTONIC) from snd_pcm_htimestamp: the time of
 // the hardware pointer's last update and the frames available then, so `now` of a read is that time moved by the
@@ -19,13 +21,15 @@
 // clock_gettime(CLOCK_MONOTONIC), falls back to clock_gettime at the read (counted in timestamps()).
 //
 // Threads (R46). start() starts one I/O thread (SCHED_FIFO kUsbPriority); every callback runs on it. It waits on
-// capture with a 100 ms timeout, so stop() returns within about that. Buffers are made in the constructor; nothing
-// on the I/O path allocates.
+// capture with a 100 ms timeout, so stop() returns within about that; while a suspended device is being resumed
+// (AlsaLibPcm::recover tries for up to 0.5 s), stop() can take that long. Buffers are made in the constructor;
+// nothing on the I/O path allocates.
 //
 // Errors (R51).
 //  - An xrun or a suspend (-EPIPE, -ESTRPIPE) is recovered in place (resume or prepare, prefill, start): no
 //    connection(false). One log line per episode (xruns closer than 10 s apart are one episode).
-//  - A gone device (-ENODEV, -EBADFD, ...), any other error, or no capture data for 2 s: the streams are closed,
+//  - A gone device (-ENODEV, -EBADFD, ...), any other error, or no capture data for 2 s (whether wait() timed out or
+//    said ready and read() gave nothing; the latter pauses 1 ms rather than spin): the streams are closed,
 //    connection(false) is called once, one log line says why, and the next attempt is 1 s later, then 2, 4, 8, 16,
 //    30 s, never sooner (the supervisor also restarts the worker on hot-plug). The wait goes back to 1 s once a
 //    stream has run for 10 s. Retries that fail the same way log nothing more; the attempt that works logs one line
@@ -86,6 +90,7 @@ public:
         int period_us = 1000;     // the period wanted; the nearest the device allows is taken
         int periods = 4;          // buffer = periods * period
         int capture_channels = 0, playback_channels = 0;   // 0: the most the device offers (capped below)
+        bool playback = true;     // false: capture only, even if the card has playback (Setup.playback.channels 0)
         static constexpr int kMaxCaptureChannels = 128, kMaxPlaybackChannels = 32;   // the segment's limits
     };
     struct Direction {
@@ -100,8 +105,8 @@ public:
     };
 
     virtual ~AlsaPcm() = default;
-    // Opens the device's capture stream (required) and its playback stream (if it has one) for `request`, prepared
-    // and not started; `setup` is what was granted. On failure everything is closed again.
+    // Opens the device's capture stream (required) and its playback stream (if it has one and request.playback) for
+    // `request`, prepared and not started; `setup` is what was granted. On failure everything is closed again.
     virtual Status open(const Request&, Setup&, std::string& why) = 0;
     // Writes `prefill_frames` of silence to playback (if open) and starts both streams.
     virtual Status start(int prefill_frames) = 0;
@@ -136,7 +141,9 @@ public:
     static constexpr double kStallSeconds = 2.0;        // no capture data this long: the stream is restarted
     static constexpr double kXrunEpisodeSeconds = 10.0; // xruns closer than this are one episode (one log line)
     static constexpr int kWaitMs = 100;                 // the longest the I/O thread waits (stop() needs this)
-    static constexpr int kPrefillPeriods = 2;
+    static constexpr int kEmptyReadPauseMs = 1;         // wait() said ready but read() gave nothing: pause, no spin
+    // Playback's prefill (silence before start and after an xrun): the buffer less one period.
+    static int prefillFrames(const AlsaPcm::Setup&);
 
     // `setup`: what the first open granted (makeAlsaBackend probes it); every later open must grant the same.
     AlsaBackend(DeviceDescription, AlsaPcm::Request, AlsaPcm::Setup, std::unique_ptr<AlsaPcm>, Hooks = {});
@@ -163,6 +170,7 @@ private:
     void step(bool may_wait);
     void attempt();
     void io(bool may_wait);
+    bool readRounds();   // the reads (and playback writes) after wait() said ready; true: some data came
     bool handle(AlsaPcm::Status, const char* what);   // false: the stream was closed
     void fail(AlsaPcm::Status, const char* why);
     void logf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -180,6 +188,7 @@ private:
     std::vector<float> inFrames_, outFrames_;
     bool connected_ = true;                     // as DeviceEngine assumes before the first connection()
     int lastLogged_ = -1;                       // the failure kind already logged in this episode
+    bool playbackOpen_ = false;                 // this stream has playback (asked for and granted)
     double retryWait_ = kFirstRetrySeconds;
     double nextAttempt_ = 0.0, streamStart_ = 0.0, lastData_ = 0.0, lastXrun_ = -1e9;
 
@@ -193,6 +202,9 @@ private:
 
 // What a Profile asks for: low 1 ms periods, safe 2 ms (R49: twice the period and the buffer).
 AlsaPcm::Request alsaRequest(Profile);
+
+// The rate rule of R48: 48000 if offered, else the highest standard rate offered up to 96000; 0 if none is.
+unsigned chooseAlsaRate(const std::function<bool(unsigned rate)>& offered);
 
 // The description of a device with a granted setup: name = its product string (else "USB audio <vid>:<pid>"),
 // serial = its serial; sources "Input 1-2", "Input 3-4", ... (stereo pairs, a last odd channel mono "Input 7"),

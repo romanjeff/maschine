@@ -1,6 +1,7 @@
 // See AlsaPcmLib.h.
 #include "daemon/AlsaPcmLib.h"
 
+#include "daemon/Log.h"
 #include "daemon/UsbSysfs.h"
 
 #include <alsa/asoundlib.h>
@@ -9,8 +10,16 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
+#include <cstdio>
 #include <thread>
 #include <time.h>
+
+// alsa-lib's <alsa/error.h> declares snd_lib_error_set_local after its extern "C" block has closed (1.2.6 and 1.2.11
+// alike), so in C++ that declaration names a mangled symbol that does not exist. This is the same function under
+// its real (C) symbol name.
+extern "C" snd_local_error_handler_t bridge_snd_lib_error_set_local(snd_local_error_handler_t)
+    __asm__("snd_lib_error_set_local");
 
 namespace bridge {
 
@@ -33,6 +42,26 @@ double monoNow() {
 }
 
 std::string alsaError(const std::string& what, int e) { return what + ": " + snd_strerror(e); }
+
+// alsa-lib's own error messages (review F3): into bridged's log (rt(): this can run on the I/O thread), else to
+// stderr as alsa-lib's default does. Without it they would bypass the log.
+//
+// Installed with snd_lib_error_set_local (thread-local, for the duration of each AlsaLibPcm call), not with
+// snd_lib_error_set_handler: a global handler also receives alsa-lib's debug messages (SNDMSG, which the default
+// handler shows only with LIBASOUND_DEBUG set), e.g. "invalid frames 0" from the file plug-in on every read, and
+// would flood the log. The local one gets only what alsa-lib's default handler would print.
+void alsaLibError(const char* file, int line, const char* function, int err, const char* fmt, va_list ap)
+    __attribute__((format(printf, 5, 0)));
+void alsaLibError(const char* file, int line, const char* function, int err, const char* fmt, va_list ap) {
+    char text[200];
+    vsnprintf(text, sizeof text, fmt, ap);
+    const char* why = err ? snd_strerror(err) : "";
+    if (Log* l = Log::global())
+        l->rt("ALSA lib %s: %s%s%s", function ? function : "?", text, err ? ": " : "", why);
+    else
+        fprintf(stderr, "ALSA lib %s:%d:(%s) %s%s%s\n", file ? file : "?", line, function ? function : "?", text,
+                err ? ": " : "", why);
+}
 
 struct HwParams {
     snd_pcm_hw_params_t* p = nullptr;
@@ -93,9 +122,7 @@ int configureHw(snd_pcm_t* pcm, const AlsaPcm::Request& req, int want_channels, 
     unsigned rate = fixed_rate;
     if (rate == 0) {
         // R48: 48 kHz when offered, else the highest offered up to 96 kHz.
-        for (unsigned r : {48000u, 96000u, 88200u, 64000u, 44100u, 32000u, 24000u, 22050u, 16000u, 11025u, 8000u}) {
-            if (snd_pcm_hw_params_test_rate(pcm, hw.p, r, 0) == 0) { rate = r; break; }
-        }
+        rate = chooseAlsaRate([&](unsigned r) { return snd_pcm_hw_params_test_rate(pcm, hw.p, r, 0) == 0; });
         if (rate == 0) { why = "no sample rate up to 96 kHz is offered"; return -EINVAL; }
     }
     e = snd_pcm_hw_params_set_rate(pcm, hw.p, rate, 0);
@@ -138,6 +165,15 @@ int configureSw(snd_pcm_t* pcm, snd_pcm_uframes_t period, snd_pcm_uframes_t buff
     return 0;
 }
 
+// alsa-lib's messages go to alsaLibError while it lives (on this thread).
+struct ErrorsToLog {
+    snd_local_error_handler_t prev;
+    ErrorsToLog() : prev(bridge_snd_lib_error_set_local(alsaLibError)) {}
+    ~ErrorsToLog() { bridge_snd_lib_error_set_local(prev); }
+    ErrorsToLog(const ErrorsToLog&) = delete;
+    ErrorsToLog& operator=(const ErrorsToLog&) = delete;
+};
+
 } // namespace
 
 AlsaPcm::Status AlsaLibPcm::classify(int e) {
@@ -168,6 +204,7 @@ int AlsaLibPcm::openPcm(snd_pcm_t** pcm, const std::string& name, bool capture) 
 }
 
 AlsaPcm::Status AlsaLibPcm::open(const Request& req, Setup& setup, std::string& why) {
+    ErrorsToLog errors;
     close();
     Names n;
     if (!resolve_ || !resolve_(n, why)) return Status::Gone;
@@ -207,7 +244,7 @@ AlsaPcm::Status AlsaLibPcm::open(const Request& req, Setup& setup, std::string& 
     s.period_frames = int(cap.period);
     s.buffer_frames = int(cap.buffer);
 
-    if (!n.playback.empty()) {
+    if (req.playback && !n.playback.empty()) {
         e = openPcm(&play_, n.playback, false);
         if (e == -ENOENT) {
             play_ = nullptr;   // the card has no playback stream
@@ -258,11 +295,13 @@ AlsaPcm::Status AlsaLibPcm::prefillAndStart(int prefill_frames) {
 }
 
 AlsaPcm::Status AlsaLibPcm::start(int prefill_frames) {
+    ErrorsToLog errors;
     if (!cap_) return Status::Failed;
     return prefillAndStart(prefill_frames);
 }
 
 AlsaPcm::Status AlsaLibPcm::wait(int timeout_ms) {
+    ErrorsToLog errors;
     if (!cap_) return Status::Failed;
     const int e = snd_pcm_wait(cap_, timeout_ms);
     if (e < 0) return classify(e);
@@ -270,6 +309,7 @@ AlsaPcm::Status AlsaLibPcm::wait(int timeout_ms) {
 }
 
 AlsaPcm::Status AlsaLibPcm::read(uint8_t* data, int frames, int& got, double& now, bool& hw) {
+    ErrorsToLog errors;
     got = 0;
     hw = false;
     if (!cap_) return Status::Failed;
@@ -295,6 +335,7 @@ double AlsaLibPcm::readTime(double ts, long avail, long n, double rate, double w
 }
 
 AlsaPcm::Status AlsaLibPcm::write(const uint8_t* data, int frames, int& written) {
+    ErrorsToLog errors;
     written = 0;
     if (!play_) return Status::Ok;
     const snd_pcm_sframes_t n = snd_pcm_writei(play_, data, snd_pcm_uframes_t(frames));
@@ -304,6 +345,7 @@ AlsaPcm::Status AlsaLibPcm::write(const uint8_t* data, int frames, int& written)
 }
 
 AlsaPcm::Status AlsaLibPcm::recover(Status st, int prefill_frames) {
+    ErrorsToLog errors;
     if (!cap_) return Status::Failed;
     if (st == Status::Suspended) {
         // Resume if the driver can (snd-usb-audio cannot: -ENOSYS), else start over below.
@@ -324,6 +366,7 @@ AlsaPcm::Status AlsaLibPcm::recover(Status st, int prefill_frames) {
 }
 
 void AlsaLibPcm::close() {
+    ErrorsToLog errors;
     if (cap_ && play_ && setup_.linked) snd_pcm_unlink(cap_);
     if (play_) snd_pcm_close(play_);
     if (cap_) snd_pcm_close(cap_);

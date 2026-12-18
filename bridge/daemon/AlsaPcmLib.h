@@ -4,6 +4,8 @@
 // Opened non-blocking (SND_PCM_NONBLOCK): wait() is snd_pcm_wait with a timeout, so the I/O thread never blocks
 // for longer than it asks. sw params: timestamps on (SND_PCM_TSTAMP_ENABLE, type MONOTONIC), avail_min one period,
 // start threshold beyond the buffer (start() starts the streams explicitly), stop threshold the buffer (xrun).
+// alsa-lib's own error messages during AlsaLibPcm's calls go to Log::global() (stderr if there is none), not straight
+// to stderr: snd_lib_error_set_local around each call (thread-local; alsa-lib's debug messages stay off).
 #pragma once
 
 #include "daemon/AlsaBackend.h"

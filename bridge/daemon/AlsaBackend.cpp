@@ -111,11 +111,12 @@ double monotonicSeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-bool sameSetup(const AlsaPcm::Setup& a, const AlsaPcm::Setup& b) {
-    return a.capture.channels == b.capture.channels && a.capture.format == b.capture.format &&
-           a.playback.channels == b.playback.channels &&
-           (a.playback.channels == 0 || a.playback.format == b.playback.format) && a.rate == b.rate &&
-           a.period_frames == b.period_frames;
+// `playback`: whether playback was asked for (else the open has none, whatever the probe saw).
+bool sameSetup(const AlsaPcm::Setup& got, const AlsaPcm::Setup& probed, bool playback) {
+    return got.capture.channels == probed.capture.channels && got.capture.format == probed.capture.format &&
+           (!playback || (got.playback.channels == probed.playback.channels &&
+                          (got.playback.channels == 0 || got.playback.format == probed.playback.format))) &&
+           got.rate == probed.rate && got.period_frames == probed.period_frames;
 }
 
 } // namespace
@@ -128,7 +129,7 @@ AlsaBackend::AlsaBackend(DeviceDescription desc, AlsaPcm::Request request, AlsaP
     // The fixed size of every later open: the probe's.
     request_.capture_channels = setup_.capture.channels;
     request_.playback_channels = setup_.playback.channels;
-    prefill_ = kPrefillPeriods * setup_.period_frames;
+    prefill_ = prefillFrames(setup_);
     const size_t period = size_t(std::max(setup_.period_frames, 1));
     inBytes_.assign(period * size_t(setup_.capture.channels) * size_t(sampleBytes(setup_.capture.format)), 0);
     inFrames_.assign(period * size_t(setup_.capture.channels), 0.0f);
@@ -137,6 +138,15 @@ AlsaBackend::AlsaBackend(DeviceDescription desc, AlsaPcm::Request request, AlsaP
 }
 
 AlsaBackend::~AlsaBackend() { stop(); }
+
+// The buffer less one period: right after a wake-up (capture has one period, so playback has played one) playback
+// still holds buffer - 2 periods, so the I/O thread may be that late before playback underruns. With 2 periods of
+// prefill that margin was one period (1 ms), and a playback underrun stops linked capture too (review F1). The
+// period left free takes up the jitter between the capture and playback pointers, so the top-ups rarely find
+// playback full.
+int AlsaBackend::prefillFrames(const AlsaPcm::Setup& s) {
+    return std::max(s.buffer_frames - s.period_frames, s.period_frames);
+}
 
 void AlsaBackend::logf(const char* fmt, ...) {
     char text[240];
@@ -151,6 +161,9 @@ void AlsaBackend::logf(const char* fmt, ...) {
 bool AlsaBackend::start(Callbacks cb, std::string& why) {
     if (started_.load() || stopping_.load()) { why = "already started"; return false; }
     cb_ = std::move(cb);
+    // Playback only for a consumer that sends something: an open playback that nobody feeds can still underrun,
+    // and that stops (linked) or restarts capture (review F1). DeviceEngine in Part 1 gives no wantPlayback.
+    request_.playback = bool(cb_.wantPlayback);
     nextAttempt_ = hooks_.clock();   // the first attempt at once
     started_ = true;
     if (!hooks_.manual) thread_ = std::thread([this] { threadMain(); });
@@ -200,7 +213,7 @@ void AlsaBackend::attempt() {
     std::string why;
     AlsaPcm::Status st = pcm_->open(request_, got, why);
     if (st != AlsaPcm::Status::Ok) { fail(st, why.c_str()); return; }
-    if (!sameSetup(got, setup_)) {
+    if (!sameSetup(got, setup_, request_.playback)) {
         // The description (and with it the segment) is fixed: a device that now opens differently is not served.
         fail(AlsaPcm::Status::Failed, "the device's streams changed since bridged first opened it (restart bridged)");
         return;
@@ -209,13 +222,18 @@ void AlsaBackend::attempt() {
     if (st != AlsaPcm::Status::Ok) { fail(st, "starting the streams"); return; }
 
     const double now = hooks_.clock();
+    playbackOpen_ = got.playback.channels > 0;
     running_ = true;
     streamStart_ = lastData_ = now;
-    logf("streaming: %s, capture %d ch%s%d ch %s at %.0f Hz, period %d frames, buffer %d%s%s", desc_.name.c_str(),
-         setup_.capture.channels, setup_.playback.channels ? ", playback " : "", setup_.playback.channels,
-         sampleFormatName(setup_.capture.format), setup_.rate, setup_.period_frames, setup_.buffer_frames,
-         setup_.playback.channels ? (setup_.linked ? ", linked" : ", not linked") : "",
-         attempts_.load() > 1 ? " (after failed attempts)" : "");
+    char play[64] = "";
+    if (playbackOpen_)
+        snprintf(play, sizeof play, ", playback %d ch, %s", got.playback.channels,
+                 got.linked ? "linked" : "not linked");
+    else if (setup_.playback.channels > 0)
+        snprintf(play, sizeof play, ", playback not opened (unused)");
+    logf("streaming: %s, capture %d ch %s at %.0f Hz, period %d frames, buffer %d%s%s", desc_.name.c_str(),
+         setup_.capture.channels, sampleFormatName(setup_.capture.format), setup_.rate, setup_.period_frames,
+         setup_.buffer_frames, play, attempts_.load() > 1 ? " (after failed attempts)" : "");
     lastLogged_ = -1;
     if (!connected_) {
         connected_ = true;
@@ -263,14 +281,29 @@ bool AlsaBackend::handle(AlsaPcm::Status st, const char* what) {
 }
 
 void AlsaBackend::io(bool may_wait) {
-    AlsaPcm::Status st = pcm_->wait(may_wait ? kWaitMs : 0);
-    if (st == AlsaPcm::Status::Again) {
-        if (hooks_.clock() - lastData_ > kStallSeconds) fail(AlsaPcm::Status::Failed, "no capture data for 2 s");
+    const AlsaPcm::Status ready = pcm_->wait(may_wait ? kWaitMs : 0);
+    if (ready != AlsaPcm::Status::Ok && ready != AlsaPcm::Status::Again) {
+        handle(ready, "waiting for capture");
         return;
     }
-    if (st != AlsaPcm::Status::Ok) { handle(st, "waiting for capture"); return; }
+    const bool gotData = ready == AlsaPcm::Status::Ok && readRounds();
+    if (!running_.load(std::memory_order_relaxed) || gotData) return;   // an error closed it, or data came
+    // Nothing came: whether wait() timed out or said ready and read() then gave nothing (review F2), the stall rule
+    // applies, and the thread does not spin on a ready-but-empty capture.
+    if (hooks_.clock() - lastData_ > kStallSeconds) {
+        fail(AlsaPcm::Status::Failed, "no capture data for 2 s");
+        return;
+    }
+    if (may_wait && ready == AlsaPcm::Status::Ok) {
+        std::unique_lock<std::mutex> l(waitMutex_);
+        wake_.wait_for(l, std::chrono::milliseconds(kEmptyReadPauseMs), [this] { return stopping_.load(); });
+    }
+}
 
-    const int cch = setup_.capture.channels, pch = setup_.playback.channels;
+bool AlsaBackend::readRounds() {
+    AlsaPcm::Status st;
+    bool any = false;
+    const int cch = setup_.capture.channels, pch = playbackOpen_ ? setup_.playback.channels : 0;
     // A few periods at most per round, so that stop() is seen soon even on a PCM that never runs dry (null).
     for (int round = 0; round < 4; ++round) {
         int got = 0;
@@ -278,7 +311,8 @@ void AlsaBackend::io(bool may_wait) {
         bool hw = false;
         st = pcm_->read(inBytes_.data(), setup_.period_frames, got, now, hw);
         if (st == AlsaPcm::Status::Again || (st == AlsaPcm::Status::Ok && got <= 0)) break;
-        if (st != AlsaPcm::Status::Ok) { handle(st, "reading capture"); return; }
+        if (st != AlsaPcm::Status::Ok) { handle(st, "reading capture"); return any; }
+        any = true;
         lastData_ = hooks_.clock();
         (hw ? hwStamps_ : fallbackStamps_).fetch_add(1, std::memory_order_relaxed);
         decodeSamples(setup_.capture.format, inBytes_.data(), inFrames_.data(), size_t(got) * size_t(cch));
@@ -293,14 +327,21 @@ void AlsaBackend::io(bool may_wait) {
             st = pcm_->write(outBytes_.data(), got, written);
             // Again (playback full): those frames are dropped; capture is the clock, playback follows it.
             if (st != AlsaPcm::Status::Ok && st != AlsaPcm::Status::Again) {
-                if (!handle(st, "writing playback")) return;
+                handle(st, "writing playback");
                 break;
             }
         }
     }
+    return any;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+
+unsigned chooseAlsaRate(const std::function<bool(unsigned)>& offered) {
+    for (unsigned r : {48000u, 96000u, 88200u, 64000u, 44100u, 32000u, 24000u, 22050u, 16000u, 11025u, 8000u})
+        if (offered(r)) return r;
+    return 0;
+}
 
 AlsaPcm::Request alsaRequest(Profile p) {
     AlsaPcm::Request r;
