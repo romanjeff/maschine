@@ -54,13 +54,19 @@ void DriftLoop::setPhase(Phase p, double now) {
 }
 
 void DriftLoop::anchor(double now, bool forwardOnly) {
-    // W at the newest device frame as it stands; those frames were resampled with ratio_ already.
+    // W at the end of the newest transfer. That transfer is resampled with ratio_ (the value read after the
+    // onDevice() that reported it), whether the caller did so before this restart or does so after it: so a restart
+    // keeps ratio_, and the new rate's ratio applies from the next onDevice(). Changing it here would move the start
+    // of a transfer not yet resampled (writePosition() of its first frame) back by n * (new - old) frames.
     const double oldPos = basePos_ + double(devFrame_ - baseFrame_) * ratio_;
     baseFrame_ = devFrame_;
     const double wanted = target_ + masTimeToFrame(devFrameToTime(double(baseFrame_)));
-    // Forward only and by whole frames, as in resyncToTarget().
-    basePos_ = forwardOnly ? oldPos + std::max(0.0, std::round(wanted - oldPos)) : std::round(wanted);
-    ratio_ = masRate_ / devRate_;
+    if (forwardOnly) {
+        basePos_ = oldPos + std::max(0.0, std::round(wanted - oldPos));   // forward, whole frames, as resyncToTarget()
+    } else {
+        basePos_ = std::round(wanted);
+        ratio_ = masRate_ / devRate_;   // nothing resampled yet
+    }
     err_ = estimatedError();
     ++epoch_;
     setPhase(Phase::Boot, now);
@@ -181,9 +187,13 @@ void DriftLoop::checkMaschineRate(ClockSample s) {
 }
 
 FrameIndex DriftLoop::writeIndexFor(FrameIndex device_frame) const {
+    return FrameIndex(std::llround(writePosition(device_frame)));
+}
+
+double DriftLoop::writePosition(FrameIndex device_frame) const {
     assert(phase_ != Phase::Waiting && "writeIndexFor() before both clocks were seen");
-    if (phase_ == Phase::Waiting) return 0;
-    return FrameIndex(std::llround(basePos_ + double(device_frame - baseFrame_) * ratio_));
+    if (phase_ == Phase::Waiting) return 0.0;
+    return basePos_ + double(device_frame - baseFrame_) * ratio_;
 }
 
 void DriftLoop::resyncToTarget() {

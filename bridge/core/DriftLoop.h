@@ -5,6 +5,11 @@
 //  - A clock sample (now, frame): at time `now` (seconds, any one time base shared by both clocks) the clock's
 //    frame counter stood at `frame`. onDevice() gets one after each USB transfer or ALSA period, with `frame` the
 //    count of device frames delivered so far (the next frame's index); onMaschine() one per Maschine block.
+//  - The caller's sequence for one transfer of device frames [F_prev, F) (F_prev = F of the previous report):
+//        loop.onDevice({now, F});                       // reports [F_prev, F): these frames exist now
+//        resampler.process(frames, F - F_prev, out, cap, loop.ratio(), &used);
+//        ring.write(loop.writeIndexFor(F_prev) ..., out, produced);   // or continue the contiguous output stream
+//    writeIndexFor(F) is where the NEXT transfer starts. Maschine samples may arrive anywhere in between.
 //  - t_d: the moment the device clock reaches device frame d, on that time base.
 //  - M(t): Maschine's frame counter at time t, real-valued.
 //  - The delay of device frame d:  delay(d) = writeIndexFor(d) - M(t_d), in Maschine frames.
@@ -41,15 +46,20 @@
 //    B is the tune value, to re-acquire quickly without disturbing the period. W is not moved; the caller sees the
 //    underrun and calls resyncToTarget().
 //  - Maschine rate: an input, never inferred. setMaschineRate() passes the rate Maschine publishes (ClockShare,
-//    Task 4). A change of that value is the only thing that restarts the loop: at the next onMaschine() the Maschine
-//    DLL resets at the new rate, W is re-anchored forward only (below), the phase goes back to boot (locked() false)
+//    Task 4, publishes rate and frame together in each sample; the first sample carrying a new rate is the first
+//    block at that rate). Call setMaschineRate() with that sample's rate BEFORE onMaschine() of that sample. A change
+//    of the value is the only thing that restarts the loop: that onMaschine() resets the Maschine DLL on its sample
+//    at the new period, before and instead of the discontinuity check (so the step in period is never mistaken for
+//    a stall), W is re-anchored forward only (below), the phase goes back to boot (locked() false)
 //    and epoch() goes up. The rate measured from raw samples (windows of >= 0.25 s) is only a cross-check:
 //    implausibleMaschineClock() is true after two windows in a row more than 1 % off the published rate. One bad
 //    window is normal: a stall of Maschine (its counter frozen for 20 ms) makes one 0.25 s window read 8 % slow.
 //  - W never moves backward (readers are not safe against rewrites): a re-anchor after a restart and a re-sync both
-//    move W forward by whole frames or not at all. When the delay is above the target (Maschine stalled with its
+//    move W forward by whole frames or not at all. A restart keeps ratio(): the newest transfer is resampled with
+//    the ratio read after its onDevice(), whether before or after the restart, and W already counts it at that
+//    ratio; the new rate's ratio starts with the next onDevice(). When the delay is above the target (Maschine stalled with its
 //    counter frozen, or the restart's estimate was below the old W), the ratio slews it back, at most 1000 ppm, about
-//    48 frames per second of delay at 48 kHz: a 20 ms Maschine stall takes about 20-25 s to absorb.
+//    48 frames per second of delay at 48 kHz: a 20 or 22 ms Maschine stall takes 26-27 s (driftloop_test).
 //  - epoch() counts discontinuities of W the engine must know about: the first anchor, every restart, every
 //    resyncToTarget().
 #pragma once
@@ -68,14 +78,15 @@ public:
     DriftLoop(double device_rate, double maschine_rate, int target_delay_frames);
     void onDevice(ClockSample s);             // after each USB transfer or ALSA period
     void onMaschine(ClockSample s);           // from ClockShare (Task 4)
-    // The rate Maschine publishes. Call it with every onMaschine() (or whenever it is read); a value different
-    // from the current one restarts the loop at the next onMaschine(). Before the first onMaschine() it only
+    // The rate Maschine publishes, called before onMaschine() with the rate of that same sample (see above); a value
+    // different from the current one restarts the loop in that onMaschine(). Before the first onMaschine() it only
     // replaces the constructor's rate. Non-positive values are ignored.
     void setMaschineRate(double rate);
     double ratio() const { return ratio_; }   // for the Resampler: Maschine frames per device frame
     // Where device frame d lands in Maschine frames, for d at or after the first frame of the newest transfer.
     // Valid once both clocks have been seen (anchored()); 0 before, and a failed assert in a debug build.
-    FrameIndex writeIndexFor(FrameIndex device_frame) const;
+    FrameIndex writeIndexFor(FrameIndex device_frame) const;   // writePosition() rounded to a whole frame
+    double writePosition(FrameIndex device_frame) const;       // W(device_frame) exactly, for checks and tests
     bool locked() const { return phase_ == Phase::Run; }   // after the boot and tuning periods
     // After an underrun: the write position jumps forward so that the delay is the target again. Never backward
     // (readers are not safe against rewrites), so it never makes the delay larger than the target. The ratio is

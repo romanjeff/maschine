@@ -36,21 +36,32 @@ struct Sim {
     SimClock dev, mas;
     double lost = 0.0;        // device frames that were never reported (a stall): reported frame d is true d + lost
     FrameIndex devNext = 0, masNext = 0;
-    std::mt19937_64 rng{20261217};
+    std::mt19937_64 rng;
     std::normal_distribution<double> jitter{0.0, kJitter};
     DriftLoop loop;
     double now = 0.0;
     bool deviceStalled = false;
     double published;         // the Maschine rate ClockShare publishes, passed with every Maschine sample
+    int devBlock = 48;        // device frames per transfer
+    // The caller's order. false: onDevice(), resample (f()), then later Maschine samples. true: the Maschine samples
+    // due before the next transfer arrive between onDevice() and the resample.
+    bool maschineBeforeResample = false;
 
-    Sim(double devPpm, double masRate)
-        : dev{kDeviceRate * (1.0 + devPpm * 1e-6), 0.0123}, mas{masRate, 0.0},
+    Sim(double devPpm, double masRate, uint64_t seed = 20261217)
+        : dev{kDeviceRate * (1.0 + devPpm * 1e-6), 0.0123}, mas{masRate, 0.0}, rng(seed),
           loop(kDeviceRate, masRate, kTarget), published(masRate) {}
 
     double devTime(FrameIndex d) const { return dev.timeOf(double(d) + lost); }
     // The delay of reported device frame d, as DriftLoop.h defines it.
     double delayOf(FrameIndex d) const { return double(loop.writeIndexFor(d)) - mas.frameAt(devTime(d)); }
-    FrameIndex lastDevice() const { return devNext - 48; }
+    FrameIndex lastDevice() const { return devNext - devBlock; }   // the frame count of the newest report
+
+    void maschineSample(double tm) {
+        now = tm;
+        loop.setMaschineRate(published);
+        loop.onMaschine({tm + jitter(rng), masNext});
+        masNext += 128;
+    }
 
     // Runs both clocks until true time `end`; after each device report, calls f().
     template <class F> void runUntil(double end, F&& f) {
@@ -59,16 +70,18 @@ struct Sim {
             if (td <= tm) {
                 if (td > end) break;
                 now = td;
-                if (deviceStalled) { lost += 48; continue; }   // frames that never arrive
+                if (deviceStalled) { lost += devBlock; continue; }   // frames that never arrive
                 loop.onDevice({td + jitter(rng), devNext});
-                devNext += 48;
+                devNext += devBlock;
+                if (maschineBeforeResample) {
+                    const double next = std::fmin(devTime(devNext), end);
+                    while (mas.timeOf(double(masNext)) <= next) maschineSample(mas.timeOf(double(masNext)));
+                    now = td;
+                }
                 f();
             } else {
                 if (tm > end) break;
-                now = tm;
-                loop.setMaschineRate(published);
-                loop.onMaschine({tm + jitter(rng), masNext});
-                masNext += 128;
+                maschineSample(tm);
             }
         }
     }
@@ -267,6 +280,47 @@ static void maschineStallIsNotARateChange() {
     }
 }
 
+// The caller resamples each transfer [F_prev, F) right after onDevice(F) reported it, with ratio(), and writes it
+// from writeIndexFor(F_prev). Across a published rate change (both directions), with 48- and 256-frame transfers and
+// with the restart's Maschine sample arriving after or before that resample, no transfer may start below the end
+// of the one before: start >= previous start + n * ratio used - 0.5, on the exact positions (writePosition()).
+// Whether a restart's forward jump hides an overlap depends on the jitter, so each case runs with 8 seeds.
+static void transfersNeverOverlapAcrossRestart() {
+    for (auto rates : {std::pair{48000.0, 44100.0}, std::pair{44100.0, 48000.0}}) {
+        for (int block : {48, 256}) {
+            for (bool between : {false, true}) {
+                double worst = -1e9;
+                for (uint64_t seed = 1; seed <= 8; ++seed) {
+                    Sim s(0.0, rates.first, seed);
+                    s.devBlock = block;
+                    s.maschineBeforeResample = between;
+                    CHECK(s.runUntilLocked(15.0));
+                    double prevEnd = 0.0;
+                    bool started = false;
+                    auto resample = [&] {
+                        const double start = s.loop.writePosition(s.lastDevice() - block);
+                        if (started) worst = std::fmax(worst, prevEnd - start);
+                        prevEnd = start + block * s.loop.ratio();
+                        started = true;
+                    };
+                    s.runUntil(s.now + 2.0, resample);
+                    const double changeAt = s.now + 0.0005;
+                    s.mas.changeRate(changeAt, rates.second);
+                    s.masNext = FrameIndex(std::ceil(s.mas.frameAt(changeAt) / 128.0)) * 128;
+                    s.published = rates.second;
+                    const uint32_t epoch = s.loop.epoch();
+                    s.runUntil(changeAt + 3.0, resample);
+                    CHECK(s.loop.epoch() == epoch + 1);
+                }
+                printf("transfersNeverOverlapAcrossRestart: %.0f -> %.0f Hz, %3d-frame transfers, Maschine sample %s "
+                       "the resample: worst overlap %+.3f frames over 8 seeds\n", rates.first, rates.second, block,
+                       between ? "before" : "after ", worst);
+                CHECK(worst <= 0.5);
+            }
+        }
+    }
+}
+
 int main() {
     driftLoopHoldsDelay();
     underrunResyncsToSameDelay();
@@ -274,6 +328,7 @@ int main() {
     ratioIsClamped();
     maschineStallIsNotARateChange();
     unpublishedRateChangeIsOnlyFlagged();
+    transfersNeverOverlapAcrossRestart();
     printf("driftloop_test: %d failed\n", checkFailures);
     return checkExit();
 }
