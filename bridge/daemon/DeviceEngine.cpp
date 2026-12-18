@@ -206,7 +206,10 @@ void DeviceEngine::applyClockSamples() {
             // rate. The margin is what is left of the delay at the new rate, so that an underrun is still caught
             // (e < -margin) before a reader can find a block incomplete.
             lookahead_ = int(std::ceil(resampler_->delayFrames() * rate_ / devRate_));
-            const int need = int(std::ceil(target_ * rate_ / startRate_)) + lookahead_;
+            // The target is a block plus a transfer: the transfer's share is time and grows at a higher rate, the
+            // block is Maschine's frames and does not shrink at a lower one, so the need never drops below the
+            // frames the target was set to.
+            const int need = std::max(target_, int(std::ceil(target_ * rate_ / startRate_))) + lookahead_;
             margin_ = std::max(0, delay_ - need);
         }
         loop_.setMaschineRate(it.rate);
@@ -227,8 +230,10 @@ void DeviceEngine::onCaptured(const float* frames, int count, double now) {
         state = 4;   // nothing written at a rate the readers cannot follow
     } else if (!anchoredBefore || !loop_.anchored()) {
         // Not placed yet. If the loop anchored in this onDevice(), it did so at the end of this transfer (the first
-        // report only seeds the device clock): the next transfer is the first one placed.
-        state = 1;
+        // report only seeds the device clock): the next transfer is the first one placed. After a restart (a fresh
+        // loop) this is one transfer of silence, not a new start: ruling 20 keeps the header running, since a
+        // reader would fade out for a whole transfer (5.3 ms at 256 frames) on a state of 1.
+        state = everLocked_ ? 2 : 1;
     } else {
         place(frames, count, first);
         // Ruling 20: only the stream's first start waits for the lock; a restart later (rate change, Maschine
@@ -245,6 +250,13 @@ void DeviceEngine::onCaptured(const float* frames, int count, double now) {
     uint32_t cur = st.load(std::memory_order_acquire);
     while (connected_.load(std::memory_order_acquire) &&
            !st.compare_exchange_weak(cur, state, std::memory_order_acq_rel, std::memory_order_acquire)) {
+    }
+    // ABA: connection(false) can clear connected_ and store 3 between our load and a compare-exchange that then
+    // succeeds because the state went back to `cur` meanwhile. If connected_ is false now, give "not connected" back
+    // (only if nobody has changed the state since our store).
+    if (!connected_.load(std::memory_order_acquire)) {
+        uint32_t mine = state;
+        st.compare_exchange_strong(mine, 3u, std::memory_order_acq_rel, std::memory_order_acquire);
     }
     beat(now);
 }
@@ -292,7 +304,7 @@ void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
         // whole index of the exact position).
         const FrameIndex before = std::llround(outExact_);
         outExact_ += start - nextStart_;
-        discontinuity = std::llround(outExact_) != before;
+        discontinuity = discontinuity || std::llround(outExact_) != before;
     }
     nextStart_ = start + double(count - skip) * ratio;
     if (discontinuity) {

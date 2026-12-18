@@ -54,7 +54,7 @@
 // Header state (ruling 19, ruling 20):
 //  1 starting, until the drift loop first locks after start();
 //  2 running, from then on, also while the loop tunes again after a restart (rate change, Maschine restart,
-//    unsupported rate gone), which keeps writing audio;
+//    unsupported rate gone), which keeps writing audio, and over the one transfer a fresh loop needs to anchor;
 //  3 not connected, from connection(false) until the first transfer after connection(true); a transfer arriving in
 //    between does not change it; the clock thread keeps the heartbeat fresh meanwhile;
 //  4 rate not supported: a published Maschine rate other than 44100 or 48000; nothing is written; back at a

@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <random>
 #include <thread>
@@ -94,12 +95,37 @@ private:
     std::vector<float> buf_;
 };
 
+// Passes another back end's callbacks on and calls `after` right after every captured() returns: a test sees the
+// engine's state after each transfer, not only after a whole block's worth (advanceTo() delivers several at once).
+class ProbeBackend : public Backend {
+public:
+    ProbeBackend(Backend& inner, std::function<void()> after) : inner_(inner), after_(std::move(after)) {}
+    DeviceDescription describe() const override { return inner_.describe(); }
+    bool start(Callbacks cb, std::string& why) override {
+        Callbacks mine = cb;
+        mine.captured = [this, cb](const float* frames, int count, double now) {
+            cb.captured(frames, count, now);
+            after_();
+        };
+        return inner_.start(mine, why);
+    }
+    void stop() override { inner_.stop(); }
+
+private:
+    Backend& inner_;
+    std::function<void()> after_;
+};
+
 struct Rig {
     TempDir dir;
     DeviceDescription desc;
     double devPpm;
     std::unique_ptr<SimBackend> sim;
     std::unique_ptr<Backend> wrapper;   // CopyChannelBackend, if any
+    std::unique_ptr<Backend> probe;     // ProbeBackend around the one above
+    // The header state after every transfer: once it has been running (2), how many transfers left it at 1.
+    bool wasRunning = false;
+    long startingAfterRunning = 0, transfersSeen = 0;
     std::unique_ptr<Segment> seg;
     std::unique_ptr<DeviceEngine> engine;
     SimClock mas;
@@ -128,6 +154,13 @@ struct Rig {
             sim = std::make_unique<SimBackend>(desc, devPpm, 0.5, transfer, 1, true);
             backend = sim.get();
         }
+        probe = std::make_unique<ProbeBackend>(*backend, [this] {
+            const uint32_t st = seg->header().state.load();
+            ++transfersSeen;
+            if (st == 2) wasRunning = true;
+            if (wasRunning && st == 1) ++startingAfterRunning;
+        });
+        backend = probe.get();
         SegmentLayout l;
         l.rate = masRate;
         l.device_name = desc.name;
@@ -436,9 +469,11 @@ static void unplugFadesAndReplugResumesSameDelay() {
 // with libsamplerate ramping the ratio across the output room it was -0.7 frames at 48 and -9.5 at 256; with no ramp
 // but the input inside the resampler converted at the new ratio, +2.0 and +2.3 (review round 1).
 static void maschineRateChangeRelocks() {
-    for (int transfer : {48, 256}) {
-        const int target = kBlock + int(std::ceil(transfer * 44100.0 / kDevRate));   // block + transfer
-        Rig r(device({source("Main", 1)}), {0}, -100.0, 44100.0, 20.0, false, target, transfer);
+    struct Case { double from, to; int transfer; };
+    for (const Case& c : {Case{44100.0, 48000.0, 48}, Case{44100.0, 48000.0, 256}, Case{48000.0, 44100.0, 48}}) {
+        const int transfer = c.transfer;
+        const int target = kBlock + int(std::ceil(transfer * c.from / kDevRate));   // block + transfer
+        Rig r(device({source("Main", 1)}), {0}, -100.0, c.from, 20.0, false, target, transfer);
         BridgeClient client(r.dir.path, r.dir.path);
         client.attach(r.desc.serial);
         float buf[kBlock];
@@ -450,9 +485,9 @@ static void maschineRateChangeRelocks() {
             if (t > 10.0) before.add(r, b);
         });
         const double changeAt = r.now;
-        r.mas.changeRate(changeAt, 48000.0 * (1.0 + 20e-6));
+        r.mas.changeRate(changeAt, c.to * (1.0 + 20e-6));
         r.realignBlocks();
-        r.published = 48000.0;
+        r.published = c.to;
         double lastBad = changeAt, relockedAt = -1.0;
         bool stayedRunning = true, unlocked = false;
         DelayFit late;
@@ -471,14 +506,17 @@ static void maschineRateChangeRelocks() {
         });
         const DeviceEngine::Stats st = r.engine->stats();
         const double offset = late.mean() - before.mean();
-        printf("maschineRateChangeRelocks: %3d-frame transfers, fixed delay %d frames: header running throughout %s; "
-               "output back %.1f ms after the change; loop locked again after %.1f s; delay error before %+.2f, 10-30 s "
-               "after %+.2f frames: offset left by the change %+.2f frames; worst %.2f, %ld fits, %ld incomplete; "
-               "header rate %u; overlap %llu, resyncs %llu\n", transfer, r.delay, stayedRunning ? "yes" : "no",
+        printf("maschineRateChangeRelocks: %.1f -> %.1f kHz, %3d-frame transfers, fixed delay %d frames: header "
+               "running throughout %s (after every one of %ld transfers: %ld at starting); output back %.1f ms after the "
+               "change; loop locked again after %.1f s; delay error before %+.2f, 10-30 s after %+.2f frames: offset "
+               "left by the change %+.2f frames; worst %.2f, %ld fits, %ld incomplete; header rate %u; overlap %llu, "
+               "resyncs %llu\n", c.from / 1e3, c.to / 1e3, transfer, r.delay, stayedRunning ? "yes" : "no",
+               r.transfersSeen, r.startingAfterRunning,
                (lastBad - changeAt) * 1e3, relockedAt - changeAt, before.mean(), late.mean(), offset, late.worst,
                late.fits, late.incomplete, r.seg->header().rate, (unsigned long long)st.overlapFrames,
                (unsigned long long)st.resyncs);
         CHECK(stayedRunning);
+        CHECK(r.startingAfterRunning == 0);
         CHECK(lastBad - changeAt < 1.0);
         CHECK(unlocked && relockedAt > 0.0 && relockedAt - changeAt < 15.0);
         CHECK(before.ok(1000) && late.ok(1000));
@@ -487,7 +525,7 @@ static void maschineRateChangeRelocks() {
         // input still in the resampler lands right; what that puts below the written frames (muted anyway) is
         // dropped, never rewritten.
         CHECK(st.overlapFrames <= 3 && st.resyncs == 0);
-        CHECK(r.seg->header().rate == 48000);
+        CHECK(r.seg->header().rate == uint32_t(c.to));
     }
 }
 
@@ -544,6 +582,7 @@ static void unsupportedRateShowsState() {
     CHECK(stillUnsupported);
     CHECK(frozen);
     CHECK(runningAt > 0.0 && runningAt - backAt < 0.01);   // ruling 20: no new wait for lock
+    CHECK(r.startingAfterRunning == 0);                     // not one transfer at starting on the way back
     CHECK(incompleteAfter1s == 0);
     CHECK(late.ok(1000));
     CHECK(st.restarts == 1);
@@ -591,10 +630,13 @@ static void maschineStallRecoversWithinSeconds() {
 // simply goes on (a seed that matches time), and the same pid with its counter jumping 2 s forward without a pause:
 // each one restart, forward only.
 static void maschineRestartIsForwardOnly() {
-    struct Case { bool newPid; double pause, extra; const char* name; };
-    for (const Case& c : {Case{true, 1.0, 2.0, "new pid, counter 2 s ahead"}, Case{true, 1.0, 0.0, "new pid, counter on time"},
-                          Case{false, 0.0, 2.0, "same pid, counter jumps 2 s"}}) {
-        Rig r(device({source("Main", 1)}), {0}, -80.0, 44100.0, 10.0);
+    struct Case { bool newPid; double pause, extra; int transfer; const char* name; };
+    for (const Case& c : {Case{true, 1.0, 2.0, 48, "new pid, counter 2 s ahead"},
+                          Case{true, 1.0, 0.0, 48, "new pid, counter on time"},
+                          Case{false, 0.0, 2.0, 48, "same pid, counter jumps 2 s"},
+                          Case{false, 0.0, 2.0, 256, "same pid, counter jumps 2 s, 256-frame transfers"}}) {
+        const int target = kBlock + int(std::ceil(c.transfer * 44100.0 / kDevRate));
+        Rig r(device({source("Main", 1)}), {0}, -80.0, 44100.0, 10.0, false, target, c.transfer);
         CHECK(r.runUntilRunning(15.0));
         r.runUntil(15.0);
         if (c.pause > 0.0) {
@@ -620,13 +662,15 @@ static void maschineRestartIsForwardOnly() {
             if (t > restartAt + 10.0) late.add(r, b);
         });
         const DeviceEngine::Stats st = r.engine->stats();
-        printf("maschineRestartIsForwardOnly: %s: restarts %llu, header running throughout %s, loop locked again "
-               "after %.1f s; %ld incomplete blocks from 10 ms after the restart; from 10 s: %ld blocks fitted, worst "
-               "delay error %.2f frames; overlap %llu frames\n", c.name, (unsigned long long)st.restarts,
-               stayedRunning ? "yes" : "no", relockedAt - restartAt, incompleteAcross, late.fits, late.worst,
+        printf("maschineRestartIsForwardOnly: %s: restarts %llu, header running throughout %s (after every one of %ld "
+               "transfers: %ld at starting), loop locked again after %.1f s; %ld incomplete blocks from 10 ms after the "
+               "restart; from 10 s: %ld blocks fitted, worst delay error %.2f frames; overlap %llu frames\n", c.name,
+               (unsigned long long)st.restarts, stayedRunning ? "yes" : "no", r.transfersSeen,
+               r.startingAfterRunning, relockedAt - restartAt, incompleteAcross, late.fits, late.worst,
                (unsigned long long)st.overlapFrames);
         CHECK(st.restarts == 1);
         CHECK(stayedRunning);
+        CHECK(r.startingAfterRunning == 0);
         CHECK(unlocked && relockedAt > 0.0 && relockedAt - restartAt < 15.0);
         CHECK(incompleteAcross == 0);
         CHECK(late.ok(1000));
