@@ -71,6 +71,48 @@ static void invalidRatioIsAnError() {
     CHECK(used == 0);
 }
 
+// Every call converts with the ratio of that call, whatever output room it is given (DriftLoop's write position
+// assumes it). Ratio steps 44.1/48 -> 48/44.1 -> 1 -> 44.1/48, 200 calls of 48 frames each, with room for just the
+// call's output and with room for 4096 frames: from the 50th call of each step on (the lookahead has settled), each
+// call makes n * ratio frames to within 1.5, and the 150 calls together n * ratio * 150 to within 2. libsamplerate
+// alone ramps from the last ratio across the room it is given, so with 4096 frames of room its ratio would trail by
+// about 90 calls (Task 6 review).
+static void outputFollowsEachCallsRatio() {
+    const int n = 48;
+    const double ratios[] = {kDown, 1.0 / kDown, 1.0, kDown};
+    for (int roomKind = 0; roomKind < 2; ++roomKind) {
+        Resampler r(2, kFastest);
+        std::vector<float> in(size_t(n) * 2), out(size_t(4096) * 2);
+        uint32_t rnd = 7;
+        double worstCall = 0.0, worstSum = 0.0;
+        long frame = 0;
+        for (double ratio : ratios) {
+            double sum = 0.0;
+            for (int call = 0; call < 200; ++call) {
+                for (int i = 0; i < n; ++i, ++frame) {   // a sine plus a little noise
+                    rnd = rnd * 1664525u + 1013904223u;
+                    const float x = float(0.5 * std::sin(2.0 * M_PI * 440.0 * double(frame) / 48000.0)) +
+                                    float(int32_t(rnd)) / 2147483648.0f * 0.01f;
+                    in[size_t(i) * 2] = in[size_t(i) * 2 + 1] = x;
+                }
+                const int room = roomKind == 0 ? int(std::ceil(n * ratio)) + 4 : 4096;
+                int used = 0;
+                const int got = r.process(in.data(), n, out.data(), room, ratio, &used);
+                CHECK(got >= 0 && used == n);
+                if (call >= 50) {
+                    worstCall = std::fmax(worstCall, std::fabs(got - n * ratio));
+                    sum += got - n * ratio;
+                }
+            }
+            worstSum = std::fmax(worstSum, std::fabs(sum));
+        }
+        printf("resampler: output per call against n * ratio, room %s: worst call %.2f frames, worst 150-call sum "
+               "%.2f frames\n", roomKind == 0 ? "n * ratio + 4" : "4096", worstCall, worstSum);
+        CHECK(worstCall <= 1.5);
+        CHECK(worstSum <= 2.0);
+    }
+}
+
 // Microseconds per 128-frame output block for `ch` channels; the best of 3 timed runs. Fed as bridged will: each
 // call gets the input for one output block (128 / ratio frames, the fraction carried) and room for all its output.
 static double benchOne(int ch) {
@@ -119,6 +161,7 @@ int main() {
     delayIsMeasured();
     channelsStayAlignedAndCounted();
     invalidRatioIsAnError();
+    outputFollowsEachCallsRatio();
     bench();
     printf("resampler_bench_test: %d failed\n", checkFailures);
     return checkExit();

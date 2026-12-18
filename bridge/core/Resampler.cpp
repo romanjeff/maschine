@@ -63,7 +63,8 @@ int Resampler::process(const float* in, int in_frames, float* out, int out_capac
     d.output_frames = out_capacity;
     d.src_ratio = ratio;
     d.end_of_input = 0;
-    if (src_process(state_, &d) != 0) {
+    // No ramp from the previous call's ratio (see Resampler.h): the whole call converts at `ratio`.
+    if (src_set_ratio(state_, ratio) != 0 || src_process(state_, &d) != 0) {
         *used = 0;
         return -1;
     }

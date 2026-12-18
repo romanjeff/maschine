@@ -115,17 +115,17 @@ struct Rig {
 
     // copyChannel: the device is a mono sine copied into every channel of `d`.
     Rig(DeviceDescription d, std::vector<int> inUse, double devPpm_, double masRate, double masPpm,
-        bool copyChannel = false, int target = kTargetLow)
+        bool copyChannel = false, int target = kTargetLow, int transfer = kTransfer)
         // Maschine has been running for a while: its counter is well above 0 (frames below 0 do not exist in a ring).
         : desc(std::move(d)), devPpm(devPpm_), mas{masRate * (1.0 + masPpm * 1e-6), 0.0123, 1.0e6}, published(masRate) {
         Backend* backend;
         if (copyChannel) {
             sim = std::make_unique<SimBackend>(device({source("Mono", 1)}, desc.serial.c_str()), devPpm, 0.5,
-                                               kTransfer, 1, true);
+                                               transfer, 1, true);
             wrapper = std::make_unique<CopyChannelBackend>(desc, *sim);
             backend = wrapper.get();
         } else {
-            sim = std::make_unique<SimBackend>(desc, devPpm, 0.5, kTransfer, 1, true);
+            sim = std::make_unique<SimBackend>(desc, devPpm, 0.5, transfer, 1, true);
             backend = sim.get();
         }
         SegmentLayout l;
@@ -211,14 +211,16 @@ static double worse(double worst, double e) { return std::isnan(e) ? INFINITY : 
 // so that a check on `worst` can never pass on no data. A NaN fit counts as infinitely wrong.
 struct DelayFit {
     long fits = 0, incomplete = 0;
-    double worst = 0.0;
+    double worst = 0.0, sum = 0.0;
     void add(Rig& r, FrameIndex b) {
         std::vector<float> blk;
         if (!r.readBlock(0, b, blk)) { ++incomplete; return; }
         const double e = r.phaseError(blk.data(), 1, kBlock, b, freqOf(0));
         worst = worse(worst, e);
+        sum += e;
         ++fits;
     }
+    double mean() const { return fits ? sum / double(fits) : NAN; }
     bool ok(long minFits) const { return fits >= minFits && incomplete == 0 && worst <= 8.0; }
 };
 
@@ -426,43 +428,72 @@ static void unplugFadesAndReplugResumesSameDelay() {
     CHECK(st.overlapFrames == 0);
 }
 
-// Review Focus 3: Maschine goes from 44.1 to 48 kHz and publishes it (counter going on). The engine restarts the loop
-// (state starting), locks again, and then holds the same fixed delay, now in 48 kHz frames; the output's phase
-// follows the 48 kHz counter, so there is no wrong-speed audio. Never a backward write.
+// Review Focus 3: Maschine goes from 44.1 to 48 kHz and publishes it (counter going on), with 48- and 256-frame
+// transfers. The loop restarts, but the header stays running (ruling 20) and the output resumes within 1 s: from then
+// on every block is complete, carries the sine and reads Ok through BridgeClient. The loop locks again and holds the
+// same fixed delay, now in 48 kHz frames: the delay measured from the output's phase 10-30 s after the change is
+// compared with the one before it. That offset is what a change leaves behind for good (the loop cannot see it):
+// with libsamplerate ramping the ratio across the output room it was -0.7 frames at 48 and -9.5 at 256; with no ramp
+// but the input inside the resampler converted at the new ratio, +2.0 and +2.3 (review round 1).
 static void maschineRateChangeRelocks() {
-    Rig r(device({source("Main", 1)}), {0}, -100.0, 44100.0, 20.0);
-    CHECK(r.runUntilRunning(15.0));
-    r.runUntil(15.0);
-    const double changeAt = r.now;
-    r.mas.changeRate(changeAt, 48000.0 * (1.0 + 20e-6));
-    r.realignBlocks();
-    r.published = 48000.0;
-    double startingAt = -1.0, runningAt = -1.0;
-    DelayFit late;
-    long incompleteAcross = 0;   // from 10 ms after the change: the stream never stops on its way through
-    std::vector<float> blk;
-    r.runUntil(changeAt + 30.0, [&](FrameIndex b, double t) {
-        if (startingAt < 0.0 && r.state() == 1) startingAt = t;
-        if (startingAt > 0.0 && runningAt < 0.0 && r.state() == 2) runningAt = t;
-        if (t > changeAt + 0.01 && !r.readBlock(0, b, blk)) ++incompleteAcross;
-        if (runningAt > 0.0 && t > runningAt + 5.0) late.add(r, b);
-    });
-    const DeviceEngine::Stats st = r.engine->stats();
-    printf("maschineRateChangeRelocks: starting %.1f ms after the change, running again after %.1f s; %ld incomplete "
-           "blocks from 10 ms after the change; from 5 s after running: %ld blocks fitted, %ld incomplete, worst delay "
-           "error %.2f frames; header rate %u; overlap %llu\n", (startingAt - changeAt) * 1e3, runningAt - changeAt,
-           incompleteAcross, late.fits, late.incomplete, late.worst, r.seg->header().rate,
-           (unsigned long long)st.overlapFrames);
-    CHECK(startingAt > 0.0 && startingAt - changeAt < 0.01);
-    CHECK(runningAt > 0.0 && runningAt - changeAt < 15.0);
-    CHECK(incompleteAcross == 0);
-    CHECK(late.ok(1000));
-    CHECK(st.overlapFrames == 0);
-    CHECK(r.seg->header().rate == 48000);
+    for (int transfer : {48, 256}) {
+        const int target = kBlock + int(std::ceil(transfer * 44100.0 / kDevRate));   // block + transfer
+        Rig r(device({source("Main", 1)}), {0}, -100.0, 44100.0, 20.0, false, target, transfer);
+        BridgeClient client(r.dir.path, r.dir.path);
+        client.attach(r.desc.serial);
+        float buf[kBlock];
+        float* out[1] = {buf};
+        CHECK(r.runUntilRunning(15.0));
+        DelayFit before;
+        r.runUntil(15.0, [&](FrameIndex b, double t) {
+            client.read(0, b, 0, out, 1, kBlock, ns(t));
+            if (t > 10.0) before.add(r, b);
+        });
+        const double changeAt = r.now;
+        r.mas.changeRate(changeAt, 48000.0 * (1.0 + 20e-6));
+        r.realignBlocks();
+        r.published = 48000.0;
+        double lastBad = changeAt, relockedAt = -1.0;
+        bool stayedRunning = true, unlocked = false;
+        DelayFit late;
+        std::vector<float> blk;
+        r.runUntil(changeAt + 30.0, [&](FrameIndex b, double t) {
+            stayedRunning = stayedRunning && r.state() == 2;
+            const DeviceEngine::Stats st = r.engine->stats();
+            unlocked = unlocked || !st.locked;
+            if (unlocked && relockedAt < 0.0 && st.locked) relockedAt = t;
+            const int got = client.read(0, b, 0, out, 1, kBlock, ns(t));
+            double energy = 0.0;
+            for (float v : buf) energy += double(v) * v;
+            const bool complete = r.readBlock(0, b, blk);
+            if (got != kBlock || !complete || std::sqrt(energy / kBlock) < 0.3) lastBad = t;   // the sine: rms 0.35
+            if (t > changeAt + 10.0) late.add(r, b);
+        });
+        const DeviceEngine::Stats st = r.engine->stats();
+        const double offset = late.mean() - before.mean();
+        printf("maschineRateChangeRelocks: %3d-frame transfers, fixed delay %d frames: header running throughout %s; "
+               "output back %.1f ms after the change; loop locked again after %.1f s; delay error before %+.2f, 10-30 s "
+               "after %+.2f frames: offset left by the change %+.2f frames; worst %.2f, %ld fits, %ld incomplete; "
+               "header rate %u; overlap %llu, resyncs %llu\n", transfer, r.delay, stayedRunning ? "yes" : "no",
+               (lastBad - changeAt) * 1e3, relockedAt - changeAt, before.mean(), late.mean(), offset, late.worst,
+               late.fits, late.incomplete, r.seg->header().rate, (unsigned long long)st.overlapFrames,
+               (unsigned long long)st.resyncs);
+        CHECK(stayedRunning);
+        CHECK(lastBad - changeAt < 1.0);
+        CHECK(unlocked && relockedAt > 0.0 && relockedAt - changeAt < 15.0);
+        CHECK(before.ok(1000) && late.ok(1000));
+        CHECK(std::fabs(offset) <= 2.0);
+        // At the step the engine moves its output back by lookahead * step (about 2 frames, see place()) so the
+        // input still in the resampler lands right; what that puts below the written frames (muted anyway) is
+        // dropped, never rewritten.
+        CHECK(st.overlapFrames <= 3 && st.resyncs == 0);
+        CHECK(r.seg->header().rate == 48000);
+    }
 }
 
 // Review Focus 3: a published rate other than 44100 or 48000 Hz: state 4 (rate not supported) and the rings stop
-// advancing, so nothing at a wrong speed is ever written. Back at 44.1 kHz: the stream restarts and runs again.
+// advancing, so nothing at a wrong speed is ever written. Back at 44.1 kHz: the stream restarts and, the device having
+// locked once already, is running again at once (ruling 20).
 static void unsupportedRateShowsState() {
     Rig r(device({source("Main", 1)}), {0}, 0.0, 44100.0, 0.0);
     BridgeClient client(r.dir.path, r.dir.path);
@@ -494,21 +525,26 @@ static void unsupportedRateShowsState() {
     r.published = 44100.0;
     const double backAt = r.now;
     double runningAt = -1.0;
+    long incompleteAfter1s = 0;
     DelayFit late;
+    std::vector<float> blk;
     r.runUntil(backAt + 25.0, [&](FrameIndex b, double t) {
         if (runningAt < 0.0 && r.state() == 2) runningAt = t;
-        if (runningAt > 0.0 && t > runningAt + 5.0) late.add(r, b);
+        if (t > backAt + 1.0 && t <= backAt + 10.0 && !r.readBlock(0, b, blk)) ++incompleteAfter1s;
+        if (t > backAt + 10.0) late.add(r, b);
     });
     const DeviceEngine::Stats st = r.engine->stats();
     printf("unsupportedRateShowsState: \"%s\" %.1f ms after 96 kHz was published; ring frozen %s; running again "
-           "%.1f s after 44.1 kHz returned; from 5 s after that: %ld blocks fitted, %ld incomplete, worst delay error "
-           "%.2f frames; restarts %llu\n", BridgeClient::statusText(BridgeClient::Status::RateNotSupported),
-           (unsupportedAt - changeAt) * 1e3, frozen ? "yes" : "no", runningAt - backAt, late.fits, late.incomplete,
+           "%.1f ms after 44.1 kHz returned, %ld incomplete blocks from 1 s to 10 s; from 10 s: %ld blocks fitted, %ld "
+           "incomplete, worst delay error %.2f frames; restarts %llu\n",
+           BridgeClient::statusText(BridgeClient::Status::RateNotSupported), (unsupportedAt - changeAt) * 1e3,
+           frozen ? "yes" : "no", (runningAt - backAt) * 1e3, incompleteAfter1s, late.fits, late.incomplete,
            late.worst, (unsigned long long)st.restarts);
     CHECK(unsupportedAt > 0.0 && unsupportedAt - changeAt < 0.01);
     CHECK(stillUnsupported);
     CHECK(frozen);
-    CHECK(runningAt > 0.0 && runningAt - backAt < 15.0);
+    CHECK(runningAt > 0.0 && runningAt - backAt < 0.01);   // ruling 20: no new wait for lock
+    CHECK(incompleteAfter1s == 0);
     CHECK(late.ok(1000));
     CHECK(st.restarts == 1);
 }
@@ -550,43 +586,98 @@ static void maschineStallRecoversWithinSeconds() {
 
 // Maschine restarts: its clock samples stop for 1 s, then come from a new pid with the counter jumped forward
 // (ClockShare seeds a new process forward; here 2 s further than time alone would give). The engine restarts the
-// loop, the write position only goes forward, the stream runs again and holds the same fixed delay. Then once more
-// with a new pid whose counter simply goes on (a seed that matches time): also a restart, also forward only.
+// loop, the write position only goes forward, and (ruling 20) the header stays running: every block read from 10 ms
+// after the restart on is complete. The loop locks again and holds the fixed delay. Then a new pid whose counter
+// simply goes on (a seed that matches time), and the same pid with its counter jumping 2 s forward without a pause:
+// each one restart, forward only.
 static void maschineRestartIsForwardOnly() {
-    for (double extra : {2.0, 0.0}) {
+    struct Case { bool newPid; double pause, extra; const char* name; };
+    for (const Case& c : {Case{true, 1.0, 2.0, "new pid, counter 2 s ahead"}, Case{true, 1.0, 0.0, "new pid, counter on time"},
+                          Case{false, 0.0, 2.0, "same pid, counter jumps 2 s"}}) {
         Rig r(device({source("Main", 1)}), {0}, -80.0, 44100.0, 10.0);
         CHECK(r.runUntilRunning(15.0));
         r.runUntil(15.0);
-        r.publishing = false;
-        r.runUntil(16.0);
-        r.mas.jump(r.now, extra * 44100.0);
+        if (c.pause > 0.0) {
+            r.publishing = false;
+            r.runUntil(15.0 + c.pause);
+        }
+        r.mas.jump(r.now, c.extra * 44100.0);
         r.realignBlocks();
-        r.pid = 5151;
+        if (c.newPid) r.pid = 5151;
         r.publishing = true;
         const double restartAt = r.now;
-        double runningAt = -1.0;
-        bool sawStarting = false;
+        bool stayedRunning = true, unlocked = false;
+        double relockedAt = -1.0;
         DelayFit late;
         long incompleteAcross = 0;   // from 10 ms after the restart: written at the new counter right away
         std::vector<float> blk;
-        r.runUntil(restartAt + 25.0, [&](FrameIndex b, double t) {
-            sawStarting = sawStarting || r.state() == 1;
-            if (sawStarting && runningAt < 0.0 && r.state() == 2) runningAt = t;
+        r.runUntil(restartAt + 30.0, [&](FrameIndex b, double t) {
+            stayedRunning = stayedRunning && r.state() == 2;
+            const DeviceEngine::Stats st = r.engine->stats();
+            unlocked = unlocked || !st.locked;
+            if (unlocked && relockedAt < 0.0 && st.locked) relockedAt = t;
             if (t > restartAt + 0.01 && !r.readBlock(0, b, blk)) ++incompleteAcross;
-            if (runningAt > 0.0 && t > runningAt + 5.0) late.add(r, b);
+            if (t > restartAt + 10.0) late.add(r, b);
         });
         const DeviceEngine::Stats st = r.engine->stats();
-        printf("maschineRestartIsForwardOnly: counter %.0f s ahead of time: restarts %llu, running again after %.1f s; "
-               "%ld incomplete blocks from 10 ms after the restart; from 5 s after running: %ld blocks fitted, worst "
-               "delay error %.2f frames; overlap %llu frames\n", extra, (unsigned long long)st.restarts,
-               runningAt - restartAt, incompleteAcross, late.fits, late.worst, (unsigned long long)st.overlapFrames);
+        printf("maschineRestartIsForwardOnly: %s: restarts %llu, header running throughout %s, loop locked again "
+               "after %.1f s; %ld incomplete blocks from 10 ms after the restart; from 10 s: %ld blocks fitted, worst "
+               "delay error %.2f frames; overlap %llu frames\n", c.name, (unsigned long long)st.restarts,
+               stayedRunning ? "yes" : "no", relockedAt - restartAt, incompleteAcross, late.fits, late.worst,
+               (unsigned long long)st.overlapFrames);
         CHECK(st.restarts == 1);
-        CHECK(sawStarting);
-        CHECK(runningAt > 0.0 && runningAt - restartAt < 15.0);
+        CHECK(stayedRunning);
+        CHECK(unlocked && relockedAt > 0.0 && relockedAt - restartAt < 15.0);
         CHECK(incompleteAcross == 0);
         CHECK(late.ok(1000));
         CHECK(st.overlapFrames < 200);   // a new loop may anchor a few frames below the old; those are dropped
     }
+}
+
+// A back end may deliver a transfer late, after connection(false) (another thread). The header must stay "not
+// connected" until connection(true): a late captured() must not overwrite it with running.
+static void lateTransferKeepsNotConnected() {
+    struct FakeBackend : Backend {
+        DeviceDescription desc;
+        Callbacks cb;
+        DeviceDescription describe() const override { return desc; }
+        bool start(Callbacks c, std::string&) override { cb = std::move(c); return true; }
+        void stop() override {}
+    } fake;
+    fake.desc = device({source("Main", 1)});
+    TempDir dir;
+    SegmentLayout l;
+    l.rate = 44100.0;
+    l.device_name = fake.desc.name;
+    l.serial = fake.desc.serial;
+    l.sources = fake.desc.sources;
+    l.ring_frames = 48000;
+    std::string why;
+    std::unique_ptr<Segment> seg = Segment::create(l, why, dir.path);
+    CHECK(seg != nullptr);
+    if (!seg) return;
+    DeviceEngine engine(fake, *seg, kTargetLow, {0});
+    CHECK(engine.start(why));
+    std::vector<float> frames(kTransfer, 0.1f);
+    FrameIndex m = 1000000;
+    double t = 0.0;
+    for (int i = 0; i < 12000; ++i) {   // 12 s of 1 ms transfers and 44.1 kHz Maschine blocks, exact times: locks
+        t = 0.001 * (i + 1);
+        for (double tm; (tm = double(m - 1000000) / 44100.0) <= t; m += kBlock) engine.onMaschineClock({tm, m}, 44100.0, 1);
+        fake.cb.captured(frames.data(), kTransfer, t);
+    }
+    const uint32_t running = seg->header().state.load();
+    fake.cb.connection(false);
+    fake.cb.captured(frames.data(), kTransfer, t + 0.001);   // late
+    const uint32_t afterLate = seg->header().state.load();
+    fake.cb.connection(true);
+    fake.cb.captured(frames.data(), kTransfer, t + 0.002);
+    const uint32_t back = seg->header().state.load();
+    printf("lateTransferKeepsNotConnected: state %u before, %u after a late transfer, %u after the replug\n", running,
+           afterLate, back);
+    CHECK(running == 2);
+    CHECK(afterLate == 3);
+    CHECK(back == 2);
 }
 
 // A second process (a plug-in scanner) publishes clock samples between Maschine's, with its own pid and counter. They
@@ -731,6 +822,7 @@ int main() {
     unsupportedRateShowsState();
     maschineStallRecoversWithinSeconds();
     maschineRestartIsForwardOnly();
+    lateTransferKeepsNotConnected();
     alternatingPidIsIgnored();
     realTimeThreads();
     delayIsConstantAcrossOneHour();

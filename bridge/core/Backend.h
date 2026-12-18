@@ -28,7 +28,11 @@ public:
     };
     virtual ~Backend() = default;
     virtual DeviceDescription describe() const = 0;
-    virtual bool start(Callbacks, std::string &why) = 0;  // runs its own thread(s)
+    // Runs its own thread(s). Callback threads: captured() calls never overlap one another, nor wantPlayback();
+    // connection() may come from another thread than captured(). After connection(false), no captured() starts until
+    // connection(true) has been called; one already running may still finish (a consumer such as DeviceEngine must
+    // not let it undo what connection(false) did).
+    virtual bool start(Callbacks, std::string &why) = 0;
     // Idempotent. When it returns, no callback is running and none will be called again.
     virtual void stop() = 0;
 };

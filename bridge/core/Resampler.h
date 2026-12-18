@@ -21,11 +21,14 @@ public:
     Resampler& operator=(const Resampler&) = delete;
 
     // in: in_frames interleaved frames; out: room for out_capacity frames. ratio: output frames per input frame
-    // (DriftLoop::ratio()); it may change on every call (libsamplerate ramps it across the call). Returns the
+    // (DriftLoop::ratio()); it may change on every call and applies from the call's first output frame, with no
+    // ramp: process() sets it with src_set_ratio() first. (libsamplerate by itself ramps from the previous ratio
+    // across out_capacity output frames, not across the frames it makes, so with generous room its ratio would trail
+    // by many calls; see resampler_bench_test, outputFollowsEachCallsRatio.) So every call makes about
+    // in_frames * ratio frames, whatever the room, which is what DriftLoop's write position assumes. Returns the
     // frames written to out and sets *used to the input frames taken. libsamplerate copies input into its own
     // buffer and may take more than it converts now: if out came back full, call again (in_frames may be 0) to get
-    // the rest. Give out_capacity >= in_frames * ratio + 2 and every call converts all it can, with the ratio of
-    // that call, which is what DriftLoop's write position assumes. Returns -1 on a libsamplerate error (an
+    // the rest; give out_capacity >= in_frames * ratio + 2 and it never is. Returns -1 on a libsamplerate error (an
     // invalid ratio), with *used = 0. Real-time safe.
     int process(const float* in, int in_frames, float* out, int out_capacity, double ratio, int* used);
 

@@ -17,6 +17,7 @@ constexpr double kSettled = 8.0;           // frames: a delay error this small i
 constexpr double kPidSilence = 0.5;        // seconds before another pid's samples are taken
 constexpr double kForwardJump = 0.050;     // seconds of counter beyond the time elapsed: a restarted clock
 constexpr double kMaxMaschineRate = 48000.0;
+constexpr double kRatioStep = 0.005;       // a ratio change this large (relative) is a step: a rate change or restart
 
 bool supportedRate(double r) { return r == 44100.0 || r == 48000.0; }
 
@@ -74,7 +75,7 @@ bool DeviceEngine::start(std::string& why) {
     lookahead_ = int(std::ceil(resampler_->delayFrames() * masRate / devRate_));
     margin_ = int(std::lround(kMarginSeconds * masRate));
     delay_ = target_ + lookahead_ + margin_;
-    rate_ = masRate;
+    startRate_ = rate_ = masRate;
     loop_ = DriftLoop(devRate_, masRate, delay_);
 
     // Room for one call's output: at most kMaxBlock input frames at the largest ratio (nominal + 1000 ppm).
@@ -83,12 +84,18 @@ bool DeviceEngine::start(std::string& why) {
     out_.assign(size_t(outCapacity_) * size_t(inChannels_), 0.0f);
     tmp_.assign(size_t(outCapacity_) * size_t(kMaxChannels), 0.0f);
     devFrames_ = 0;
-    streaming_ = skipping_ = unsupported_ = false;
+    streaming_ = skipping_ = unsupported_ = everLocked_ = false;
     muteLeft_ = 0;
     rampPos_ = kFadeFrames;
     written_ = 0;
     head_.store(0); tail_.store(0);
     connected_.store(true);
+    // Clock-thread state: onMaschineClock() is not called before start() returns (DeviceEngine.h).
+    pid_ = 0;
+    pidSeen_ = lastNow_ = 0.0;
+    haveLast_ = restartPending_ = false;
+    lastFrame_ = 0;
+    lastSeq_ = 0;
 
     h.delay_frames.store(delay_, std::memory_order_release);
     h.state.store(1, std::memory_order_release);
@@ -195,6 +202,12 @@ void DeviceEngine::applyClockSamples() {
         if (it.rate != rate_) {
             rate_ = it.rate;
             std::atomic_ref<uint32_t>(seg_.header().rate).store(uint32_t(it.rate), std::memory_order_relaxed);
+            // The fixed delay keeps its frames; what the readers and the resampler need is time and scales with the
+            // rate. The margin is what is left of the delay at the new rate, so that an underrun is still caught
+            // (e < -margin) before a reader can find a block incomplete.
+            lookahead_ = int(std::ceil(resampler_->delayFrames() * rate_ / devRate_));
+            const int need = int(std::ceil(target_ * rate_ / startRate_)) + lookahead_;
+            margin_ = std::max(0, delay_ - need);
         }
         loop_.setMaschineRate(it.rate);
         loop_.onMaschine({it.now, it.frame});
@@ -218,11 +231,21 @@ void DeviceEngine::onCaptured(const float* frames, int count, double now) {
         state = 1;
     } else {
         place(frames, count, first);
-        state = loop_.locked() ? 2 : 1;
+        // Ruling 20: only the stream's first start waits for the lock; a restart later (rate change, Maschine
+        // restart, unsupported rate gone) keeps writing audio while the loop tunes again.
+        everLocked_ = everLocked_ || loop_.locked();
+        state = everLocked_ ? 2 : 1;
     }
     delayError_.store(loop_.delayError(), std::memory_order_relaxed);
     locked_.store(loop_.locked(), std::memory_order_relaxed);
-    seg_.header().state.store(state, std::memory_order_release);
+    // A transfer that arrives after connection(false) (another thread may deliver it) must not hide "not connected":
+    // the state is ours again only after connection(true). connection(false) clears connected_ before it stores 3,
+    // so if it comes between the check and the store, the compare-exchange fails and the check is made again.
+    std::atomic<uint32_t>& st = seg_.header().state;
+    uint32_t cur = st.load(std::memory_order_acquire);
+    while (connected_.load(std::memory_order_acquire) &&
+           !st.compare_exchange_weak(cur, state, std::memory_order_acq_rel, std::memory_order_acquire)) {
+    }
     beat(now);
 }
 
@@ -234,7 +257,7 @@ void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
         loop_.resyncToTarget();   // underrun: forward to the target; the ring zero-fills the gap
         skipping_ = false;
         resyncs_.fetch_add(1, std::memory_order_relaxed);
-    } else if (loop_.locked() && (skipping_ || e > margin_)) {
+    } else if (loop_.locked() && (skipping_ || e > kMarginSeconds * rate_)) {
         skipping_ = true;   // too much delay (Maschine stalled): drop device frames until it is the target again
         skip = std::clamp<FrameIndex>(std::llround(e / loop_.ratio()), 0, count);
         if (skip > 0) {
@@ -248,14 +271,28 @@ void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
     const double ratio = loop_.ratio();
     const double start = loop_.writePosition(first + skip);
     bool discontinuity = skip > 0;
+    if (streaming_ && std::fabs(ratio - lastRatio_) > kRatioStep * lastRatio_) {
+        // A step of the ratio (Maschine's rate changed, or a fresh loop): the input still inside the resampler
+        // (owed / lastRatio_ input frames, about its lookahead) comes out at the new ratio, not at the one the loop
+        // counted it at. Uncorrected, that would leave lookahead * step for good (+2 frames at 44.1 -> 48 kHz).
+        // Corrected at steps only, where the output is muted anyway: drift moves the ratio by ppm, which telescopes
+        // to far below a frame, and shifting the output there would move the write index by a frame now and then.
+        const double owed = nextStart_ - outExact_;
+        outExact_ -= owed / lastRatio_ * (ratio - lastRatio_);
+        discontinuity = true;
+    }
+    lastRatio_ = ratio;
     if (!streaming_) {
-        outPos_ = std::llround(start);   // the resampler is fresh: its first output frame is this input frame
+        outExact_ = start;   // the resampler is fresh: its first output frame is this input frame
         streaming_ = true;
-    } else {
-        // The loop's write position moved by a whole number of frames (re-sync, restart, rate change, frames not
-        // fed): the output stream moves with it. Exactly 0 otherwise (same arithmetic as the loop's).
-        const FrameIndex jump = std::llround(start - nextStart_);
-        if (jump != 0) { outPos_ += jump; discontinuity = true; }
+    } else if (start != nextStart_) {
+        // The loop's write position moved (re-sync, restart, rate change, frames not fed): the output stream moves
+        // with it, exactly; exactly 0 otherwise (same arithmetic as the loop's). Whole frames except after a fresh
+        // loop; outExact_ keeps the fraction, so that restarts never add up rounding (frames go to the nearest
+        // whole index of the exact position).
+        const FrameIndex before = std::llround(outExact_);
+        outExact_ += start - nextStart_;
+        discontinuity = std::llround(outExact_) != before;
     }
     nextStart_ = start + double(count - skip) * ratio;
     if (discontinuity) {
@@ -271,25 +308,17 @@ void DeviceEngine::place(const float* frames, int count, FrameIndex first) {
             for (int c = 0; c < inChannels_; ++c)
                 in_[size_t(i) * size_t(inChannels_) + size_t(c)] =
                     src[size_t(i) * size_t(devChannels_) + size_t(channelMap_[size_t(c)])];
-        // The output room is what this call should produce, plus a little, never the whole buffer: libsamplerate
-        // ramps from the previous call's ratio to this one across out_capacity output frames (src_sinc.c:
-        // last_ratio + out_gen * (src_ratio - last_ratio) / out_count), not across the frames it generates. With
-        // room for 4096 input frames and about 44 frames made per call, the ratio it uses would trail the drift
-        // loop's by about 90 transfers, and every change of ratio would shift the output against the loop's write
-        // position: a 44.1 -> 48 kHz restart lost 344 frames that way (engine_test, maschineRateChangeRelocks).
-        // With tight room the ramp spans the call: the output then differs from the loop's n * ratio by
-        // n * (ratio change) / 2 per call, which does not accumulate (2 frames at a 44.1 <-> 48 kHz change, far
-        // below a frame for drift).
+        // Resampler::process() converts the whole call at `ratio` (no ramp from the last call's ratio), so the
+        // output follows the loop's n * ratio exactly, whatever the room (resampler_bench_test).
         int fed = 0;
-        for (;;) {   // one call; more only if libsamplerate held output back
+        for (;;) {   // one call: room for all of it; more only if libsamplerate held output back
             int used = 0;
-            const int room = std::min(outCapacity_, int(std::ceil(double(n - fed) * ratio)) + 4);
             const int got = resampler_->process(in_.data() + size_t(fed) * size_t(inChannels_), n - fed, out_.data(),
-                                                room, ratio, &used);
+                                                outCapacity_, ratio, &used);
             if (got < 0) break;   // invalid ratio: cannot happen, the loop clamps it
             if (got > 0) emit(out_.data(), got);
             fed += used;
-            if (fed >= n && got < room) break;
+            if (fed >= n && got < outCapacity_) break;
             if (used == 0 && got == 0) break;
         }
         pos += n;
@@ -305,14 +334,15 @@ void DeviceEngine::emit(float* out, int frames) {
         for (size_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] *= gain;
     }
     // Forward only: frames below what is written are dropped, never rewritten (readers are not safe against it).
+    const FrameIndex outPos = std::llround(outExact_);
     int from = 0;
-    if (outPos_ < written_) {
-        from = int(std::min<FrameIndex>(written_ - outPos_, frames));
+    if (outPos < written_) {
+        from = int(std::min<FrameIndex>(written_ - outPos, frames));
         overlapFrames_.fetch_add(uint64_t(from), std::memory_order_relaxed);
     }
-    const FrameIndex at = outPos_ + from;
+    const FrameIndex at = outPos + from;
     const int n = frames - from;
-    outPos_ += frames;
+    outExact_ += frames;
     if (n <= 0) return;
     // Every source in use at the same Maschine frame index.
     for (size_t s = 0; s < rings_.size(); ++s) {

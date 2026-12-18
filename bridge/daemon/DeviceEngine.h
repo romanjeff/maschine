@@ -22,12 +22,14 @@
 // j / ratio (zero-phase, see Resampler.h). Written contiguously from the write position of the first frame ever fed,
 // each output frame lands exactly where the drift loop puts its input. So the engine keeps one output position and
 // advances it by the frames produced. When the loop's write position jumps (re-sync, restart, rate change, frames
-// not fed), the output position jumps by the same whole number of frames, so the two never drift apart. The
+// not fed), the output position jumps by the same amount, so the two never drift apart. At a step of the ratio
+// (a rate change) the input still inside the resampler comes out at the new ratio; the output position is corrected
+// for it there (place()). The
 // resampler's lookahead (Resampler::delayFrames(): the input frames it must see before it can produce an output
-// frame) therefore does not move where frames land; it makes them arrive later. Each call gets output room for
-// about its own output only, so that libsamplerate's ratio ramp spans that call (see place()); the output then
-// follows the loop's write position to within half a transfer's ratio change, about 2 frames at a 44.1 <-> 48 kHz
-// change and far below one frame otherwise.
+// frame) therefore does not move where frames land; it makes them arrive later. Each Resampler call converts at its
+// own ratio with no ramp from the last one (Resampler.h), so the output follows the loop's n * ratio per transfer
+// exactly, at any transfer size. The output position is kept exact (a double, written at the nearest whole frame),
+// so the fractional jumps of restarts never add up.
 // After a jump or dropped device frames the resampler still holds input from before: 2 * lookahead output frames
 // are muted, then faded in over kFadeFrames.
 // Every write is forward only: a frame below what is already written is dropped, never rewritten
@@ -43,14 +45,21 @@
 //  - margin = 2 ms of Maschine frames (88 at 44.1 kHz, 96 at 48 kHz): room for the delay error. A re-sync anchors on
 //    one jittered timestamp and can leave the delay 30-70 frames short for a few seconds (driftloop_test); jitter in
 //    when transfers actually arrive needs room too. Without the margin either would be an underrun.
-//    Under-run test: delay error < -margin.
+//    Under-run test: delay error < -margin. Too much delay (frames dropped): delay error > 2 ms.
 //  The rates are those of the segment at start(). A later change of Maschine's rate keeps the same number of frames
-//  (the drift loop's target is fixed): 280 frames are 6.35 ms at 44.1 kHz and 5.83 ms at 48 kHz.
+//  (the drift loop's target is fixed): 280 frames are 6.35 ms at 44.1 kHz and 5.83 ms at 48 kHz. The margin is then
+//  recomputed as what is left at the new rate (delay - target scaled to the new rate - lookahead at the new rate), so
+//  the underrun test still fires before a reader finds a block incomplete: 280 frames at 48 kHz leave 71.
 //
-// Header state (ruling 19): 1 starting until the drift loop locks (and again after a restart), 2 running, 3 not
-// connected (from connection(false) until the first transfer after the device is back; the clock thread keeps the
-// heartbeat fresh meanwhile), 4 rate not supported (a published Maschine rate other than 44100 or 48000: nothing is
-// written; back at a supported rate the loop restarts). 0 after stop().
+// Header state (ruling 19, ruling 20):
+//  1 starting, until the drift loop first locks after start();
+//  2 running, from then on, also while the loop tunes again after a restart (rate change, Maschine restart,
+//    unsupported rate gone), which keeps writing audio;
+//  3 not connected, from connection(false) until the first transfer after connection(true); a transfer arriving in
+//    between does not change it; the clock thread keeps the heartbeat fresh meanwhile;
+//  4 rate not supported: a published Maschine rate other than 44100 or 48000; nothing is written; back at a
+//    supported rate the loop restarts;
+//  0 after stop().
 #pragma once
 
 #include "core/Backend.h"
@@ -82,14 +91,16 @@ public:
     bool start(std::string& why);
     void stop();   // idempotent; the back end is stopped and state is 0 when it returns
 
-    // Clock thread only (one thread). A Maschine block's clock sample, with the rate and the pid published with it
+    // Clock thread only (one thread), and only between start() and stop(): never before start() has returned, never
+    // after stop() was called (start() resets this thread's state). A Maschine block's clock sample, with the rate
+    // and the pid published with it
     // (ClockShare). pid 0: unknown, no pid filtering. Samples from a pid other than the one in use are ignored until
     // that one has been silent for more than 500 ms; a new pid or a forward jump of the counter (more than 50 ms
     // beyond the time elapsed) restarts the drift loop, forward only. Never blocks.
     void onMaschineClock(ClockSample s, double rate, uint32_t pid = 0);
     // The worker's clock thread, every millisecond or so: passes a new sample of `reader` on, and keeps the
     // heartbeat fresh while the device is disconnected. Returns whether there was a new sample.
-    bool pollClock(const ClockReader& reader, uint64_t now_ns);
+    bool pollClock(const ClockReader& reader, uint64_t now_ns);   // the same rule as onMaschineClock()
 
     int fixedDelayFrames() const { return delay_; }   // valid after start()
 
@@ -137,12 +148,15 @@ private:
     DriftLoop loop_;
     FrameIndex devFrames_ = 0;               // device frames delivered so far
     double nextStart_ = 0.0;                 // the loop's write position for the next frame fed
-    FrameIndex outPos_ = 0;                  // where the resampler's next output frame goes
+    double outExact_ = 0.0;                  // where the resampler's next output frame belongs (written at round())
+    double lastRatio_ = 0.0;                 // the ratio of the last transfer fed
     FrameIndex written_ = 0;                 // rings written up to here
-    bool streaming_ = false;                 // nextStart_ and outPos_ are set
+    bool streaming_ = false;                 // nextStart_ and outExact_ are set
     bool skipping_ = false;                  // dropping device frames until the delay error is <= 8 frames
     bool unsupported_ = false;               // the newest published rate is not 44100 or 48000
+    bool everLocked_ = false;                // the loop locked once since start(): state 2 from then on (ruling 20)
     double rate_ = 0;                        // the newest supported Maschine rate
+    double startRate_ = 0;                   // the rate the fixed delay was computed at
     int muteLeft_ = 0, rampPos_ = 0;         // after a discontinuity: output frames still muted, then ramped
 
     // Clock thread only.
