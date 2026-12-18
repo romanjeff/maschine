@@ -48,7 +48,7 @@ inline const double kDefaultGain = gainNormalizedOf(1.0);   // 0 dB
 
 // Offset: linear in frames over a fixed range. The lower end that applies is -delay of the device (clamped where
 // it is used); the range below that is there because the delay is only known at run time.
-constexpr int kOffsetMinFrames = -1000, kOffsetMaxFrames = 2000;
+constexpr int kOffsetMinFrames = -4000, kOffsetMaxFrames = 2000;   // -4000: a device delay may be that long
 inline int offsetFramesOf(double normalized) {
     const double v = normalized != normalized ? 0.0 : std::clamp(normalized, 0.0, 1.0);
     return int(std::lround(kOffsetMinFrames + v * (kOffsetMaxFrames - kOffsetMinFrames)));

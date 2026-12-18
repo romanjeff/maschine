@@ -182,10 +182,12 @@ bool ClockShare::attach(const std::string& shm_dir, std::string& why) {
     } else {
         have = readSample(c, last);
     }
-    // Maschine restarted: continue where the old counter would be now, never below it (bridged's rings only move
-    // forward, so a counter starting again at 0 would read silence for good).
-    if (have && last.pid != uint32_t(getpid()) && last.rate > 0 && last.rate < 1e6 && last.frame >= 0 &&
-        last.frame < kMaxSeed) {
+    // Maschine restarted, or this library was unloaded and loaded again in the same process (a sample of this pid,
+    // but this ClockShare has never attached: an older copy wrote it): continue where the old counter would be now,
+    // never below it (bridged's rings only move forward, so a counter starting again at 0 would read silence for
+    // good). A ClockShare that attached before is the one counting: a later attach (the file replaced) leaves it be.
+    if (have && (last.pid != uint32_t(getpid()) || mapCount_ == 0) && last.rate > 0 && last.rate < 1e6 &&
+        last.frame >= 0 && last.frame < kMaxSeed) {
         const uint64_t now = shm_detail::monotonicNs();
         const double elapsed = now > last.now_ns ? double(now - last.now_ns) * 1e-9 : 0.0;
         const double seed = double(last.frame) + last.block_frames + std::floor(elapsed * last.rate);

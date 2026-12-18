@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -19,6 +21,33 @@ namespace {
 constexpr uint64_t kStaleNs = 200000000;   // heartbeat older than 200 ms: bridged is not running
 
 bool terminated(const char* s, size_t n) { return memchr(s, '\0', n) != nullptr; }
+
+// bridged runs: its clock segment is there and some device segment of it beats. (It has no beat of its own; with
+// no device segment at all this says no.) Worker thread only: it lists the folder and reads headers.
+bool bridgedAlive(const std::string& shm_dir) {
+    struct stat st{};
+    if (stat((shm_dir + "/bridge-clock").c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    DIR* dir = opendir(shm_dir.c_str());
+    if (!dir) return false;
+    const uint64_t now = shm_detail::monotonicNs();
+    bool alive = false;
+    for (const dirent* e = readdir(dir); e && !alive; e = readdir(dir)) {
+        const std::string name = e->d_name;
+        if (name.rfind("bridge-", 0) != 0 || name == "bridge-clock" || name.find(".tmp-") != std::string::npos)
+            continue;
+        const int fd = open((shm_dir + "/" + name).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) continue;
+        uint32_t magic = 0;
+        uint64_t beat = 0;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+            pread(fd, &magic, sizeof magic, offsetof(SegmentHeader, magic)) == ssize_t(sizeof magic) &&
+            pread(fd, &beat, sizeof beat, offsetof(SegmentHeader, heartbeat_ns)) == ssize_t(sizeof beat))
+            alive = magic == kMagic && int64_t(now - beat) <= int64_t(kStaleNs);
+        close(fd);
+    }
+    closedir(dir);
+    return alive;
+}
 
 bool isDir(const std::string& path) {
     struct stat st{};
@@ -91,6 +120,7 @@ void BridgeClient::fill(Slot& s, const std::string& serial) {
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         if (errno != ENOENT) s.why = Status::BadSegment;
+        else if (missing == Status::NotRunning && bridgedAlive(shmDir_)) s.why = Status::NotConnected;   // not plugged
         return;
     }
     s.why = Status::BadSegment;

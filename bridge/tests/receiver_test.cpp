@@ -50,6 +50,9 @@ constexpr double kRate = 48000;
 constexpr uint64_t kMs = 1000000;
 
 IPluginFactory* factory = nullptr;
+void* gLib = nullptr;            // the loaded Bridge.so
+void* load(const char* path);
+void unload(void* lib);
 TempDir* shm = nullptr;          // the run's BRIDGE_SHM_DIR, with the clock segment
 int64_t hostTime = 0;            // continuousTimeSamples of the next block; the same for every instance
 
@@ -257,6 +260,9 @@ void namesAndParameters() {
     CHECK(textOf(a.controller, kGain, 1.0) == "12.0 dB");
     CHECK(textOf(a.controller, kOffset, kDefaultOffset) == "0.0 ms");
     CHECK(textOf(a.controller, kOffset, offsetNormalizedOf(480)) == "10.0 ms");
+    // The stored range: -4000 .. +2000 frames (a device's delay may be that long); -delay applies at use.
+    CHECK(offsetFramesOf(0.0) == -4000 && offsetFramesOf(1.0) == 2000 && offsetFramesOf(kDefaultOffset) == 0);
+    CHECK(textOf(a.controller, kOffset, 0.0) == "-83.3 ms");   // no delay known yet: not clamped
     CHECK(textOf(a.controller, kMono, 0.0) == "Stereo" && textOf(a.controller, kMono, 1.0) == "Mono");
     CHECK(textOf(a.controller, kReport, 0.0) == "Off" && textOf(a.controller, kReport, 1.0) == "On");
     CHECK(a.controller->getParamNormalized(kReport) == 0.0);   // off by default
@@ -431,7 +437,8 @@ void stateRestoresBySourceName() {
     MemoryStream goneIn(gone.data(), TSize(gone.size()));
     CHECK(b.component->setState(&goneIn) == kResultOk);
     CHECK(textOf(b, kDevice) == "GONE");
-    CHECK(waitFor([&] { return status(b) == "bridge not running"; }));
+    // bridged runs (the clock segment is there, Test Box beats): the device is only not plugged in.
+    CHECK(waitFor([&] { return status(b) == "not connected"; }));
     MemoryStream goneOut;
     CHECK(b.component->getState(&goneOut) == kResultOk && size_t(goneOut.getSize()) == gone.size() &&
           !memcmp(goneOut.getData(), gone.data(), gone.size()));
@@ -489,7 +496,7 @@ void reportsLatencyOnlyWhenSwitchedOn() {
     CHECK(h.latencyRestarts == 1 && h.seen == 300 && a.processor->getLatencySamples() == 300);
     a.controller->setParamNormalized(kOffset, offsetNormalizedOf(480));
     CHECK(h.latencyRestarts == 2 && a.processor->getLatencySamples() == 780);
-    a.controller->setParamNormalized(kOffset, 0.0);   // -1000 frames: stops at -delay
+    a.controller->setParamNormalized(kOffset, 0.0);   // -4000 frames: stops at -delay
     CHECK(h.latencyRestarts == 3 && a.processor->getLatencySamples() == 0);
     CHECK(textOf(a, kOffset) == "-6.2 ms");   // -300 frames at 48 kHz, rounded to even
     a.controller->setParamNormalized(kOffset, kDefaultOffset);
@@ -497,17 +504,30 @@ void reportsLatencyOnlyWhenSwitchedOn() {
     a.controller->setParamNormalized(kOffset, kDefaultOffset);   // no change, no call
     CHECK(h.latencyRestarts == 4);
 
-    // A new stream with another fixed delay: told on the host's own thread, at its next call.
+    // A new stream with another fixed delay: told on the host's main thread, at its next setParamNormalized,
+    // setState or setActive; never from getParamStringByValue (a host may call it from any thread, display ones too).
     dev.seg->header().delay_frames.store(400);
-    CHECK(waitFor([&] { status(a); return h.latencyRestarts == 5; }));
-    CHECK(a.processor->getLatencySamples() == 400 && h.seen == 400);
+    CHECK(waitFor([&] { return a.processor->getLatencySamples() == 400; }));
+    for (int k = 0; k < 20; ++k) { status(a); textOf(a, kOffset); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    CHECK(h.latencyRestarts == 4);
+    a.controller->setParamNormalized(kGain, a.controller->getParamNormalized(kGain));
+    CHECK(h.latencyRestarts == 5 && h.seen == 400);
 
     a.controller->setParamNormalized(kReport, 0.0);
     CHECK(h.latencyRestarts == 6 && a.processor->getLatencySamples() == 0);
     dev.seg->header().delay_frames.store(500);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    status(a);
+    a.controller->setParamNormalized(kGain, a.controller->getParamNormalized(kGain));
     CHECK(h.latencyRestarts == 6 && a.processor->getLatencySamples() == 0);
+
+    // Seen by the worker, told at setActive.
+    a.controller->setParamNormalized(kReport, 1.0);
+    CHECK(h.latencyRestarts == 7 && h.seen == 500);
+    dev.seg->header().delay_frames.store(600);
+    CHECK(waitFor([&] { return a.processor->getLatencySamples() == 600; }));
+    CHECK(h.latencyRestarts == 7);
+    activate(a, false);
+    CHECK(h.latencyRestarts == 8 && h.seen == 600);
     CHECK(!h.wrongThread);
     a.controller->setComponentHandler(nullptr);
 }
@@ -726,6 +746,126 @@ void clockOnlyFromActivatedProcessingInstance() {
     CHECK(r.seq == last.seq);
 }
 
+// The device's segment goes (bridged or its worker restarted) and a new one comes under the same name: the instance
+// attaches again by itself and plays the new one.
+void reattachesWhenSegmentComesBack() {
+    auto dev = std::make_unique<Device>(threeSources("RE"));
+    Instance a;
+    CHECK(make(a));
+    CHECK(waitFor([&] { return status(a) == "Ok"; }));
+    activate(a);
+    FrameIndex f = nextFrame(a);
+    CHECK(f >= 0);
+    if (f < 0) return;
+    dev->write(0, 0, f, 30000);
+    Out out;
+    run(a, out);
+    run(a, out);
+    CHECK(out.is(0, f + kBlock));
+    dev.reset();   // the writer is gone: no more beats, the file is removed
+    CHECK(waitFor([&] { return status(a) != "Ok"; }));
+    dev = std::make_unique<Device>(threeSources("RE"));
+    int blocks = 0;
+    const bool played = waitFor([&] {
+        const FrameIndex g = nextFrame(a);
+        if (g < 0) return false;
+        dev->write(0, 3, g, 4096);
+        Out o;
+        run(a, o);
+        ++blocks;
+        return status(a) == "Ok" && o.is(3, g);
+    }, 5000);
+    CHECK(played);
+    printf("reattachesWhenSegmentComesBack: playing again after %d tries\n", blocks);
+}
+
+// A publisher that stays activated but is no longer processed (Maschine stops calling a Sound it keeps): once its
+// lease has run out (10 ms, longer for long blocks), the next activated instance that processes takes the place.
+// The counter is one for the process: no frame goes back, none is published twice.
+void stalePublisherIsReplaced() {
+    Instance a, b;
+    CHECK(make(a) && make(b));
+    activate(a);
+    activate(b);
+    CHECK(nextFrame(a) >= 0);   // a publishes
+    for (int k = 0; k < 10; ++k) {
+        Out x, y;
+        const int64_t time = hostTime;
+        hostTime += kBlock;
+        run(a, x, time);
+        run(b, y, time);
+        std::this_thread::sleep_for(std::chrono::microseconds(2700));
+    }
+    ClockReading last{};
+    CHECK(published(last));
+    // a is not called any more, still activated.
+    int stale = 0;
+    bool takenOver = false, steady = true;
+    ClockReading prev = last;
+    for (int k = 0; k < 60; ++k) {
+        Out y;
+        run(b, y);
+        ClockReading s{};
+        CHECK(published(s));
+        if (s.seq == last.seq) {
+            ++stale;
+        } else if (!takenOver) {
+            takenOver = true;
+            steady = steady && s.frame > last.frame;
+        } else {
+            steady = steady && s.seq == prev.seq + 2 && s.frame == prev.frame + kBlock;
+        }
+        prev = s;
+        std::this_thread::sleep_for(std::chrono::microseconds(2700));
+    }
+    CHECK(takenOver);
+    CHECK(steady);
+    CHECK(stale >= 2 && stale < 15);   // not at once (a's lease), not late
+    // a is called again: b keeps the place; one sample per block, still one block apart.
+    for (int k = 0; k < 20; ++k) {
+        Out x, y;
+        const int64_t time = hostTime;
+        hostTime += kBlock;
+        run(a, x, time);
+        const uint64_t beforeB = nowNs();
+        run(b, y, time);
+        ClockReading s{};
+        CHECK(published(s));
+        steady = steady && s.seq == prev.seq + 2 && s.frame == prev.frame + kBlock && s.now_ns >= beforeB;
+        prev = s;
+        std::this_thread::sleep_for(std::chrono::microseconds(2700));
+    }
+    CHECK(steady);
+    printf("stalePublisherIsReplaced: taken over after %d blocks\n", stale);
+}
+
+// The host unloads Bridge.so and loads it again in the same process (-fno-gnu-unique lets it really go): the new
+// copy's counter continues past the old one's, never from 0 again (bridged's rings only go forward).
+void reloadKeepsCounting() {
+    FrameIndex before = -1;
+    {
+        Instance a;
+        CHECK(make(a));
+        activate(a);
+        before = nextFrame(a);
+        CHECK(before >= 0);
+    }
+    unload(gLib);
+    void* still = dlopen(BRIDGE_PLUGIN_SO, RTLD_NOW | RTLD_NOLOAD);
+    CHECK(still == nullptr);   // really unloaded
+    if (still) dlclose(still);
+    gLib = load(BRIDGE_PLUGIN_SO);
+    CHECK(gLib != nullptr);
+    if (!gLib) return;
+    Instance b;
+    CHECK(make(b));
+    activate(b);
+    const FrameIndex after = nextFrame(b);
+    CHECK(after > before);
+    printf("reloadKeepsCounting: next frame %lld before the reload, %lld after\n", (long long)before,
+           (long long)after);
+}
+
 // Last: once continuousTimeSamples has been seen not to advance block by block, the whole process counts blocks by
 // time for good. A frozen continuousTimeSamples must not stop the counter.
 void frozenContinuousTimeStillAdvances() {
@@ -773,8 +913,8 @@ int main() {
     std::string why;
     if (!ClockShare::createSegment(dir.path, why)) { printf("clock segment: %s\n", why.c_str()); return 1; }
     setEnv(dir.path, dir.path);
-    void* lib = load(BRIDGE_PLUGIN_SO);
-    if (!lib) { printf("%s\n", dlerror()); return 2; }
+    gLib = load(BRIDGE_PLUGIN_SO);
+    if (!gLib) { printf("%s\n", dlerror()); return 2; }
     srand(unsigned(getpid()));
     namesAndParameters();
     silentWithoutBridge();
@@ -784,8 +924,11 @@ int main() {
     processDoesNoSyscall();
     diesBridgeMidBlockStaysSilent();
     clockOnlyFromActivatedProcessingInstance();
+    reattachesWhenSegmentComesBack();
+    stalePublisherIsReplaced();
+    reloadKeepsCounting();
     frozenContinuousTimeStillAdvances();
-    unload(lib);
+    if (gLib) unload(gLib);
     printf("receiver_test: %d failed\n", checkFailures);
     return checkExit();
 }

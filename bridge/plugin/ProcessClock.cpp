@@ -1,6 +1,9 @@
 #include "plugin/ProcessClock.h"
 
 #include "shm/ClockShare.h"
+#include "shm/Segment.h"
+
+#include <algorithm>
 
 namespace bridge::receiver {
 
@@ -10,6 +13,11 @@ namespace {
 constinit std::atomic<uint64_t> gNextId{1};
 constinit std::atomic<uint64_t> gPublisher{0};   // 0: nobody
 constinit std::atomic<bool> gUseCts{true};
+// The publisher's lease: the time of its last block. Older than kLeaseNs, and than kLeaseBlocks blocks (a host with
+// long blocks must not see its publisher replaced in every block it calls another instance first), it is stale.
+constinit std::atomic<uint64_t> gPublishedNs{0};
+constexpr uint64_t kLeaseNs = 10000000;
+constexpr uint64_t kLeaseBlocks = 3;
 
 } // namespace
 
@@ -28,12 +36,25 @@ FrameIndex ProcessClock::blockStart(uint64_t id, bool active, int frames, double
         track.lastCts = cts;
         track.lastN = frames;
     }
+    const uint64_t now = shm_detail::monotonicNs();
     uint64_t publisher = gPublisher.load(std::memory_order_acquire);
-    if (publisher == 0 && active && gPublisher.compare_exchange_strong(publisher, id, std::memory_order_acq_rel))
-        publisher = id;
+    if (active && publisher != id) {
+        // Free, or held by an instance whose lease ran out (activated, but the host stopped calling it): take it.
+        // A stale lease is first renewed with one CAS on its time, so of several instances that see it stale in one
+        // block only one goes on to take the place (the others then see a fresh lease); then one CAS from the
+        // publisher seen, which fails if that one was released or replaced meanwhile.
+        uint64_t last = gPublishedNs.load(std::memory_order_acquire);
+        const uint64_t blockNs = rate > 0 ? uint64_t(double(std::max(frames, 0)) * 1e9 / rate) : 0;
+        const bool stale = publisher != 0 && now > last && now - last > std::max(kLeaseNs, kLeaseBlocks * blockNs);
+        if (publisher == 0 ? gPublisher.compare_exchange_strong(publisher, id, std::memory_order_acq_rel)
+                           : stale && gPublishedNs.compare_exchange_strong(last, now, std::memory_order_acq_rel) &&
+                                 gPublisher.compare_exchange_strong(publisher, id, std::memory_order_acq_rel))
+            publisher = id;
+    }
+    if (publisher == id) gPublishedNs.store(now, std::memory_order_relaxed);
     const auto mode = publisher == id ? ClockShare::Publish::Always : ClockShare::Publish::Never;
     const int64_t given = ctsValid && gUseCts.load(std::memory_order_relaxed) ? cts : -1;
-    return ClockShare::instance().blockStart(frames, rate, given, mode);
+    return ClockShare::instance().blockStartAt(frames, rate, given, now, mode);
 }
 
 bool ProcessClock::isPublisher(uint64_t id) { return id != 0 && gPublisher.load(std::memory_order_acquire) == id; }

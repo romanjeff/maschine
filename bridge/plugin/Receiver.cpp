@@ -122,7 +122,15 @@ tresult PLUGIN_API Receiver::setActive(TBool state) {
         active_.store(state != 0);
         resetAudio_.store(true);
         if (!state) ProcessClock::release(id_);   // the next activated instance to process publishes
-        return SingleComponentEffect::setActive(state);
+        const tresult result = SingleComponentEffect::setActive(state);
+        HostCalls calls;
+        {
+            const std::lock_guard lock(mutex_);
+            updateLatency();
+            calls = pending();   // the host's main thread: tell what the worker found meanwhile
+        }
+        tell(calls);
+        return result;
     });
 }
 
@@ -239,10 +247,12 @@ void Receiver::work() {
         if (attachNow_ || changed || retry) {
             attachNow_ = false;
             lastAttach = tick;
+            attaching_ = true;
             lock.unlock();
             client_->attach(serial);   // may wait briefly for a read() in progress to leave the old mapping
             std::vector<SourceInfo> found = client_->sources();
             lock.lock();
+            attaching_ = false;
             attached_ = true;
             if (serial != attachedSerial_) attachedSerial_ = serial;
             sources_ = std::move(found);
@@ -301,7 +311,14 @@ void Receiver::applyKnobs() {
     } else if (source != appliedSource_) {
         appliedSource_ = source;
         const size_t pos = size_t(stepOf(source, kSourceSteps));
-        if (pos < sources_.size() && wantedSerial() == attachedSerial_) {
+        if (pos < sources_.size() && wantedSerial() == attachedSerial_ && attaching_) {
+            // The worker may be attaching another device right now: its list is not sources_. Pick by name after
+            // the next attach, nothing meanwhile.
+            wantedSource_ = sources_[pos].name;
+            selected_.store(-1);
+            attachNow_ = true;
+            wake_.notify_all();
+        } else if (pos < sources_.size() && wantedSerial() == attachedSerial_) {
             wantedSource_ = sources_[pos].name;
             selected_.store(int(pos) | sources_[pos].channels << 8, std::memory_order_release);
         } else if (pos >= sources_.size()) {
@@ -415,7 +432,6 @@ tresult PLUGIN_API Receiver::getParamStringByValue(ParamID id, ParamValue value,
     return guarded([&]() -> tresult {
         if (id >= kNumParams) return kResultFalse;
         std::string text;
-        HostCalls calls;
         {
             const std::lock_guard lock(mutex_);
             switch (id) {
@@ -444,10 +460,10 @@ tresult PLUGIN_API Receiver::getParamStringByValue(ParamID id, ParamValue value,
                                                                       : BridgeClient::Status::NotInstalled);
                               break;
             }
-            calls = pending();   // a host call on its own thread: the time to tell what the worker found
         }
+        // Never restartComponent from here: a host may ask for a text from any thread (a display's, say). What the
+        // worker found is told at the next setParamNormalized, setState or setActive, all on the host's main thread.
         UString(string, 128).fromAscii(text.c_str());
-        tell(calls);
         return kResultOk;
     });
 }
@@ -487,7 +503,9 @@ tresult PLUGIN_API Receiver::setState(IBStream* state) {
             wantedSource_ = s.source;
             userChangedDevice_ = false;
             restoredUntilNs_ = shm_detail::monotonicNs() + kRepeatNs;
-            if (attached_ && attachedSerial_ == wantedSerial()) {
+            // An attach in progress (the worker runs it unlocked) may be to another serial: then sources_ is not the
+            // list of the mapping that comes, and no index of it may play. Resolved by name after the next attach.
+            if (attached_ && !attaching_ && attachedSerial_ == wantedSerial()) {
                 resolveSource();
             } else {
                 selected_.store(-1);

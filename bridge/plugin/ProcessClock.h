@@ -2,9 +2,12 @@
 //
 // Who publishes (ruling 32, Task 4 carry 3): at most one instance per process at a time. The first ACTIVATED instance
 // to call process() takes the place with one compare-and-swap inside process(); it keeps it until it is deactivated
-// or goes, and then the next activated instance to process takes it. Only the publisher's worker attaches the clock
-// segment (outside process()), so a scanner that instantiates and never processes never publishes. Every other
-// instance only counts (ClockShare::Publish::Never), so each block's sample comes from one thread, always the same.
+// or goes, and then the next activated instance to process takes it. It also holds a lease, renewed by each of its
+// blocks: a publisher that stays activated but is no longer called (10 ms, or 3 of its blocks if longer, without a
+// block) is replaced by the next activated instance to process, with CASes only. Only the publisher's worker
+// attaches the clock segment (outside process()), so a scanner that instantiates and never processes never
+// publishes. Every other instance only counts (ClockShare::Publish::Never), so each block's sample comes from one
+// thread at a time.
 //
 // Whether continuousTimeSamples names the block (Task 4 carry 1): ClockShare tells blocks apart by it when it is
 // given, else by time. Given by one instance and not by another, the counter would advance twice in one block, so the
@@ -34,7 +37,8 @@ public:
     static uint64_t newId();   // a new instance's id, never 0
 
     // In process(): this block's first FrameIndex. `active`: the instance is activated (only then may it take the
-    // publisher's place). No allocation, no lock, no wait; the only system call is ClockShare's clock_gettime.
+    // publisher's place, or take it from a publisher whose lease ran out). No allocation, no lock, no wait; the only
+    // system call is clock_gettime (vDSO).
     static FrameIndex blockStart(uint64_t id, bool active, int frames, double rate, bool ctsValid, int64_t cts,
                                  Track& track);
 

@@ -1,5 +1,6 @@
 // BridgeClient, the plug-in side of a device segment: validation, status, fades and concurrent use.
 #include "shm/BridgeClient.h"
+#include "shm/ClockShare.h"
 #include "shm/Segment.h"
 #include "tests/Check.h"
 #include "tests/ShmTest.h"
@@ -186,6 +187,21 @@ static void statusFollowsInstallDirHeartbeatAndState() {
     }
     CHECK(!strcmp(BridgeClient::statusText(Status::NotRunning), "bridge not running"));
     CHECK(!strcmp(BridgeClient::statusText(Status::NotInstalled), "not installed"));
+
+    // Another device's segment beats but OTHER has none: not running without bridged's clock segment, not
+    // connected with it; not running again once the beat is old.
+    seg->header().state.store(2);
+    seg->beat(nowNs());
+    BridgeClient other(dir.path, dir.path);
+    other.attach("OTHER");
+    CHECK(other.status(nowNs()) == Status::NotRunning);
+    std::string why;
+    CHECK(ClockShare::createSegment(dir.path, why));
+    other.attach("OTHER");
+    CHECK(other.status(nowNs()) == Status::NotConnected);
+    seg->beat(nowNs() - 300 * kMs);
+    other.attach("OTHER");
+    CHECK(other.status(nowNs()) == Status::NotRunning);
 }
 
 // Any index or size in the segment that would send a read outside the mapping makes it BadSegment.

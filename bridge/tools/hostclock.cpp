@@ -98,11 +98,12 @@ void load(Receiver& r, VST3::Hosting::PluginFactory& factory, const VST3::Hostin
     r.processor->setProcessing(true);
 }
 
-// SCHED_FIFO if this process may; false (and normal priority) otherwise.
-bool realtime() {
+// SCHED_FIFO if this process may: 0; else pthread_setschedparam's error (it returns it, errno is not set) and normal
+// priority.
+int realtime() {
     sched_param p{};
     p.sched_priority = kFifoPriority;
-    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &p) == 0;
+    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &p);
 }
 
 std::atomic<bool> warned{false};
@@ -110,8 +111,8 @@ std::atomic<int> ready{0};             // threads at their priority, waiting for
 std::atomic<uint64_t> firstDue{0};     // the first deadline, the same for both; set once both are ready
 
 void play(Receiver& r, int blocks, double rate) {
-    if (!realtime() && !warned.exchange(true))
-        fprintf(stderr, "hostclock: warning: no SCHED_FIFO (%s); running at normal priority\n", strerror(errno));
+    if (const int error = realtime(); error != 0 && !warned.exchange(true))
+        fprintf(stderr, "hostclock: warning: no SCHED_FIFO (%s); running at normal priority\n", strerror(error));
     ready.fetch_add(1);
     uint64_t start;
     while ((start = firstDue.load()) == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));

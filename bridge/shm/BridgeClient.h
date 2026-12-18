@@ -41,9 +41,10 @@ public:
     // channels == its source's, and the layout's size == header.size (so every sample array lies in the mapping).
     void attach(const std::string& device_serial);
 
-    // No segment: NotInstalled without <install_dir>, else NotRunning (both as of attach()). Heartbeat older than
-    // 200 ms: NotRunning. Else by header.state: 2 Ok, 3 NotConnected, 4 RateNotSupported, 0/1 NotRunning, other
-    // values BadSegment. No system call.
+    // No segment: NotInstalled without <install_dir>; NotConnected if bridged runs (its clock segment is there and
+    // another device segment beats: the device is not plugged in); else NotRunning (all as of attach()). Heartbeat
+    // older than 200 ms: NotRunning. Else by header.state: 2 Ok, 3 NotConnected, 4 RateNotSupported, 0/1 NotRunning,
+    // other values BadSegment. No system call.
     Status status(uint64_t now_ns) const;
 
     // Reads frames [block_start - offset_frames, + frames) of source `source` into out[0 .. out_channels-1]

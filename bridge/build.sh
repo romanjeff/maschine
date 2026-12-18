@@ -62,6 +62,9 @@ link=$(ninja -C $B -t commands Bridge | grep -- "-o VST3/Release/Bridge.vst3/Con
 echo "$link" | grep -q libbridge_shm.a || fail "no link command of the plug-in found"
 echo "$link" | grep -oE 'lib(samplerate_static|bridge_dsp|bridge_engine|bridge_daemon|bridge_sim)\.a|-l(usb|asound)[^ ]*' \
     && fail "the plug-in links resampler, USB, ALSA or bridged code"
+# A "unique" (STB_GNU_UNIQUE) symbol pins a library in memory for good: a host that unloads and loads the plug-in
+# again would keep the old copy (and its counter). None may be left.
+readelf -W --dyn-syms $so | grep -q " UNIQUE " && fail "the plug-in has STB_GNU_UNIQUE symbols: it can never be unloaded"
 # Run the validator again here: the build step runs it only when the plug-in was rebuilt.
 R $B/bin/Release/validator $vst3 > $B/logs/validator.log 2>&1 \
     || { grep -iE -B3 -A3 'fail' $B/logs/validator.log | head -40; fail validator; }

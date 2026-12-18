@@ -124,7 +124,16 @@ lab_add_plugin(Bridge VERSION ${PROJECT_VERSION} plugin/Factory.cpp plugin/Recei
 target_include_directories(Bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(Bridge PRIVATE bridge_shm pthread)
 # Without this, inline statics leave "unique" symbols, and glibc never unloads the library (see touchingpads).
+# The same for every static library linked into it: one "unique" symbol anywhere pins the whole library (bridge_shm
+# has std::to_string's digit table; the PC compiler makes std::piecewise_construct one in the VST3 SDK's objects).
+# build.sh checks that none is left; receiver_test checks that the library really goes on dlclose.
 target_compile_options(Bridge PRIVATE -fno-gnu-unique)
+foreach(lib bridge_shm bridge_core lab_vst sdk sdk_common base pluginterfaces)
+    get_target_property(type ${lib} TYPE)
+    if(NOT type STREQUAL "INTERFACE_LIBRARY")
+        target_compile_options(${lib} PRIVATE -fno-gnu-unique)
+    endif()
+endforeach()
 
 # Loads the built plug-in the way a host does.
 bridge_add_test(receiver ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)

@@ -10,7 +10,8 @@
 //    The client swaps its mapping itself (two slots, BridgeClient.h); process() never frees anything.
 //  - The host's controller calls (knobs, texts, state) take mutex_, which process() never takes. The host is never
 //    called with mutex_ held, and never from the worker: what it must be told (latency, values the plug-in moved) is
-//    told at the host's next controller call, on its own thread (TouchingPads' rule; restartComponent belongs to the
+//    told at the host's next setParamNormalized, setState or setActive (its main thread; never from
+//    getParamStringByValue, which a host may call from any thread: TouchingPads' rule, restartComponent belongs to the
 //    host's main thread).
 //
 // Device list: sticky. A device found is appended and keeps its place on the Device knob for the instance's life, so
@@ -126,6 +127,7 @@ private:
     std::string wantedSource_;            // by name; "" until chosen: then the knob's place counts
     std::string attachedSerial_;          // what client_ was last attached to
     bool attached_ = false;               // client_ was attached at least once
+    bool attaching_ = false;              // the worker is in client_->attach() (unlocked): sources_ may be stale
     bool userChangedDevice_ = false;      // a source name missing on the new device then falls back to the first
     double appliedDevice_ = 0.0, appliedSource_ = 0.0;   // knob values already acted on
     uint32_t toldLatency_ = 0;            // what the host was told last
