@@ -104,28 +104,22 @@ int runWorker(const WorkerOptions& o, const std::vector<DeviceMatcher>& matchers
              1000.0 * engine.fixedDelayFrames() / rate, rate);
 
     // The clock thread: every Maschine block's clock sample on to the engine.
-    std::atomic<bool> clockStop{false};
+    // The reader is opened by this (main) thread only, never by the FIFO clock thread; clockReady hands it over
+    // (release here, acquire there), and from then on only the clock thread uses it.
+    std::atomic<bool> clockStop{false}, clockReady{haveClock};
     std::thread clock([&] {
         // A real-time thread from here on: only rt() logging.
         std::string w;
         if (setRealtime(kClockPriority, w)) log.rt("clock thread: SCHED_FIFO %d", kClockPriority);
         else log.rt("clock thread: %s; running at normal priority", w.c_str());
-        uint64_t nextOpen = 0;
         while (!clockStop.load(std::memory_order_relaxed)) {
-            const uint64_t now = shm_detail::monotonicNs();
-            if (!haveClock && now >= nextOpen) {
-                std::string ignored;
-                haveClock = reader.open(o.paths.shm_dir, ignored);
-                if (haveClock) log.rt("clock segment opened");
-                else nextOpen = now + 1000000000ull;
-            }
-            if (haveClock) engine.pollClock(reader, now);
+            if (clockReady.load(std::memory_order_acquire)) engine.pollClock(reader, shm_detail::monotonicNs());
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
 
     const double t0 = monotonicSeconds();
-    double nextStats = t0 + 60.0;
+    double nextStats = t0 + 60.0, nextOpen = t0 + 1.0;
     while (!stop.load(std::memory_order_relaxed) || e->sim_ignore_sigterm) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         const double now = monotonicSeconds();
@@ -135,6 +129,15 @@ int runWorker(const WorkerOptions& o, const std::vector<DeviceMatcher>& matchers
             const rlimit noCore{0, 0};
             setrlimit(RLIMIT_CORE, &noCore);   // no core file for a test's deliberate crash
             std::abort();
+        }
+        if (!haveClock && now >= nextOpen) {   // the clock segment was missing at start: try again every second
+            std::string ignored;
+            haveClock = reader.open(o.paths.shm_dir, ignored);
+            if (haveClock) {
+                clockReady.store(true, std::memory_order_release);
+                log.line("clock segment opened");
+            }
+            nextOpen = now + 1.0;
         }
         if (now >= nextStats) {
             logStats(log, engine, "counters");

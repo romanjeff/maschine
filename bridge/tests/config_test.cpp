@@ -194,7 +194,25 @@ static void matchingBySerialOrProduct() {
     CHECK(c.find("S0001", "syntakt") == nullptr);   // case matters: names are as the device reports them
 }
 
+// Fix round 1: an error key before "match" still leaves the entry findable, so its device is disabled rather than
+// served by a broader entry further down.
+static void errorBeforeMatchStillDisablesItsDevice() {
+    Lines log;
+    const Config c = parseConfig(R"({"devices":[
+        {"profile":"fast","match":"Syntakt","enabled":true,"mode":"overbridge"},
+        {"match":"Elektron","enabled":true,"mode":"overbridge","sources":["Main"]}]})", log.sink());
+    log.print("errorBeforeMatchStillDisablesItsDevice");
+    CHECK(c.devices.size() == 2);
+    if (c.devices.size() != 2) return;
+    const DeviceConfig* d = c.find("S0001", "Elektron Syntakt");
+    CHECK(d == &c.devices[0]);
+    CHECK(d && !d->enabled && !d->error.empty());
+    CHECK(log.lines.size() == 1 && log.containing("line 2:", "\"profile\"") == 1);
+    CHECK(c.find("S0002", "Elektron Digitakt") == &c.devices[1]);
+}
+
 int main() {
+    errorBeforeMatchStillDisablesItsDevice();
     parsesTheBriefsExample();
     configErrorDisablesOnlyThatDevice();
     unknownKeysAreReportedNotFatal();

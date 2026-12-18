@@ -263,6 +263,13 @@ public:
         int simLine = 0;
         std::string simKey;
         std::set<std::string> seen;
+        // "match" first, wherever it stands: an entry disabled by an error before it must still be found by
+        // Config::find (and so disable its device), never let a broader entry serve the device instead.
+        for (const Value::Member& m : v_.members)
+            if (m.key == "match" && m.value.type == Value::String && !m.value.str.empty()) {
+                d.match = m.value.str;
+                break;
+            }
         for (const Value::Member& m : v_.members) {
             const Value& x = m.value;
             if (!seen.insert(m.key).second) { error(m.line, quoted(m.key) + " is given twice", d); break; }

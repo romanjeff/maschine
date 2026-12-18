@@ -10,7 +10,8 @@
 //    (vsnprintf with %f/%g may in principle allocate for huge precisions; keep rt() formats simple.)
 //  - Size cap per file (5 MB): a line that would pass it is not written; instead one "log full" line ends the file,
 //    also with several processes writing (writes are O_APPEND and under flock, which only the writer takes).
-//    The next day's file starts empty.
+//    The next day's file starts empty. Opening a day's file deletes all but the newest keep_files (14) of
+//    bridged-YYYYMMDD.log in the directory, so the logs never fill /ni.
 //  - If the directory cannot be made or the file cannot be opened, lines go to stderr instead.
 #pragma once
 
@@ -32,6 +33,7 @@ public:
         std::string tag;              // "supervisor" or the worker's serial
         uint64_t cap_bytes = 5u << 20;
         bool echo_stderr = false;     // also write every line to stderr (bridged run by hand)
+        int keep_files = 14;          // when a day's file is opened, older bridged-YYYYMMDD.log beyond this go
     };
     explicit Log(Options);
     ~Log();   // writes what is queued, stops the log thread
@@ -62,6 +64,7 @@ private:
     void drain();                                        // writeMutex_ held
     void threadMain();
     bool openFor(const tm& local);                       // writeMutex_ held
+    void prune();                                        // writeMutex_ held: retention, see keep_files
 
     const Options o_;
     const int pid_;
@@ -75,7 +78,7 @@ private:
 
     mutable std::mutex writeMutex_;
     int fd_ = -1;
-    int day_ = -1;                                       // tm_yday*10000+year of the open file
+    int day_ = -1;                                       // year*1000 + tm_yday of the open file
     bool full_ = false;                                  // this file reached the cap (this process knows)
     std::string path_;
 

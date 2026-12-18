@@ -56,6 +56,8 @@ cat > "$unit.new" <<'UNIT'
 [Unit]
 Description=bridged: USB audio devices in Maschine
 After=sound.target
+# Never give up restarting: at boot the clock segment may fail until /dev/shm and group audio are there.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <time.h>
@@ -32,6 +33,15 @@ std::string describe(int status) {
     else if (WIFSIGNALED(status)) snprintf(b, sizeof b, "signal %d (%s)", WTERMSIG(status), strsignal(WTERMSIG(status)));
     else snprintf(b, sizeof b, "status 0x%x", unsigned(status));
     return b;
+}
+
+std::string jsonEscape(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) >= 0x20) out += c;
+    }
+    return out;
 }
 
 bool samePort(const UsbDeviceInfo& a, const UsbDeviceInfo& b) { return a.bus == b.bus && a.address == b.address; }
@@ -157,7 +167,17 @@ void Supervisor::arrived(const UsbDeviceInfo& u, double now) {
              unsigned(u.vid), unsigned(u.pid), u.bus, u.address);
 
     const DeviceConfig* entry = config_.find(u.serial, u.product);
-    if (!entry) { log_.line("%s: not in %s; not served", what, o_.paths.config.c_str()); return; }
+    if (!entry) {
+        // A ready-to-paste entry: the serial (or the product name, if it has none) and the first matcher's kind.
+        std::string kind;
+        for (const DeviceMatcher& m : matchers_)
+            if (m.matches && m.matches(u)) { kind = m.kind; break; }
+        log_.line("%s: not in %s; not served. To serve it, add to \"devices\": "
+                  "{ \"match\": \"%s\", \"enabled\": true, \"mode\": \"%s\" }",
+                  what, o_.paths.config.c_str(), jsonEscape(u.serial.empty() ? u.product : u.serial).c_str(),
+                  kind.c_str());
+        return;
+    }
     if (!entry->error.empty()) {
         log_.line("%s: its entry (line %d) has an error, see above; disabled", what, entry->line);
         return;
@@ -182,6 +202,7 @@ void Supervisor::removed(const UsbDeviceInfo& u, double now) {
     w.wanted = false;
     log_.line("device %s unplugged", it->first.c_str());
     if (w.running) terminate(w, now);
+    else dropSegment(it->first);   // a crashed worker waiting for its restart left one
 }
 
 void Supervisor::terminate(WorkerRecord& w, double now) {
@@ -244,9 +265,11 @@ void Supervisor::reap(double now) {
             log_.line("worker %s (pid %d) stopped: %s", id.c_str(), int(w.pid), how.c_str());
             w.stopping = w.killed = false;
             w.restartAt = now;   // plugged in again meanwhile: start at once
+            if (!(w.wanted && w.present)) dropSegment(id);   // a killed worker could not remove its own
         } else if (r == w.pid && WIFEXITED(status) && WEXITSTATUS(status) == kExitNothingToDo) {
             log_.line("worker %s (pid %d) has nothing to serve; not restarted", id.c_str(), int(w.pid));
             w.wanted = false;
+            dropSegment(id);
         } else {
             ++w.crashes;
             const double d = w.backoff.onExit(w.startTimes.empty() ? now : w.startTimes.back(), now);
@@ -254,6 +277,16 @@ void Supervisor::reap(double now) {
             log_.line("worker %s (pid %d) ended: %s; restart in %.1f s", id.c_str(), int(w.pid), how.c_str(), d);
         }
     }
+}
+
+void Supervisor::dropSegment(const std::string& id) {
+    // Only called with no live worker for `id` (this thread is the only one that starts them). Same rule as
+    // ~Segment: unlink only the file that was looked at (inode checked again just before), a regular file of ours.
+    const std::string path = o_.paths.shm_dir + "/bridge-" + id;
+    struct stat a{}, b{};
+    if (lstat(path.c_str(), &a) != 0 || !S_ISREG(a.st_mode) || a.st_uid != geteuid()) return;
+    if (lstat(path.c_str(), &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) return;
+    if (unlink(path.c_str()) == 0) log_.line("removed the segment %s its worker left", path.c_str());
 }
 
 void Supervisor::stopAll() {
@@ -283,6 +316,7 @@ void Supervisor::stopAll() {
         keep(w.exitTimes, monotonicSeconds());
         log_.line("worker %s (pid %d) stopped: %s", id.c_str(), int(w.pid), describe(status).c_str());
         w.stopping = w.killed = false;
+        dropSegment(id);
     }
 }
 

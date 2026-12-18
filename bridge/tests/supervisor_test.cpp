@@ -21,6 +21,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -309,6 +310,12 @@ static void crashedWorkerRestartsWithBackoff() {
     CHECK(WIFSIGNALED(w->lastStatus) && WTERMSIG(w->lastStatus) == SIGABRT);
     const std::string text = r.logText();
     CHECK(count(text, "restart in") >= 4);
+
+    // Unplugged while crashing: no stale segment is left, whether the worker was waiting for its restart (the
+    // supervisor removes what the aborted worker left) or running (it stops and removes its own).
+    r.watcher.leave(simDevice("C-1", "Crashy Box"));
+    const bool gone = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec("C-1")->running; });
+    CHECK(gone && !exists(r.shm + "/bridge-C-1"));
 }
 
 // Devices that are not in config.json, disabled, or whose entry has an error get no worker; each says why in the log.
@@ -331,6 +338,7 @@ static void disabledOrUnconfiguredDevicesGetNoWorker() {
     CHECK(count(text, "line 3:") == 1 && count(text, "\"profile\"") == 1);   // the config error, once
     CHECK(count(text, "D-1") >= 1 && count(text, "disabled") >= 2);
     CHECK(count(text, "D-3") >= 1 && count(text, "not in") >= 1);
+    CHECK(count(text, "{ \"match\": \"D-3\", \"enabled\": true, \"mode\": \"sim\" }") == 1);   // ready to paste
     CHECK(count(text, "D-4") >= 1 && count(text, "no back end") >= 1);
 }
 
@@ -364,12 +372,15 @@ static void stopEscalatesToSigkill() {
         r.watcher.arrive(simDevice("K-1", "Stubborn"));
         r.sup->poll(monoNow());
         CHECK(r.rec("K-1") && r.rec("K-1")->running);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));   // the worker is up and has its handler
+        const bool up = r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-K-1"); });
+        CHECK(up);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));   // past the worker's start: it has its handler
         const double t = monoNow();
         r.sup->stopAll();
         took = monoNow() - t;
         status = r.rec("K-1")->lastStatus;
         CHECK(!r.rec("K-1")->running);
+        CHECK(!exists(r.shm + "/bridge-K-1"));   // the killed worker could not remove it: the supervisor did
     }
     printf("stopEscalatesToSigkill: stopped in %.2f s, %s %d\n", took, WIFSIGNALED(status) ? "signal" : "exit",
            WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
@@ -377,7 +388,105 @@ static void stopEscalatesToSigkill() {
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 }
 
+// The clock segment missing when a worker starts (Fix round 1, minor 3): the worker's main thread opens it once it
+// exists, hands it to the clock thread, and the device runs.
+static void clockSegmentAppearingLaterIsPickedUp() {
+    Rig r("{ \"devices\": [ " + simEntry("Late Clock") + " ] }");
+    unlink((r.shm + "/bridge-clock").c_str());
+    r.watcher.arrive(simDevice("L-1", "Late Clock"));
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return exists(r.shm + "/bridge-L-1"); }));
+    std::string why;
+    CHECK(ClockShare::createSegment(r.shm, why));
+    ClockPump clock;
+    CHECK(clock.attach(r.shm));
+    BridgeClient c(r.shm, r.dir.path);
+    const double t0 = monoNow();
+    bool ok = false;
+    for (int polls = 0; monoNow() < t0 + 40.0 && !ok;) {
+        clock.step();
+        if (++polls % 8 == 0) { r.sup->poll(monoNow()); c.attach("L-1"); }
+        ok = c.status(nowNs()) == BridgeClient::Status::Ok;
+    }
+    printf("clockSegmentAppearingLaterIsPickedUp: running %.1f s after the clock segment appeared\n", monoNow() - t0);
+    CHECK(ok);
+    CHECK(count(r.logText(), "clock segment opened") == 1);
+}
+
+// The supervisor in its own process (`--test-supervisor <dir>`), for killedSupervisorTakesItsWorkersWith: serves
+// one sim device and writes its worker's pid to <dir>/worker.pid; runs until killed.
+static int testSupervisorMain(const std::string& dir) {
+    Log log({dir + "/logs", "supervisor"});
+    FakeWatcher w;
+    Supervisor::Options o;
+    o.paths = {dir + "/config.json", dir + "/shm", dir + "/logs"};
+    o.worker_command = selfCommand(3);
+    Supervisor sup(o, simMatchers(), w, log);
+    std::string why;
+    if (!sup.start(why)) { printf("test supervisor: %s\n", why.c_str()); return 1; }
+    w.arrive(simDevice("P-1", "Orphan Box"));
+    for (bool written = false;;) {
+        sup.poll(monoNow());
+        const WorkerRecord* r = sup.record("P-1");
+        if (!written && r && r->running) {
+            std::ofstream(dir + "/worker.pid.tmp") << r->pid << "\n";
+            rename((dir + "/worker.pid.tmp").c_str(), (dir + "/worker.pid").c_str());
+            written = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// A supervisor killed outright (SIGKILL: no stopAll) takes its workers with it: PR_SET_PDEATHSIG gives each a
+// SIGTERM, and it stops cleanly within 1 s, removing its segment. The worker is this test's grandchild; as child
+// subreaper this test inherits and reaps it.
+static void killedSupervisorTakesItsWorkersWith() {
+    TempDir dir;
+    mkdir(dir.file("shm").c_str(), 0755);
+    std::ofstream(dir.file("config.json")) << "{ \"devices\": [ " << simEntry("Orphan Box") << " ] }\n";
+    CHECK(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
+    std::vector<std::string> args = selfCommand(gArgc);
+    args.push_back("--test-supervisor");
+    args.push_back(dir.path);
+    std::vector<char*> argv;
+    for (std::string& s : args) argv.push_back(s.data());
+    argv.push_back(nullptr);
+    const pid_t sup = fork();
+    if (sup == 0) {
+        execv("/proc/self/exe", argv.data());
+        _exit(127);
+    }
+    pid_t worker = 0;
+    const std::string segment = dir.file("shm") + "/bridge-P-1";
+    for (const double until = monoNow() + 15.0; monoNow() < until && !(worker > 0 && exists(segment));) {
+        std::ifstream(dir.file("worker.pid")) >> worker;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(worker > 0 && exists(segment));
+    const double t = monoNow();
+    kill(sup, SIGKILL);
+    int status = 0;
+    CHECK(waitpid(sup, &status, 0) == sup && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    bool reaped = false;
+    int ws = 0;
+    while (worker > 0 && !reaped && monoNow() < t + 1.0) {
+        reaped = waitpid(worker, &ws, WNOHANG) == worker;
+        if (!reaped) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    printf("killedSupervisorTakesItsWorkersWith: worker %s %.3f s after the supervisor's SIGKILL (%s %d)\n",
+           reaped ? "gone" : "still running", monoNow() - t, WIFSIGNALED(ws) ? "signal" : "exit",
+           WIFSIGNALED(ws) ? WTERMSIG(ws) : WEXITSTATUS(ws));
+    CHECK(reaped && WIFEXITED(ws) && WEXITSTATUS(ws) == 0);
+    CHECK(!exists(segment));
+    if (worker > 0 && !reaped) {   // do not leave it behind
+        kill(worker, SIGKILL);
+        while (waitpid(worker, &ws, 0) < 0 && errno == EINTR) {}
+    }
+    prctl(PR_SET_CHILD_SUBREAPER, 0);
+    CHECK(waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD);
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && strcmp(argv[1], "--test-supervisor") == 0) return testSupervisorMain(argv[2]);
     // A worker started by a supervisor of this test: the same entry as bridged's.
     if (isWorkerInvocation(argc, argv)) return daemonMain(argc, argv, simMatchers(), nullptr);
     gArgc = argc;
@@ -389,6 +498,8 @@ int main(int argc, char** argv) {
     disabledOrUnconfiguredDevicesGetNoWorker();
     staleSegmentIsReplaced();
     stopEscalatesToSigkill();
+    clockSegmentAppearingLaterIsPickedUp();
+    killedSupervisorTakesItsWorkersWith();
     printf("supervisor_test: %d failed\n", checkFailures);
     return checkExit();
 }

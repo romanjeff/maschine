@@ -161,7 +161,38 @@ static void unwritableDirFallsBackToStderr() {
     CHECK(log.currentPath().empty());
 }
 
+// Retention: opening a day's file keeps the newest 14 bridged-YYYYMMDD.log (today's among them), deletes older
+// ones, and leaves every other file alone.
+static void keepsTheNewest14Files() {
+    TempDir dir;
+    std::vector<std::string> old;
+    for (int day = 1; day <= 20; ++day) {
+        char name[40];
+        snprintf(name, sizeof name, "bridged-202001%02d.log", day);
+        std::ofstream(dir.file(name)) << "old\n";
+        old.push_back(name);
+    }
+    std::ofstream(dir.file("notes.txt")) << "mine\n";
+    std::ofstream(dir.file("bridged-2020x101.log")) << "not a dated log\n";
+    std::string path;
+    {
+        Log log({dir.path, "keep"});
+        log.line("today");
+        path = log.currentPath();
+    }
+    auto exists = [](const std::string& p) { struct stat st; return stat(p.c_str(), &st) == 0; };
+    int kept = 0;
+    for (int i = 0; i < 20; ++i) {
+        const bool e = exists(dir.file(old[size_t(i)]));
+        kept += e;
+        CHECK(e == (i >= 7));   // the 13 newest old ones + today's = 14
+    }
+    printf("keepsTheNewest14Files: %d of 20 old files kept, today's %s\n", kept, exists(path) ? "kept" : "gone");
+    CHECK(exists(path) && exists(dir.file("notes.txt")) && exists(dir.file("bridged-2020x101.log")));
+}
+
 int main() {
+    keepsTheNewest14Files();
     linesArePrefixedAndFileIsDated();
     capEndsWithOneLogFullLine();
     realTimeLinesFromManyThreads();

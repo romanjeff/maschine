@@ -8,6 +8,8 @@
 //  - A device unplugged: its worker gets SIGTERM (it stops cleanly and removes its segment). Plugged in again: a new
 //    worker at once.
 //  - stopAll() (SIGTERM to bridged): SIGTERM to every worker, SIGKILL to those still running 2 s later, all reaped.
+//  - A worker that ends and is not started again (device gone, stop asked, SIGKILLed, nothing to do) has its
+//    segment removed by the supervisor if the worker could not remove it itself, so no stale segment stays.
 //  - Workers get PR_SET_PDEATHSIG SIGTERM, so a supervisor killed outright takes them with it.
 //  - Config is read at start (and by each worker when it starts); a change takes effect with the next worker start
 //    of that device (replug) or a restart of bridged.
@@ -103,6 +105,7 @@ private:
     void spawn(WorkerRecord&, const std::string& id, double now);
     void terminate(WorkerRecord&, double now);
     void reap(double now);
+    void dropSegment(const std::string& id);   // a dead worker's /dev/shm/bridge-<id>, see Supervisor.cpp
 
     const Options o_;
     const std::vector<DeviceMatcher> matchers_;

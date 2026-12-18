@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -170,7 +171,31 @@ bool Log::openFor(const tm& local) {
         return false;
     }
     path_ = path;
+    prune();
     return true;
+}
+
+void Log::prune() {
+    // Names sort by date. Several processes may prune at once: a file already gone is no error.
+    DIR* d = opendir(o_.dir.c_str());
+    if (!d) return;
+    std::vector<std::string> logs;
+    while (dirent* e = readdir(d)) {
+        const char* n = e->d_name;
+        if (strlen(n) != strlen("bridged-YYYYMMDD.log") || strncmp(n, "bridged-", 8) != 0 || strcmp(n + 16, ".log") != 0)
+            continue;
+        bool digits = true;
+        for (int i = 8; i < 16; ++i) digits = digits && n[i] >= '0' && n[i] <= '9';
+        if (digits) logs.push_back(n);
+    }
+    closedir(d);
+    const size_t keep = size_t(std::max(o_.keep_files, 1));   // never today's own file
+    if (logs.size() <= keep) return;
+    std::sort(logs.begin(), logs.end());
+    for (size_t i = 0; i + keep < logs.size(); ++i) {
+        const std::string p = o_.dir + "/" + logs[i];
+        if (p != path_) unlink(p.c_str());   // a file dated after today (clock set back) never costs today's
+    }
 }
 
 void Log::write(const timespec& when, const char* text) {

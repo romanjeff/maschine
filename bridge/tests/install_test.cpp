@@ -116,6 +116,7 @@ static void installIsIdempotent() {
     const std::string unit = e.root + "/etc/systemd/system/bridged.service";
     const std::string text = readFile(unit);
     CHECK(count(text, "Restart=always") == 1 && count(text, "After=sound.target") == 1);
+    CHECK(count(text, "StartLimitIntervalSec=0") == 1 && text.find("StartLimitIntervalSec=0") < text.find("[Service]"));
     CHECK(count(text, "WantedBy=multi-user.target") == 1 && count(text, "ExecStart=/ni/bridge/bin/bridged") == 1);
     CHECK(readFile(e.root + "/ni/bridge/bin/bridged") == readFile(e.binary));
     struct stat st{};
