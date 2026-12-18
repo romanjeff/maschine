@@ -95,9 +95,9 @@ bool Supervisor::start(std::string& why) {
     config_ = loadConfig(o_.paths.config, [this](const std::string& s) { log_.line("%s", s.c_str()); });
     log_.line("supervisor started: %zu device entries in %s", config_.devices.size(), o_.paths.config.c_str());
     if (!watcher_.start(
-            [this](const HotplugEvent& e) {
+            [this](const std::vector<HotplugEvent>& batch) {   // a whole batch at once: one poll() sees all of it
                 std::lock_guard<std::mutex> l(eventsMutex_);
-                events_.push_back(e);
+                events_.insert(events_.end(), batch.begin(), batch.end());
             },
             why)) {
         why = "USB hotplug: " + why;
@@ -128,9 +128,9 @@ void Supervisor::poll(double now) {
         std::lock_guard<std::mutex> l(eventsMutex_);
         events.swap(events_);
     }
-    // Ruling 54. What is plugged in after all of these events first, so that whether a serial is shared is known
-    // before any of them is decided; then the removals (they free ids), then the arrivals still plugged in, in port
-    // order: at bridged's start every device comes in one batch, and the ids come out the same every time.
+    // Rulings 54, 55. What is plugged in after all of these events first, so that whether a serial is shared, or a
+    // box has a twin, is known before any of them is decided (at bridged's start every device comes in one batch);
+    // then the removals, then the arrivals still plugged in (in port order, for a log in the same order every time).
     std::vector<UsbDeviceInfo> arrivals;
     for (const HotplugEvent& e : events) {
         if (!matched(e.info)) continue;   // a device no back end takes (a keyboard, a hub): not ours, not logged
@@ -177,16 +177,20 @@ void Supervisor::arrived(const UsbDeviceInfo& u, double now) {
     const std::string port = portPath(u);
     const DeviceConfig* entry = config_.find(u.serial, u.product, u.port, shared);
 
-    // Its id: the one it has (an arrival reported twice), else workerId(), else (an identical box has that one, or
-    // its entry names its port) twinId().
+    // Its id (ruling 55): the one it has (an arrival reported twice), else workerId(), unless another plugged device
+    // has that workerId too or had it at some time since bridged started (an identical box: same model, same
+    // serial), or its entry names its port: then twinId(). So once twins were seen, neither box takes the plain id
+    // again, and an id never moves to the other box; a box already running under the plain id keeps it until it
+    // is unplugged (renaming its segment would cut its audio).
     std::string id;
     for (const auto& [k, r] : workers_)
         if (r.present && sameDevice(r.info, u)) { id = k; break; }
     if (id.empty()) {
         const std::string base = workerId(u);
-        const auto b = workers_.find(base);
-        const bool taken = b != workers_.end() && b->second.present;
-        id = taken || (entry && !entry->port.empty()) ? twinId(base, port) : base;
+        if (std::any_of(present_.begin(), present_.end(),
+                        [&](const UsbDeviceInfo& p) { return !sameDevice(p, u) && workerId(p) == base; }))
+            twinned_.insert(base);
+        id = twinned_.count(base) || (entry && !entry->port.empty()) ? twinId(base, port) : base;
         const auto t = workers_.find(id);
         if (t != workers_.end() && t->second.present) {   // two devices with one port path: cannot happen
             log_.line("device %s (\"%s\") at port %s: another device has that id (%d-%d); not served", id.c_str(),

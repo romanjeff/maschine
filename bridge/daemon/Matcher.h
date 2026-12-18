@@ -41,9 +41,10 @@ struct HotplugEvent {
 class DeviceWatcher {
 public:
     virtual ~DeviceWatcher() = default;
-    // Reports every device present now as arrived, then each change. The callback may run on the watcher's own
-    // thread; it must not block for long.
-    virtual bool start(std::function<void(const HotplugEvent&)> callback, std::string& why) = 0;
+    // Reports every device present now as arrived, all in the first call (ruling 55: the supervisor sees the whole
+    // start-up set at once), then each change; a call may hold several events. The callback may run on the
+    // watcher's own thread; it must not block for long.
+    virtual bool start(std::function<void(const std::vector<HotplugEvent>&)> callback, std::string& why) = 0;
     virtual void stop() = 0;   // no callback runs after it returns
 };
 
@@ -81,8 +82,8 @@ inline std::string portPath(const UsbDeviceInfo& u) {
     return std::to_string(u.bus) + "-dev" + std::to_string(u.address);
 }
 
-// The id of a device whose workerId() is already taken by another plugged device (an identical box), or whose config
-// entry names its port: "<id>-at-<port>", the id cut so that the whole is at most 64 bytes.
+// The id of a device whose workerId() another plugged device has too (an identical box; ruling 55: or had, while this
+// bridged runs), or whose config entry names its port: "<id>-at-<port>", the id cut so that the whole is at most 64 bytes.
 inline std::string twinId(const std::string& id, const std::string& port) {
     std::string suffix = "-at-" + matcher_detail::fileSafe(port);
     if (suffix.size() > 32) suffix.resize(32);

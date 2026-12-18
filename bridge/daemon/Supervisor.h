@@ -13,11 +13,15 @@
 //  - Workers get PR_SET_PDEATHSIG SIGTERM, so a supervisor killed outright takes them with it.
 //  - Config is read at start (and by each worker when it starts); a change takes effect with the next worker start
 //    of that device (replug) or a restart of bridged.
-//  - Ids (ruling 54): a device's worker, log and segment are named workerId() (model and serial). A second plugged
-//    device with the same id (an identical box: same model, same serial) gets twinId() (the id and its port), and
-//    so does a device whose config entry names its port. Arrivals reported together (bridged's start) are taken in
-//    port order, so the box on the lower port path keeps the plain id. A serial picks a config entry only while no
-//    other plugged device reports it (Config::find's serial_shared): Elektron boxes all report 000000000001.
+//  - Ids (rulings 54, 55): a device's worker, log and segment are named workerId() (model and serial). Once two
+//    plugged devices had the same workerId() (identical boxes: same model, same serial) at some time since bridged
+//    started, every box with that workerId() arriving later gets twinId() (the id and its port), and so does a
+//    device whose config entry names its port; a box already running under the plain id keeps it until unplugged.
+//    So an id never moves to the other box while bridged runs; the plain id names a box only while it is the only
+//    one of its model and serial seen. The devices present at start come in one batch (DeviceWatcher), so twins
+//    plugged in then both get twinId(), whatever order they are reported in. To keep a twin's id across restarts
+//    of bridged even when it is plugged in alone, give it a "port" entry. A serial picks a config entry only while
+//    no other plugged device reports it (Config::find's serial_shared): Elektron boxes all report 000000000001.
 //
 // Single-threaded: start(), poll(), stopAll() and record() from one thread. Hotplug events may arrive on the
 // watcher's thread; they are queued and handled in poll().
@@ -30,6 +34,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <sys/types.h>
 #include <vector>
@@ -123,6 +128,7 @@ private:
     bool stopped_ = false;   // stopAll() was called: no worker starts again
     std::map<std::string, WorkerRecord> workers_;
     std::vector<UsbDeviceInfo> present_;   // every plugged device a matcher takes, as of the events handled
+    std::set<std::string> twinned_;        // workerId()s two plugged devices had at once (ruling 55); never shrinks
 
     std::mutex eventsMutex_;
     std::vector<HotplugEvent> events_;

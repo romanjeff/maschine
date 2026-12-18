@@ -54,12 +54,15 @@ std::vector<DeviceMatcher> simMatchers() {
 
 class FakeWatcher : public DeviceWatcher {
 public:
-    bool start(std::function<void(const HotplugEvent&)> cb, std::string&) override { cb_ = std::move(cb); return true; }
+    bool start(std::function<void(const std::vector<HotplugEvent>&)> cb, std::string&) override {
+        cb_ = std::move(cb);
+        return true;
+    }
     void stop() override { cb_ = nullptr; }
-    void arrive(const UsbDeviceInfo& u) { if (cb_) cb_({true, u}); }
-    void leave(const UsbDeviceInfo& u) { if (cb_) cb_({false, u}); }
+    void arrive(const UsbDeviceInfo& u) { if (cb_) cb_({{true, u}}); }
+    void leave(const UsbDeviceInfo& u) { if (cb_) cb_({{false, u}}); }
 private:
-    std::function<void(const HotplugEvent&)> cb_;
+    std::function<void(const std::vector<HotplugEvent>&)> cb_;
 };
 
 UsbDeviceInfo simDevice(const std::string& serial, const std::string& product) {
@@ -394,8 +397,8 @@ static void workerIdsTellModelsAndTwinsApart() {
 
 // Task 11 bug 1, the supervisor: a Syntakt and an A4 with the same serial, and a second A4 (same model, same serial,
 // another port), all plugged in at once: all three are served, each under its config entry's name and its own
-// segment. The first A4 keeps the plain id (a batch of arrivals is taken in port order), the twin's id names its
-// port. A serial-only entry, shared by two plugged boxes, names neither (the log says to match the product name);
+// segment. Neither A4 gets the plain id (ruling 55: two boxes of one model and serial plugged at once both get ids that
+// name their ports, whatever order they arrive in). A serial-only entry, shared by two plugged boxes, names neither (the log says to match the product name);
 // an entry with "port" serves that box, under an id that names the port.
 static void sameSerialBoxesAreAllServed() {
     UsbDeviceInfo stk = simDevice("000000000001", "Sim Syntakt");
@@ -410,6 +413,7 @@ static void sameSerialBoxesAreAllServed() {
     twin.address = 5;
     twin.port = "1-3";
     const std::string idStk = "0000-0b4a-000000000001", idA4 = "0000-0b47-000000000001", idTwin = idA4 + "-at-1-3";
+    const std::string idA4At = idA4 + "-at-1-2";
     {
         Rig r("{ \"devices\": [\n  " + simEntry("Sim Syntakt", ", \"name\": \"Syntakt\"") + ",\n  " +
               simEntry("Sim Four", ", \"name\": \"A4\"") + "\n] }\n");
@@ -418,24 +422,25 @@ static void sameSerialBoxesAreAllServed() {
         r.watcher.arrive(twin);   // before the first A4, in the same batch
         r.watcher.arrive(a4);
         const bool up = r.pollUntil(monoNow() + 10.0, [&] {
-            return exists(seg(idStk)) && exists(seg(idA4)) && exists(seg(idTwin));
+            return exists(seg(idStk)) && exists(seg(idA4At)) && exists(seg(idTwin));
         });
         CHECK(up);
-        for (const std::string& id : {idStk, idA4, idTwin}) {
+        for (const std::string& id : {idStk, idA4At, idTwin}) {
             const WorkerRecord* w = r.rec(id);
             CHECK(w && w->running && w->starts == 1);
         }
+        CHECK(!r.rec(idA4) && !exists(seg(idA4)));
         printf("sameSerialBoxesAreAllServed: names \"%s\", \"%s\", \"%s\"\n", segmentName(seg(idStk)).c_str(),
-               segmentName(seg(idA4)).c_str(), segmentName(seg(idTwin)).c_str());
-        CHECK(segmentName(seg(idStk)) == "Syntakt" && segmentName(seg(idA4)) == "A4" &&
+               segmentName(seg(idA4At)).c_str(), segmentName(seg(idTwin)).c_str());
+        CHECK(segmentName(seg(idStk)) == "Syntakt" && segmentName(seg(idA4At)) == "A4" &&
               segmentName(seg(idTwin)) == "A4");
         // The first A4 unplugged: the twin keeps running under its id; plugged in again, the A4 has its id back.
         r.watcher.leave(a4);
-        const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec(idA4)->running; });
+        const bool stopped = r.pollUntil(monoNow() + 5.0, [&] { return !r.rec(idA4At)->running; });
         CHECK(stopped && r.rec(idTwin)->running && r.rec(idStk)->running);
         r.watcher.arrive(a4);
         r.sup->poll(monoNow());
-        CHECK(r.rec(idA4)->running && r.rec(idA4)->starts == 2 && r.rec(idTwin)->starts == 1);
+        CHECK(r.rec(idA4At)->running && r.rec(idA4At)->starts == 2 && r.rec(idTwin)->starts == 1 && !r.rec(idA4));
         const std::string text = r.logText();
         printf("sameSerialBoxesAreAllServed: log:\n%s", text.c_str());
         CHECK(count(text, "not served") == 0);
@@ -460,6 +465,49 @@ static void sameSerialBoxesAreAllServed() {
         const bool up = r.pollUntil(monoNow() + 10.0, [&] { return exists(r.shm + "/bridge-" + idTwin); });
         CHECK(up && segmentName(r.shm + "/bridge-" + idTwin) == "A4 right" && !r.rec(idA4));
     }
+}
+
+// Review round 1 of ruling 54, ruling 55: an id never moves to another box while bridged runs. A4 #1 plugged in alone
+// has the plain id; A4 #2 (same model and serial) plugged in next gets its port's id. From then on that model and
+// serial is known to come twice: both unplugged, each box plugged in again (alone, in either order) gets its port's
+// id, never the plain one, so a project saved with A4 #1 never plays A4 #2. A box with another serial is not affected.
+static void twinIdsNeverMoveToTheOtherBox() {
+    UsbDeviceInfo a4 = simDevice("000000000001", "Sim Four MKII");
+    a4.pid = 0x0b47;
+    a4.address = 4;
+    a4.port = "1-2";
+    UsbDeviceInfo twin = a4;
+    twin.address = 5;
+    twin.port = "1-3";
+    UsbDeviceInfo other = a4;
+    other.serial = "000000000002";
+    other.address = 6;
+    other.port = "1-4";
+    const std::string idA4 = "0000-0b47-000000000001", idA4At = idA4 + "-at-1-2", idTwin = idA4 + "-at-1-3";
+    const std::string idOther = "0000-0b47-000000000002";
+    Rig r("{ \"devices\": [ " + simEntry("Sim Four", ", \"name\": \"A4\"") + " ] }\n");
+    const auto running = [&](const std::string& id) { return r.rec(id) && r.rec(id)->running; };
+    r.watcher.arrive(a4);
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return running(idA4); }));
+    r.watcher.arrive(twin);
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return running(idTwin); }));
+    CHECK(running(idA4) && !r.rec(idA4At));   // a running worker keeps its id: renaming it would cut its audio
+    r.watcher.leave(a4);
+    r.watcher.leave(twin);
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return !running(idA4) && !running(idTwin); }));
+    r.watcher.arrive(twin);   // the reviewer's case: A4 #2 alone must not take A4 #1's id
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return running(idTwin); }));
+    CHECK(!running(idA4) && r.rec(idA4)->starts == 1 && r.rec(idTwin)->starts == 2);
+    r.watcher.leave(twin);
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return !running(idTwin); }));
+    r.watcher.arrive(a4);     // A4 #1 alone again: its port's id now, not the plain one
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return running(idA4At); }));
+    CHECK(!running(idA4) && r.rec(idA4)->starts == 1);
+    r.watcher.arrive(other);  // another serial of the same model: its plain id
+    CHECK(r.pollUntil(monoNow() + 5.0, [&] { return running(idOther); }));
+    const std::string text = r.logText();
+    printf("twinIdsNeverMoveToTheOtherBox: log:\n%s", text.c_str());
+    CHECK(count(text, "not served") == 0);
 }
 
 // A segment left by a dead worker is never reused: the new worker makes a new file (new inode) for the same serial.
@@ -618,6 +666,7 @@ int main(int argc, char** argv) {
     disabledOrUnconfiguredDevicesGetNoWorker();
     workerIdsTellModelsAndTwinsApart();
     sameSerialBoxesAreAllServed();
+    twinIdsNeverMoveToTheOtherBox();
     staleSegmentIsReplaced();
     stopEscalatesToSigkill();
     clockSegmentAppearingLaterIsPickedUp();

@@ -18,7 +18,7 @@ int UsbWatcher::onHotplug(libusb_context*, libusb_device* dev, int event, void* 
     return 0;   // stay registered
 }
 
-bool UsbWatcher::start(std::function<void(const HotplugEvent&)> callback, std::string& why) {
+bool UsbWatcher::start(std::function<void(const std::vector<HotplugEvent>&)> callback, std::string& why) {
     if (ctx_) { why = "already started"; return false; }
     int rc = libusb_init(&ctx_);
     if (rc != 0) { why = std::string("libusb_init: ") + libusb_error_name(rc); ctx_ = nullptr; return false; }
@@ -74,21 +74,23 @@ void UsbWatcher::threadMain() {
             std::lock_guard<std::mutex> l(pendingMutex_);
             todo.swap(pending_);
         }
-        for (auto& [arrived, dev] : todo) handle(arrived, dev);
+        std::vector<HotplugEvent> batch;
+        for (auto& [arrived, dev] : todo) handle(arrived, dev, batch);
+        if (!batch.empty() && cb_) cb_(batch);
     }
 }
 
-void UsbWatcher::handle(bool arrived, libusb_device* dev) {
+void UsbWatcher::handle(bool arrived, libusb_device* dev, std::vector<HotplugEvent>& out) {
     if (arrived) {
         if (known_.count(dev)) { libusb_unref_device(dev); return; }   // enumerated and announced both
         const UsbDeviceInfo info = read(dev);
         known_.emplace(dev, info);                                     // keeps the reference
-        if (cb_) cb_({true, info});
+        out.push_back({true, info});
         return;
     }
     const auto it = known_.find(dev);
     if (it != known_.end()) {
-        if (cb_) cb_({false, it->second});
+        out.push_back({false, it->second});
         libusb_unref_device(it->first);
         known_.erase(it);
     }
