@@ -1,7 +1,8 @@
 // See OverbridgeBackend.h. Derived from Overwitch (commit 2412fe69497d0ded49c1536dc434df18d21be65d), src/engine.c:
 // run_audio, prepare_v2/v3, the cb_xfr_audio_{in,out}_{v2,v3} callbacks, set_usb_input_data_xfr_v3,
 // set_usb_output_data_xfr_v3. Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi, (C) 2026 Ladislav Rauch,
-// (C) 2026 Zach Denton. GPLv3.
+// (C) 2026 Zach Denton, under the MIT licence whose permission notice is in LICENSE-Overwitch-engine-MIT (it applies
+// to the portions from engine.c); this file as a whole is GPLv3 as all of bridge/daemon/.
 #include "daemon/OverbridgeBackend.h"
 
 #include "daemon/Log.h"
@@ -136,7 +137,7 @@ void OverbridgeBackend::attempt() {
     attempts_.fetch_add(1, std::memory_order_relaxed);
     std::string why;
     ObUsb::Status st = usb_->open(dev_, plan_, this, why);
-    if (st != ObUsb::Status::Ok) { fail(st, why); return; }
+    if (st != ObUsb::Status::Ok) { fail(st, why.c_str()); return; }
 
     // Engine state of a fresh stream (Overwitch: init_mem_v2/v3 and prepare_v2/v3).
     failure_ = ObUsb::Status::Ok;
@@ -169,17 +170,21 @@ void OverbridgeBackend::attempt() {
          dev_.version == ObVersion::V3 ? "packets" : "blocks", obFramesPerBlock(dev_.version),
          attempts_.load() > 1 ? " (after failed attempts)" : "");
     lastLogged_ = -1;
+    quickRetryUsed_ = false;
     if (!connected_) {
         connected_ = true;
         if (cb_.connection) cb_.connection(true);
     }
 }
 
-void OverbridgeBackend::fail(ObUsb::Status st, const std::string& why) {
+void OverbridgeBackend::fail(ObUsb::Status st, const char* why) {
     running_ = false;
     usb_->close();
     failure_ = ObUsb::Status::Ok;
-    nextAttempt_ = hooks_.clock() + kRetrySeconds;
+    // R41's 30 s for bandwidth and a gone device; a generic failure gets one quick retry first.
+    const bool quick = st == ObUsb::Status::Failed && !quickRetryUsed_;
+    if (quick) quickRetryUsed_ = true;
+    nextAttempt_ = hooks_.clock() + (quick ? kFirstFailedRetrySeconds : kRetrySeconds);
     if (connected_) {
         connected_ = false;
         if (cb_.connection) cb_.connection(false);
@@ -188,13 +193,17 @@ void OverbridgeBackend::fail(ObUsb::Status st, const std::string& why) {
     lastLogged_ = int(st);
     switch (st) {
     case ObUsb::Status::Bandwidth:
-        logf("USB bandwidth refused (%s); not connected, trying again every %.0f s", why.c_str(), kRetrySeconds);
+        logf("USB bandwidth refused (%s); not connected, trying again every %.0f s", why, kRetrySeconds);
         break;
     case ObUsb::Status::NoDevice:
-        logf("device gone (%s); not connected", why.c_str());
+        logf("device gone (%s); not connected", why);
         break;
     default:
-        logf("cannot start the stream: %s; not connected, trying again every %.0f s", why.c_str(), kRetrySeconds);
+        if (quick)
+            logf("cannot start the stream: %s; not connected, trying again in %.0f s, then every %.0f s", why,
+                 kFirstFailedRetrySeconds, kRetrySeconds);
+        else
+            logf("cannot start the stream: %s; not connected, trying again every %.0f s", why, kRetrySeconds);
         break;
     }
 }

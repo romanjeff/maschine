@@ -1,10 +1,12 @@
 # Builds the bridge and runs everything in WSL; prints ALL OK last, only if all passed.
-#   MSYS_NO_PATHCONV=1 wsl -u root -e bash /mnt/c/<path to the repository>/bridge/build.sh
+#   MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -u root -e bash /mnt/c/<path to the repository>/bridge/build.sh
 # Always -e and this file: never paste its lines into wsl ... bash -c (the login shell would expand them again).
 # BRIDGE_DRY_RUN=1 prints the folders and what the copy would delete, and changes nothing.
 # Stops at the first failure and shows the relevant log. Logs stay in $B/logs.
 # Third-party sources come from BRIDGE_VENDOR (default: /mnt/c/Users/rjrom/maschine/vendor, git-ignored).
 set -euo pipefail
+# A command that ends the script under -e (also inside the sourced SDK script) still leaves a FAILED line.
+trap 'echo "FAILED: ${0##*/} line $LINENO (exit $?)"' ERR
 unset LD_LIBRARY_PATH
 set +u  # the SDK script reads unset variables
 . ~/maschine-plus-sdk/environment-setup-goldmont-64-poky-linux
@@ -19,6 +21,13 @@ VENDOR=${BRIDGE_VENDOR:-/mnt/c/Users/rjrom/maschine/vendor}
 safe_dir() {
     case "${1:?}" in *..*) echo "FAILED: refusing folder with '..': $1"; exit 1 ;; esac
     case "$1" in "$HOME"/maschine-?*) ;; *) echo "FAILED: refusing folder outside $HOME/maschine-*: $1"; exit 1 ;; esac
+    # Also where it really leads: a symlinked ~/maschine-* (or a link inside it) must not take rsync --delete
+    # somewhere else, least of all into /mnt.
+    local real home
+    real=$(realpath -m -- "$1") || { echo "FAILED: cannot resolve $1"; exit 1; }
+    home=$(realpath -m -- "$HOME") || { echo "FAILED: cannot resolve HOME"; exit 1; }
+    case "${real:?}" in /mnt/*|/mnt) echo "FAILED: $1 resolves into /mnt: $real"; exit 1 ;; esac
+    case "$real" in "${home:?}"/maschine-?*) ;; *) echo "FAILED: $1 resolves outside $home/maschine-*: $real"; exit 1 ;; esac
 }
 [ -f "${HERE:?}/CMakeLists.txt" ] && [ -f "$HERE/build.sh" ] || { echo "FAILED: HERE is not the bridge folder: $HERE"; exit 1; }
 safe_dir "$B"; safe_dir "$S"

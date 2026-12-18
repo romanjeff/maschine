@@ -3,7 +3,8 @@
 // Derived from Overwitch (https://github.com/dagargo/overwitch, commit 2412fe69497d0ded49c1536dc434df18d21be65d),
 // src/engine.c: usb_init_v2, usb_init_v3, ow_engine_init_control_v3, ow_engine_load_overbridge_name,
 // usb_shutdown_v2/v3. Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi, (C) 2026 Ladislav Rauch,
-// (C) 2026 Zach Denton. GPLv3.
+// (C) 2026 Zach Denton, under the MIT licence whose permission notice is in LICENSE-Overwitch-engine-MIT (it applies
+// to the portions from engine.c); this file as a whole is GPLv3 as all of bridge/daemon/.
 //
 // Interfaces (R38): only the two Overbridge audio interfaces are claimed (v2 / 2.1: 1 alt 3 IN, 2 alt 3 OUT; v3: 3 and
 // 4, alt 1). Unlike Overwitch's v2 path, nothing is detached for libusb_set_configuration(): the configuration is

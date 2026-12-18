@@ -5,7 +5,7 @@
 - `core/`: code shared by the daemon and the plug-ins. No third-party code, no I/O.
 - `shm/`: shared memory between `bridged` and the plug-ins (device segments, the clock share, the plug-in side
   client); library `bridge_shm`, which links `bridge_core` only.
-- `daemon/`: `bridged`. GPLv3 (see `daemon/LICENSE-GPLv3`): the only place Overwitch-derived code may go.
+- `daemon/`: `bridged`. GPLv3 (see `daemon/LICENSE-GPLv3`; the engine port also carries the MIT notice in `daemon/LICENSE-Overwitch-engine-MIT`): the only place Overwitch-derived code may go.
   `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
   `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
   removes it.

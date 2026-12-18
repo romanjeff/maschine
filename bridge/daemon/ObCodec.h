@@ -3,8 +3,8 @@
 //
 // Derived from Overwitch (https://github.com/dagargo/overwitch, commit 2412fe69497d0ded49c1536dc434df18d21be65d),
 // src/engine.{h,c}: Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi, (C) 2026 Ladislav Rauch,
-// (C) 2026 Zach Denton. Overwitch is GPLv3 (engine.{h,c} carry an MIT notice as well); this file is GPLv3 as all of
-// bridge/daemon/.
+// (C) 2026 Zach Denton. engine.{h,c} are MIT-licensed: their permission notice is in LICENSE-Overwitch-engine-MIT
+// (this directory) and applies to the portions taken from them. This file as a whole is GPLv3 as all of bridge/daemon/.
 //
 // Overbridge 2 and 2.1 (interrupt transfers, EP 0x83 in and 0x03 out). A transfer is `blocks` blocks of:
 //     u16 header (big-endian; the host writes 0x07ff, the device sends 0x0700), u16 frame counter (big-endian; the

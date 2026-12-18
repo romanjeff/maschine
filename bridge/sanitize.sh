@@ -1,12 +1,14 @@
 # Runs every test on the build PC itself with gcc's sanitizers; prints SANITIZERS OK last, only if all of them ran
 # and nothing was reported. If a test could not run, the last line is INCOMPLETE with its name, and this fails too.
-#   MSYS_NO_PATHCONV=1 wsl -u root -e bash /mnt/c/<path to the repository>/bridge/sanitize.sh
+#   MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -u root -e bash /mnt/c/<path to the repository>/bridge/sanitize.sh
 # Always -e and this file: never paste its lines into wsl ... bash -c (the login shell would expand them again).
 # BRIDGE_DRY_RUN=1 prints the folders and what the copy would delete, and changes nothing.
 # address: memory errors, leaks and undefined behaviour. thread: data races.
 # Needs g++, cmake and ninja of the PC, and the third-party sources of build.sh (BRIDGE_VENDOR). Not the Maschine+ SDK.
 # Goes on after a finding. Everything is in ~/maschine-sanitize-bridge.
 set -euo pipefail
+# A command that ends the script under -e still leaves a FAILED line.
+trap 'echo "FAILED: ${0##*/} line $LINENO (exit $?)"' ERR
 unset LD_LIBRARY_PATH CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS  # perhaps set for the Maschine+ SDK
 HERE=$(cd "$(dirname "$0")" && pwd)
 B=~/maschine-sanitize-bridge
@@ -19,6 +21,13 @@ VST3SDK=${VST3SDK:-$HOME/maschine-build/examples/build/maschine-plus/_deps/vst3s
 safe_dir() {
     case "${1:?}" in *..*) echo "FAILED: refusing folder with '..': $1"; exit 1 ;; esac
     case "$1" in "$HOME"/maschine-?*) ;; *) echo "FAILED: refusing folder outside $HOME/maschine-*: $1"; exit 1 ;; esac
+    # Also where it really leads: a symlinked ~/maschine-* (or a link inside it) must not take rsync --delete
+    # somewhere else, least of all into /mnt.
+    local real home
+    real=$(realpath -m -- "$1") || { echo "FAILED: cannot resolve $1"; exit 1; }
+    home=$(realpath -m -- "$HOME") || { echo "FAILED: cannot resolve HOME"; exit 1; }
+    case "${real:?}" in /mnt/*|/mnt) echo "FAILED: $1 resolves into /mnt: $real"; exit 1 ;; esac
+    case "$real" in "${home:?}"/maschine-?*) ;; *) echo "FAILED: $1 resolves outside $home/maschine-*: $real"; exit 1 ;; esac
 }
 [ -f "${HERE:?}/CMakeLists.txt" ] && [ -f "$HERE/build.sh" ] || { echo "FAILED: HERE is not the bridge folder: $HERE"; exit 1; }
 safe_dir "$B"; safe_dir "$S"

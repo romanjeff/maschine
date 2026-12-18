@@ -2,7 +2,9 @@
 //
 // Derived from Overwitch's engine (https://github.com/dagargo/overwitch, commit
 // 2412fe69497d0ded49c1536dc434df18d21be65d, src/engine.c: Copyright (C) 2019 Stefan Rehm, (C) 2021 David García
-// Goñi, (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton), GPLv3 as all of bridge/daemon/.
+// Goñi, (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton), MIT-licensed: the notice is in
+// LICENSE-Overwitch-engine-MIT and applies to the portions taken from engine.c. This file as a whole is GPLv3 as all
+// of bridge/daemon/.
 //
 // What is kept from Overwitch: the transfer layout and sizes (ObCodec.h), blocks per transfer, one interrupt transfer
 // in flight per direction for v2 / 2.1 (resubmitted from its own completion) and three isochronous ones for v3, the
@@ -16,9 +18,10 @@
 //
 // Failures (spec 7.6, R41). Opening, claiming, an alt setting or a submit can fail. Then the stream is closed,
 // connection(false) is called once (DeviceEngine shows "not connected"), one log line says why, and the next attempt
-// is 30 s later at the earliest, never sooner: "USB bandwidth refused" (ENOSPC, LIBUSB_ERROR_NO_MEM), "device gone"
-// (LIBUSB_ERROR_NO_DEVICE), else "cannot start the stream: <why>". Retries that fail the same way log nothing more;
-// the attempt that works logs one line and calls connection(true).
+// is 30 s later at the earliest, never sooner, for "USB bandwidth refused" (ENOSPC, LIBUSB_ERROR_NO_MEM) and "device
+// gone" (LIBUSB_ERROR_NO_DEVICE). Any other failure ("cannot start the stream: <why>") is tried once more after 2 s,
+// then every 30 s (kFirstFailedRetrySeconds); the quick retry is used again only after a stream ran. Retries that
+// fail the same way log nothing more; the attempt that works logs one line and calls connection(true).
 //
 // The USB side is an ObUsb: the libusb one (ObUsbLibusb.h) in bridged, a fake in the tests.
 #pragma once
@@ -99,6 +102,9 @@ class OverbridgeBackend : public Backend, private ObUsb::Sink {
 public:
     using Hooks = ObHooks;
     static constexpr double kRetrySeconds = 30.0;
+    // A generic failure (not bandwidth, not a gone device), e.g. a claim racing snd-usb-audio's probe right after a
+    // hot-plug, is tried once more after this, then every kRetrySeconds like the others.
+    static constexpr double kFirstFailedRetrySeconds = 2.0;
 
     OverbridgeBackend(const ObDevice&, const UsbDeviceInfo&, Profile, std::unique_ptr<ObUsb>, Hooks = {});
     ~OverbridgeBackend() override;
@@ -118,7 +124,7 @@ private:
     void threadMain();
     void step(bool may_wait);
     void attempt();
-    void fail(ObUsb::Status, const std::string& why);
+    void fail(ObUsb::Status, const char* why);
     void completed(const ObUsb::Completion&) override;
     void inV2(const ObUsb::Completion&);
     void inV3(const ObUsb::Completion&);
@@ -138,8 +144,9 @@ private:
     std::vector<float> inFrames_, outFrames_;   // made in the constructor
     bool connected_ = true;                     // as DeviceEngine assumes before the first connection()
     ObUsb::Status failure_ = ObUsb::Status::Ok; // set by a completion, handled after pump()
-    std::string failureWhy_;
+    const char* failureWhy_ = "";               // a literal: completions must not allocate (R42)
     int lastLogged_ = -1;                       // the failure kind already logged in this episode
+    bool quickRetryUsed_ = false;               // kFirstFailedRetrySeconds already used in this episode
     double nextAttempt_ = 0.0;
     uint16_t outCounter_ = 0;
     bool v3Synchronized_ = false;

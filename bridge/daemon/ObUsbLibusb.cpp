@@ -1,6 +1,10 @@
 // See ObUsbLibusb.h. Derived from Overwitch (commit 2412fe69497d0ded49c1536dc434df18d21be65d), src/engine.c.
-// Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi, (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton. GPLv3.
+// Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi, (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton, under
+// the MIT licence whose permission notice is in LICENSE-Overwitch-engine-MIT (it applies to the portions from
+// engine.c); this file as a whole is GPLv3 as all of bridge/daemon/.
 #include "daemon/ObUsbLibusb.h"
+
+#include "daemon/Log.h"
 
 #include <libusb-1.0/libusb.h>
 
@@ -69,10 +73,12 @@ int interfaceClass(libusb_device* dev, int interface) {
 LibusbObUsb::~LibusbObUsb() { close(); }
 
 ObUsb::Status LibusbObUsb::claim(int interface, int alt, std::string& why) {
+    errno = 0;
     int rc = libusb_claim_interface(h_, interface);
     if (rc != 0) {
+        const int e = errno;
         why = "claiming interface " + std::to_string(interface) + ": " + libusb_error_name(rc);
-        return obClassifyUsbError(rc, errno);
+        return obClassifyUsbError(rc, e);
     }
     claimed_.push_back(interface);
     // The bus reserves the interface's periodic bandwidth here: ENOSPC is the refusal (spec 7.6).
@@ -115,7 +121,10 @@ bool LibusbObUsb::controlInit(std::string& why) {
 
 ObUsb::Status LibusbObUsb::open(const ObDevice& dev, const Plan& plan, Sink* sink, std::string& why) {
     close();
-    if (!slots_.empty()) { why = "transfers of the last stream are still with libusb"; return Status::Failed; }
+    if (!slots_.empty()) {
+        why = "transfers of the last stream are still with libusb; this device needs a restart of bridged";
+        return Status::Failed;
+    }
     plan_ = plan;
     libusb_context* ctx = nullptr;
     int rc = libusb_init(&ctx);
@@ -136,26 +145,39 @@ ObUsb::Status LibusbObUsb::open(const ObDevice& dev, const Plan& plan, Sink* sin
             d.idVendor == kElektronVid && d.idProduct == dev.pid)
             found = list[i];
     }
-    if (found) rc = libusb_open(found, &h_);
+    int openErrno = 0;
+    if (found) {
+        errno = 0;
+        rc = libusb_open(found, &h_);
+        openErrno = errno;
+    }
     if (list) libusb_free_device_list(list, 1);
     if (!found) {
         why = "no " + std::string(dev.name) + " at " + std::to_string(info_.bus) + "-" + std::to_string(info_.address);
         close();
         return Status::NoDevice;
     }
-    if (rc != 0) { why = err("libusb_open", rc); close(); return obClassifyUsbError(rc, errno); }
+    if (rc != 0) { why = err("libusb_open", rc); close(); return obClassifyUsbError(rc, openErrno); }
     libusb_device* usbdev = libusb_get_device(h_);
 
     // R38: never a set_configuration that would need the MIDI interface's driver detached.
     int config = 0;
+    errno = 0;
     rc = libusb_get_configuration(h_, &config);
-    if (rc != 0) { why = err("libusb_get_configuration", rc); close(); return obClassifyUsbError(rc, errno); }
+    if (rc != 0) {
+        const int e = errno;
+        why = err("libusb_get_configuration", rc);
+        close();
+        return obClassifyUsbError(rc, e);
+    }
     if (config != kConfiguration) {
+        errno = 0;
         rc = libusb_set_configuration(h_, kConfiguration);
         if (rc != 0) {
+            const int e = errno;
             why = err("setting configuration 1 (no kernel driver is detached for it)", rc);
             close();
-            return obClassifyUsbError(rc, errno);
+            return obClassifyUsbError(rc, e);
         }
     }
 
@@ -165,12 +187,21 @@ ObUsb::Status LibusbObUsb::open(const ObDevice& dev, const Plan& plan, Sink* sin
         for (int i : {ifs.in, ifs.out}) {
             if (libusb_kernel_driver_active(h_, i) != 1) continue;
             if (interfaceClass(usbdev, i) == LIBUSB_CLASS_AUDIO) {
-                why = "interface " + std::to_string(i) + " is held by a kernel audio/MIDI driver; not detached";
+                // Unverified on hardware (nobody owns a Tonverk): if its interfaces 3/4 are audio class and bound,
+                // it is never served. This line is what the Tonverk check has to look for.
+                why = std::string(dev.name) + ": audio-class interface " + std::to_string(i) +
+                      " is held by a kernel driver (snd-usb-audio?); not detached";
                 close();
                 return Status::Failed;
             }
+            errno = 0;
             rc = libusb_detach_kernel_driver(h_, i);
-            if (rc != 0) { why = err("detaching a kernel driver", rc); close(); return obClassifyUsbError(rc, errno); }
+            if (rc != 0) {
+                const int e = errno;
+                why = err("detaching a kernel driver", rc);
+                close();
+                return obClassifyUsbError(rc, e);
+            }
             detached_.push_back(i);
         }
         if (!controlInit(why)) { close(); return Status::Failed; }
@@ -182,8 +213,14 @@ ObUsb::Status LibusbObUsb::open(const ObDevice& dev, const Plan& plan, Sink* sin
 
     if (plan.version != ObVersion::V3) {
         for (unsigned char ep : {kInEp, kOutEp}) {
+            errno = 0;
             rc = libusb_clear_halt(h_, ep);
-            if (rc != 0) { why = err("clearing an endpoint", rc); close(); return obClassifyUsbError(rc, errno); }
+            if (rc != 0) {
+                const int e = errno;
+                why = err("clearing an endpoint", rc);
+                close();
+                return obClassifyUsbError(rc, e);
+            }
         }
         // init_mem_v2: the endpoint's packet must be exactly one block of the table's layout.
         const int inBlock = ob::v2BlockLen(dev.outputs, dev.output_count);
@@ -269,9 +306,11 @@ void LibusbObUsb::callback(libusb_transfer* xfr) {
 
 ObUsb::Status LibusbObUsb::pump(int timeout_ms) {
     timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+    errno = 0;
     const int rc = libusb_handle_events_timeout_completed(ctx_, &tv, nullptr);
+    const int e = errno;
     if (rc == 0 || rc == LIBUSB_ERROR_INTERRUPTED) return Status::Ok;
-    return obClassifyUsbError(rc, errno);
+    return obClassifyUsbError(rc, e);
 }
 
 void LibusbObUsb::wake() {
@@ -292,6 +331,10 @@ void LibusbObUsb::close() {
             libusb_handle_events_timeout_completed(ctx_, &tv, nullptr);
         }
         leak = inFlight_ > 0;   // a transfer libusb never gave back must not be freed under it
+        if (leak)
+            if (Log* l = Log::global())
+                l->rt("Overbridge: %d USB transfer(s) never came back from libusb; this device cannot stream again "
+                      "until bridged restarts", inFlight_);
         for (int i : claimed_) libusb_release_interface(h_, i);
         for (int i : detached_) libusb_attach_kernel_driver(h_, i);
         libusb_close(h_);

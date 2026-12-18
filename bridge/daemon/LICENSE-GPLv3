@@ -1,6 +1,7 @@
 The files in this directory are licensed under the GNU General Public License, version 3, because this directory
 contains (or will contain) code derived from Overwitch (https://github.com/dagargo/overwitch).
-Nothing outside bridge/daemon/ may include or link code from here.
+Nothing outside bridge/daemon/ may include or link code from here. Portions taken from Overwitch's src/engine.{h,c}
+are also under the MIT licence; its notice is in LICENSE-Overwitch-engine-MIT and travels with them.
 
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007

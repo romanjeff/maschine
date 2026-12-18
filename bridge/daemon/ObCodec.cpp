@@ -1,7 +1,9 @@
 // See ObCodec.h. Derived from Overwitch (commit 2412fe69497d0ded49c1536dc434df18d21be65d), src/engine.c:
 // ow_engine_read_usb_input_blocks_v2, ow_engine_write_usb_output_blocks_v2, read_usb_input_xfr_v3,
 // write_usb_output_xfr_v3, get_usb_output_frames_v3. Copyright (C) 2019 Stefan Rehm, (C) 2021 David García Goñi,
-// (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton. GPLv3.
+// (C) 2026 Ladislav Rauch, (C) 2026 Zach Denton, under the MIT licence whose permission notice is in
+// LICENSE-Overwitch-engine-MIT (it applies to the portions from engine.c); this file as a whole is GPLv3 as all of
+// bridge/daemon/.
 //
 // Byte order is spelled out byte by byte instead of Overwitch's memcpy + be32toh, which only works on a
 // little-endian host; the result is the same there.

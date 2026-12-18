@@ -659,6 +659,50 @@ static void v3TransfersFollowTheTable() {
            outFrames[3], outFrames[4]);
 }
 
+// A generic failure (not bandwidth, not a gone device) is tried again once after 2 s, then every 30 s; one log line.
+static void genericFailureRetriesQuicklyOnce() {
+    Harness h(0x0b4a);   // Syntakt
+    int down = 0, up = 0;
+    Backend::Callbacks cb;
+    cb.connection = [&](bool c) { (c ? up : down)++; };
+    h.usb->openResults = {ObUsb::Status::Failed, ObUsb::Status::Failed, ObUsb::Status::Failed};
+    std::string why;
+    CHECK(h.backend->start(cb, why));
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 1 && !h.backend->streaming());
+    CHECK(h.count("cannot start the stream") == 1 && h.count("trying again in 2 s") == 1);
+    h.t = 1.99;
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 1);
+    h.t = 2.0;   // the quick retry, refused again: from now on every 30 s
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 2);
+    h.t = 31.99;
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 2);
+    h.t = 32.0;
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 3);
+    CHECK(h.count("cannot start the stream") == 1);   // the same failure: one line
+    h.t = 62.0;   // granted
+    h.backend->poll();
+    CHECK(h.backend->attempts() == 4 && h.backend->streaming());
+    CHECK(down == 1 && up == 1);
+
+    // Bandwidth keeps R41's 30 s, quick retry or not.
+    Harness b(0x0b4a);
+    b.usb->openResults = {ObUsb::Status::Bandwidth};
+    CHECK(b.backend->start({}, why));
+    b.backend->poll();
+    b.t = 29.99;
+    b.backend->poll();
+    CHECK(b.backend->attempts() == 1);
+    h.backend->stop();
+    b.backend->stop();
+    printf("genericFailureRetriesQuicklyOnce: %d attempts, first line: %s\n", h.backend->attempts(),
+           h.lines.empty() ? "-" : h.lines[0].c_str());
+}
+
 // The real USB thread (not manual mode) against the fake: it opens, streams, and stop() ends it for good, also while
 // it waits for a retry. For the thread sanitizer.
 static void threadStartsAndStops() {
@@ -675,8 +719,10 @@ static void threadStartsAndStops() {
         OverbridgeBackend b(*obDeviceByPid(0x0b4a), u, Profile::Low, std::move(fake), h);
         std::string why;
         CHECK(b.start({}, why));
-        for (int i = 0; i < 200 && b.attempts() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        // Poll against a deadline (about 1 s), not a fixed sleep: under TSan on a loaded host attempt() can be slow.
+        // attempts() counts at the start of attempt(), streaming() is true at its end.
+        for (int i = 0; i < 200 && (b.attempts() == 0 || b.streaming() != !refuse); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         CHECK(b.streaming() == !refuse);
         const auto t0 = std::chrono::steady_clock::now();
         b.stop();
@@ -697,6 +743,7 @@ int main() {
     encodesV2Destinations();
     v3TransfersFollowTheTable();
     bandwidthRefusalIsReported();
+    genericFailureRetriesQuicklyOnce();
     printf("overbridge_test: %d failed\n", checkFailures);
     return checkExit();
 }
