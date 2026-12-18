@@ -95,6 +95,12 @@ def main():
 
     controller_src = args.controller if args.controller else args.export / CONTROLLER
     controller = read_lf(controller_src)
+    if args.controller:
+        # the hooks rest on the file actually patched, so its anchors are checked too
+        for needle in EXPECTED[CONTROLLER]:
+            n = controller.count(needle)
+            if n != 1:
+                fail(f"anchor found {n} times (want 1) in {controller_src}: {needle!r}. The other overlay changed it; re-check the spike.")
     if MARK in controller:
         fail(f"{controller_src} already contains the spike block")
     n = controller.count(INSTANCE_ANCHOR)

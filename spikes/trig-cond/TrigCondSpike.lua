@@ -7,11 +7,18 @@
 -- Kill switch: if /run/media/mmcblk0p1/TrigCond/off exists at load, nothing is hooked;
 --              if it appears while running, the spike puts user probabilities back and goes inert.
 -- Every hook body runs in pcall; the first error in a hook latches that hook off and is logged.
+-- Tag: the spike only reads, stores or changes anything for a pattern whose name starts with TAG
+--      (the user renames the test pattern), so opening any other project changes nothing.
 
 local DIR = "/run/media/mmcblk0p1/TrigCond/"
 local LOG_PATH = DIR .. "log.txt"
 local SIDECAR_PATH = DIR .. "conditions.txt"
 local OFF_PATH = DIR .. "off"
+local TAG = "TCSPIKE"
+
+local function tagged(PatternName)
+    return type(PatternName) == "string" and PatternName:sub(1, #TAG) == TAG
+end
 
 local function fileExists(Path)
     local F = io.open(Path, "r")
@@ -56,6 +63,8 @@ local S = {
     Obs = {},               -- Q3 observed values
     Variant = {},           -- which argument variant of a guessed call worked
     FlipCount = 0,
+    Q2Off = false,          -- latched after a RESTORE MISMATCH or a flip error: no more Q2 flips
+    UntagLogged = nil,
 }
 
 local MAX_LINES = 100000
@@ -172,6 +181,10 @@ local function resolveApi()
 
     A.COND_GREATER = resolve("NI.DATA.EventPatternTools.COND_GREATER")
     if A.COND_GREATER == nil then Missing[#Missing + 1] = "NI.DATA.EventPatternTools.COND_GREATER" end
+    A.COND_GREATER_EQUAL = resolve("NI.DATA.EventPatternTools.COND_GREATER_EQUAL")
+    if A.COND_GREATER_EQUAL == nil then Missing[#Missing + 1] = "NI.DATA.EventPatternTools.COND_GREATER_EQUAL" end
+    A.NPOS = resolve("NPOS")   -- global used by StepHelper: `PatternPos ~= NPOS`
+    log("NPOS=" .. str(A.NPOS))
 
     log("API resolved; missing: " .. (#Missing == 0 and "none" or table.concat(Missing, ", ")))
 end
@@ -228,6 +241,7 @@ local function focus()
     if F.Pattern and F.GroupIndex then
         F.PatternKey = "g" .. str(F.GroupIndex) .. "|" .. str(F.PatternName)
     end
+    F.Tagged = tagged(F.PatternName)
     return F
 end
 
@@ -251,15 +265,19 @@ end
 -- variant "t1" uses (t, t + 1). The first variant that finds a note is kept and logged.
 local function notesAt(Seq, Tick, SelectedOnly)
     local function walk(EndTick)
-        local Out, Note, Guard = {}, -1, 0
+        -- Same argument ranges as NI's EventsHelper: note 0..127 only. First call: >= 0, then > last found.
+        local Out, Guard = {}, 0
+        if A.COND_GREATER_EQUAL == nil or A.COND_GREATER == nil then return Out end
+        local Note, Cond = 0, A.COND_GREATER_EQUAL
         while Guard < 128 do
             Guard = Guard + 1
-            local Ev = cv("getNoteEventByNote", Seq, Tick, EndTick, Note, SelectedOnly, A.COND_GREATER)
+            local Ev = cv("getNoteEventByNote", Seq, Tick, EndTick, Note, SelectedOnly, Cond)
             if not Ev then break end
             local N = mv(Ev, "getNote")
-            if type(N) ~= "number" or N <= Note then break end
+            if type(N) ~= "number" or N < Note or (Cond == A.COND_GREATER and N == Note) then break end
             Out[#Out + 1] = N
-            Note = N
+            if N >= 127 then break end
+            Note, Cond = N, A.COND_GREATER
         end
         return Out
     end
@@ -314,7 +332,7 @@ local function loadSidecar()
     local Count = 0
     for Line in F:lines() do
         local G, Sd, T, N, P, Cond, Name = Line:match("^(%-?%d+)\t(%-?%d+)\t(%-?%d+)\t(%-?%d+)\t(%-?%d+)\t(%S+)\t(.*)$")
-        if G and CondIndex[Cond] then
+        if G and CondIndex[Cond] and tagged(Name) then
             local E = { g = tonumber(G), s = tonumber(Sd), t = tonumber(T), n = tonumber(N), userProb = tonumber(P),
                         cond = Cond, pat = Name, applied = nil }
             S.Entries[keyOf(E.g, E.pat, E.s, E.t, E.n)] = E
@@ -343,15 +361,26 @@ end
 -- Q3 observation
 ------------------------------------------------------------------------------------------------------------------------
 
-local function observe()
+-- WithProjectChanged: also call App:hasProjectChanged (GUESS: name list only, no NI script uses it, cost
+-- unknown), so it is called only at start and around flips, never in the 5 Hz poll.
+local function observe(WithProjectChanged)
     local TM = mv(App, "getTransactionManager")
     local SC = mv(App, "getStateCache")
-    return {
+    local O = {
         canUndo = str(mv(TM, "canUndo")),
         canUndoMarker = str(mv(TM, "canUndoMarker")),
-        hasProjectChanged = str(mv(App, "hasProjectChanged")),        -- GUESS: name list only, no NI script uses it
+        hasProjectChanged = "notpolled",
         isCurrentProjectChanged = str(mv(SC, "isCurrentProjectChanged")), -- per-tick change flag (Jam uses it)
     }
+    if WithProjectChanged then
+        local C0 = os.clock()
+        O.hasProjectChanged = str(mv(App, "hasProjectChanged"))
+        if not S.HpcTimed then
+            S.HpcTimed = true
+            log(string.format("PROBE hasProjectChanged first call process_cpu=%.4f s", os.clock() - C0))
+        end
+    end
+    return O
 end
 
 local function obsString(O)
@@ -366,7 +395,7 @@ local function pollObserve()
         -- isCurrentProjectChanged is a per-tick flag; log only when true
         if K == "isCurrentProjectChanged" then
             if V == "true" then Changed = true end
-        elseif S.Obs[K] ~= V then
+        elseif K ~= "hasProjectChanged" and S.Obs[K] ~= V then
             Changed = true
         end
     end
@@ -448,8 +477,13 @@ end
 -- Flip: set the probability of one specific event
 ------------------------------------------------------------------------------------------------------------------------
 
-local function flip(E, Want, Why)
+-- Force (kill switch only): if the selection cannot be snapshotted, change the probability anyway and leave
+-- the selection changed, because a note left at 0 % is worse than a lost selection.
+-- Returns handled (false = deferred).
+local function flip(E, Want, Why, Force)
+    if S.Q2Off and not Force then return true end
     local F = focus()
+    if not tagged(E.pat) then log("FLIP skip untagged pattern " .. str(E.pat)) return true end
     if F.PatternKey ~= ("g" .. str(E.g) .. "|" .. str(E.pat)) then
         log("FLIP skip " .. Why .. " pattern not focused: " .. str(F.PatternKey))
         return true
@@ -464,61 +498,83 @@ local function flip(E, Want, Why)
     end
     local Snap, Why2 = snapshot(F)
     if not Snap then
-        -- rate-limited: a stuck selection would otherwise log 50 lines a second
-        if Why2 ~= S.LastDefer or S.Tick - (S.LastDeferTick or 0) >= 250 then
-            log("FLIP DEFER " .. Why2)
-            S.LastDefer, S.LastDeferTick = Why2, S.Tick
+        if Force then
+            log("FLIP " .. Why .. " forced without selection snapshot (" .. Why2 .. "): selection will change")
+        else
+            -- rate-limited: a stuck selection would otherwise log 50 lines a second
+            if Why2 ~= S.LastDefer or S.Tick - (S.LastDeferTick or 0) >= 250 then
+                log("FLIP DEFER " .. Why2)
+                S.LastDefer, S.LastDeferTick = Why2, S.Tick
+            end
+            return false
         end
-        return false
     end
 
-    local Obs0 = observe()
+    local Obs0 = observe(true)
     local C0 = os.clock()
-    local Ok, Err = c("selectEvents", App, F.Pattern, F.Group, Sound, Set)
-    local F2 = focus()
-    local NSel = cv("numSelectedInPattern", App)
-    local Before = readSelProb(F2)
-    local FocusNote = ""
-    if F2.SoundIndex ~= F.SoundIndex then FocusNote = " focusMovedTo=" .. str(F2.SoundIndex) end
+    local R = {}   -- results filled in by the protected body
+    local BodyOk, BodyErr = pcall(function()
+        local Ok, Err = c("selectEvents", App, F.Pattern, F.Group, Sound, Set)
+        R.SelectOk = str(Ok) .. (Ok and "" or " " .. str(Err))
+        local F2 = focus()
+        R.NSel = cv("numSelectedInPattern", App)
+        R.Before = readSelProb(F2)
+        R.FocusNote = ""
+        if F2.SoundIndex ~= F.SoundIndex then R.FocusNote = " focusMovedTo=" .. str(F2.SoundIndex) end
 
-    -- If the readers only see the focused sound, move focus to the event's sound (logged as a finding).
-    if (NSel ~= 1 or type(Before) ~= "number" or Before < 0) and F2.SoundIndex ~= E.s then
-        local OkF = c("setFocusSound", App, F2.Group, Sound, false)
-        c("selectEvents", App, F2.Pattern, F2.Group, Sound, Set)
-        NSel = cv("numSelectedInPattern", App)
-        Before = readSelProb(F2)
-        FocusNote = FocusNote .. " neededFocusSwitch(ok=" .. str(OkF) .. ")"
-    end
+        -- If the readers only see the focused sound, move focus to the event's sound (logged as a finding).
+        if (R.NSel ~= 1 or type(R.Before) ~= "number" or R.Before < 0) and F2.SoundIndex ~= E.s then
+            local OkF = c("setFocusSound", App, F2.Group, Sound, false)
+            c("selectEvents", App, F2.Pattern, F2.Group, Sound, Set)
+            R.NSel = cv("numSelectedInPattern", App)
+            R.Before = readSelProb(F2)
+            R.FocusNote = R.FocusNote .. " neededFocusSwitch(ok=" .. str(OkF) .. ")"
+        end
 
-    local After, Iters = Before, 0
-    if Ok and NSel == 1 and type(Before) == "number" and Before >= 0 then
-        local Delta = Want - Before
-        if Delta ~= 0 then
-            c("modifySelProb", App, Delta)
-            After = readSelProb(F2)
-            -- GUESS: Delta is in percent. If not, step by 1 and count calls.
-            while After ~= Want and Iters < 110 do
-                Iters = Iters + 1
-                local Prev = After
-                c("modifySelProb", App, Want > After and 1 or -1)
-                After = readSelProb(F2)
-                if After == Prev then break end
+        R.After, R.Iters = R.Before, 0
+        if Ok and R.NSel == 1 and type(R.Before) == "number" and R.Before >= 0 then
+            local Delta = Want - R.Before
+            if Delta ~= 0 then
+                c("modifySelProb", App, Delta)
+                R.After = readSelProb(F2)
+                -- GUESS: Delta is in percent. If not, step by 1 and count calls.
+                while type(R.After) == "number" and R.After ~= Want and R.Iters < 110 do
+                    R.Iters = R.Iters + 1
+                    local Prev = R.After
+                    c("modifySelProb", App, Want > R.After and 1 or -1)
+                    R.After = readSelProb(F2)
+                    if R.After == Prev then break end
+                end
             end
         end
-    end
+    end)
     local C1 = os.clock()
-    local Restored = restore(Snap)
+    local Restored = false
+    if Snap then
+        local OkR, ResR = pcall(restore, Snap)
+        Restored = OkR and ResR
+        if not OkR then log("RESTORE error " .. str(ResR)) end
+    end
     local C2 = os.clock()
-    local Obs1 = observe()
+    local Obs1 = observe(true)
 
     S.FlipCount = S.FlipCount + 1
-    log(string.format("FLIP #%d %s %s pass=%s want=%s before=%s after=%s iters=%d nsel=%s selectOk=%s%s cpu_flip=%.4f cpu_restore=%.4f restored=%s",
-        S.FlipCount, Why, keyOf(E.g, E.pat, E.s, E.t, E.n), str(S.Pass), str(Want), str(Before), str(After), Iters, str(NSel),
-        str(Ok) .. (Ok and "" or " " .. str(Err)), FocusNote, C1 - C0, C2 - C1, str(Restored)))
+    if not BodyOk then log("FLIP ERROR " .. str(BodyErr)) end
+    log(string.format("FLIP #%d %s %s pass=%s want=%s before=%s after=%s iters=%s nsel=%s selectOk=%s%s process_cpu_flip=%.4f process_cpu_restore=%.4f restored=%s",
+        S.FlipCount, Why, keyOf(E.g, E.pat, E.s, E.t, E.n), str(S.Pass), str(Want), str(R.Before), str(R.After),
+        str(R.Iters), str(R.NSel), str(R.SelectOk), R.FocusNote or "", C1 - C0, C2 - C1, str(Restored)))
     log("FLIP-Q3 before " .. obsString(Obs0))
     log("FLIP-Q3 after  " .. obsString(Obs1))
 
-    if After == Want then E.applied = Want end
+    -- applied records what the event is known to hold now (nil = unknown, which shutdown treats as suspect)
+    if type(R.After) == "number" then E.applied = R.After else E.applied = nil end
+    E.suspect = (R.After ~= Want)
+    if (not BodyOk or (Snap and not Restored)) and not S.Q2Off and not Force then
+        S.Q2Off = true
+        S.Queue = {}
+        log("Q2 FLIPS LATCHED OFF after " .. (BodyOk and "RESTORE MISMATCH" or "flip error") ..
+            "; kill switch can still put probabilities back")
+    end
     return true
 end
 
@@ -549,6 +605,7 @@ end
 
 local function entriesFor(PatternKey)
     local L = {}
+    if type(PatternKey) ~= "string" or not tagged(PatternKey:match("^g[^|]*|(.*)$")) then return L end
     for _, E in pairs(S.Entries) do
         if ("g" .. str(E.g) .. "|" .. str(E.pat)) == PatternKey then L[#L + 1] = E end
     end
@@ -570,6 +627,12 @@ local function arm(PatternKey, Why)
     S.Pre = {}
     S.Queue = {}
     local L = entriesFor(PatternKey)
+    if #L == 0 and S.UntagLogged ~= PatternKey then
+        S.UntagLogged = PatternKey
+        log("ARM nothing to do for " .. str(PatternKey) .. " (untagged pattern or no conditions)")
+        return
+    end
+    if #L == 0 then return end
     log("ARM pass 1 for " .. str(PatternKey) .. " (" .. #L .. " entries) " .. Why)
     for _, E in ipairs(L) do evaluate(E, 1, "arm") end
 end
@@ -618,8 +681,8 @@ local function transportTick()
         return
     end
 
-    if type(Pos) ~= "number" then
-        if S.Tick % 50 == 0 then log("POS calcPatternPosition returned " .. str(Pos)) end
+    if type(Pos) ~= "number" or Pos >= 2147483648 or (A.NPOS ~= nil and Pos == A.NPOS) then
+        if S.Tick % 50 == 0 then log("POS calcPatternPosition returned " .. str(Pos) .. " (skipped)") end
         return
     end
 
@@ -652,6 +715,7 @@ local COND_ENCODER = 6   -- logical encoder slot (5 is PROBABILITY); shown in wi
 
 local function conditionDisplay()
     local F = focus()
+    if not F.Tagged then return "untag" end
     local Sel = selectedCached(F)
     if #Sel == 0 then return "-" end
     local Shown
@@ -669,6 +733,10 @@ local function conditionChange(Delta)
     local Total = cv("numSelectedInPattern", App)
     log("UI turn delta=" .. str(Delta) .. " selectedFocused=" .. #Sel .. " selectedTotal=" .. str(Total) ..
         " pattern=" .. str(F.PatternKey) .. " sound=" .. str(F.SoundIndex))
+    if not F.Tagged then
+        log("UI ignored: pattern name " .. str(F.PatternName) .. " does not start with " .. TAG)
+        return
+    end
     if #Sel == 0 or not F.GroupIndex or F.SoundIndex == nil then return end
 
     -- cross-check the enumeration with NI's single-event readers
@@ -684,20 +752,30 @@ local function conditionChange(Delta)
     local NewCond = CONDS[Idx]
 
     local Prob = readSelProb(F)
+    local ProbKnown = type(Prob) == "number" and Prob >= 0 and Prob <= 100
+    if not ProbKnown and NewCond ~= "OFF" then
+        for _, Ev in ipairs(Sel) do
+            if not S.Entries[keyOf(F.GroupIndex, F.PatternName, F.SoundIndex, Ev.t, Ev.n)] then
+                log("UI refused: probability read " .. str(Prob) .. " (mixed or unknown) for a new entry; select events with equal probability")
+                return
+            end
+        end
+    end
     for _, Ev in ipairs(Sel) do
         local K = keyOf(F.GroupIndex, F.PatternName, F.SoundIndex, Ev.t, Ev.n)
         local E = S.Entries[K]
         if NewCond == "OFF" then
-            if E then
+            if E and S.Q2Off and E.applied ~= E.userProb then
+                log("UI OFF kept " .. K .. ": Q2 flips are latched off, so its probability cannot be put back now (use the kill switch)")
+            elseif E then
                 S.Entries[K] = nil
                 if E.applied ~= nil and E.applied ~= E.userProb then queueFlip(E, E.userProb, "off") end
             end
         elseif E then
             E.cond = NewCond
         else
-            local UserProb = (type(Prob) == "number" and Prob >= 0 and Prob <= 100) and Prob or 100
             S.Entries[K] = { g = F.GroupIndex, pat = F.PatternName, s = F.SoundIndex, t = Ev.t, n = Ev.n,
-                             cond = NewCond, userProb = UserProb, applied = nil }
+                             cond = NewCond, userProb = Prob, applied = Prob }
         end
     end
     log("UI set " .. NewCond .. " on " .. #Sel .. " events (userProb read " .. str(Prob) .. ")")
@@ -799,10 +877,6 @@ local function startupProbes()
         local SP = mv(F.Pattern, "getStartParameter")
         local LP = mv(F.Pattern, "getLengthParameter")
         log("PROBE pattern start=" .. str(SP and mv(SP, "getValue")) .. " length=" .. str(LP and mv(LP, "getValue")))
-        local Patterns = F.Group and mv(F.Group, "getPatterns")
-        local Ok, V = m(Patterns, "find", F.Pattern)   -- GUESS: Patterns:find(Pattern) -> index?
-        log("PROBE Group:getPatterns():find(Pattern) ok=" .. str(Ok) .. " value=" .. str(V) ..
-            " size=" .. str(mv(Patterns, "size")))
         local BankP = F.Group and mv(F.Group, "getFocusPatternBankIndexParameter")
         log("PROBE focus pattern bank=" .. str(BankP and mv(BankP, "getValue")))
     end
@@ -810,7 +884,7 @@ local function startupProbes()
     local LockP = Sound and mv(Sound, "getProbabilityLockedParameter")
     log("PROBE PROB LOCK on focused sound=" .. str(LockP and mv(LockP, "getValue")))
     log("PROBE EventSet ctor type=" .. type(resolve("NI.DATA.EventSet")))
-    log("Q3 start " .. obsString(observe()))
+    log("Q3 start " .. obsString(observe(true)))
 end
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -820,16 +894,21 @@ end
 local function shutdown(Why)
     log("KILL " .. Why .. ": restoring user probabilities, then inert")
     S.Queue = {}
-    for _, E in pairs(S.Entries) do
-        if E.applied ~= nil and E.applied ~= E.userProb then
-            local Ok, Err = pcall(flip, E, E.userProb, "kill")
+    local Left = {}
+    for K, E in pairs(S.Entries) do
+        if E.applied ~= E.userProb or E.suspect then
+            local Ok, Err = pcall(flip, E, E.userProb, "kill", true)
             if not Ok then log("KILL restore error " .. str(Err)) end
+            if not Ok or E.applied ~= E.userProb then Left[#Left + 1] = K end
         end
     end
     if S.Dirty then pcall(writeSidecar) end
     S.Active = false
     S.UiOk = false
-    log("KILL done")
+    if #Left > 0 then
+        log("KILL left " .. #Left .. " events NOT at their stored probability (check page 2 by hand): " .. table.concat(Left, " "))
+    end
+    log("KILL done, " .. #Left .. " left flipped")
     flush()
 end
 
