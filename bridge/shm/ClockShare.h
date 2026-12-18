@@ -85,11 +85,21 @@ public:
     bool attach(const std::string& shm_dir, std::string& why);
     bool attached() const { return seg_.load(std::memory_order_acquire) != nullptr; }
 
+    // Who publishes a block's sample (while attached):
+    //  FirstCaller: the first caller of each block (any instance).
+    //  Always / Never: the plug-ins' choice (ruling 32): exactly one instance per process, the publisher, passes
+    //  Always and publishes its block's sample whether or not it was the block's first caller; every other instance
+    //  passes Never and only counts. A block whose publisher does not call is not published.
+    enum class Publish { FirstCaller, Always, Never };
+
     // At the start of every process(): the FrameIndex of this block's first frame. No allocation, no lock, no wait;
-    // the only system call is clock_gettime. block_frames is clamped to [0, kMaxBlock].
-    FrameIndex blockStart(int block_frames, double rate, int64_t continuous_time_samples_or_minus1);
+    // the only system call is clock_gettime. block_frames is clamped to [0, kMaxBlock]; a block of 0 frames is never
+    // published.
+    FrameIndex blockStart(int block_frames, double rate, int64_t continuous_time_samples_or_minus1,
+                          Publish publish = Publish::FirstCaller);
     // The same with the time given (tests).
-    FrameIndex blockStartAt(int block_frames, double rate, int64_t continuous_time_samples_or_minus1, uint64_t now_ns);
+    FrameIndex blockStartAt(int block_frames, double rate, int64_t continuous_time_samples_or_minus1, uint64_t now_ns,
+                            Publish publish = Publish::FirstCaller);
 
 private:
     void publish(FrameIndex frame, int block_frames, double rate, uint64_t now_ns);

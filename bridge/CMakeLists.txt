@@ -13,8 +13,22 @@ if(NOT EXISTS ${SAMPLERATE_DIR}/src/samplerate.c)
     message(FATAL_ERROR "libsamplerate 0.2.2 not found at ${SAMPLERATE_DIR} (set BRIDGE_VENDOR)")
 endif()
 
+# The plug-ins: NI's build modules and VST3 helpers (MIT, vendor/maschine-plus-sdk-examples) and the Steinberg SDK,
+# as in touchingpads/. Configure with -DFETCHCONTENT_SOURCE_DIR_VST3SDK=<checkout> to build without network access.
+set(LAB_DIR "${BRIDGE_VENDOR}/maschine-plus-sdk-examples" CACHE PATH "NI's examples")
+if(NOT EXISTS ${LAB_DIR}/cmake/AddPlugin.cmake)
+    message(FATAL_ERROR "NI's examples not found at ${LAB_DIR} (set LAB_DIR or BRIDGE_VENDOR)")
+endif()
+list(APPEND CMAKE_MODULE_PATH ${LAB_DIR}/cmake)
+include(TargetLauncher)
+include(Vst3Sdk)
+include(AddPlugin)
+add_subdirectory(${LAB_DIR}/common lab_common)
+# The SDK sends programs to bin/<config> (its validator stays there); ours stay at the top of the build folder.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
 # Our own sources build with -Werror; the vendored ones do not.
-file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp shm/*.cpp daemon/*.cpp tests/*.cpp)
+file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp shm/*.cpp daemon/*.cpp plugin/*.cpp tests/*.cpp tools/*.cpp)
 set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
 
 # libsamplerate: only src/*.c, with the config in third_party/samplerate/config.h; none of its build system runs.
@@ -102,3 +116,28 @@ bridge_add_test(supervisor)
 target_link_libraries(supervisor_test PRIVATE bridge_daemon bridge_sim bridge_shm)
 bridge_add_test(install)
 target_compile_definitions(install_test PRIVATE BRIDGE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# The bridge plug-ins, all in ONE library (Bridge.vst3), so that a Maschine process has one ClockShare (Task 4).
+# Ruling 6: they link bridge_shm and bridge_core only: no libsamplerate, no libusb, no ALSA, nothing of daemon/.
+lab_add_plugin(Bridge VERSION ${PROJECT_VERSION} plugin/Factory.cpp plugin/Receiver.cpp plugin/ProcessClock.cpp
+    plugin/DeviceList.cpp)
+target_include_directories(Bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(Bridge PRIVATE bridge_shm pthread)
+# Without this, inline statics leave "unique" symbols, and glibc never unloads the library (see touchingpads).
+target_compile_options(Bridge PRIVATE -fno-gnu-unique)
+
+# Loads the built plug-in the way a host does.
+bridge_add_test(receiver ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp)
+target_link_libraries(receiver_test PRIVATE bridge_shm sdk_hosting ${CMAKE_DL_LIBS})
+add_dependencies(receiver_test Bridge)
+target_compile_definitions(receiver_test PRIVATE BRIDGE_PLUGIN_SO="$<TARGET_FILE:Bridge>")
+
+# A PC host for the plug-in: two instances on two real-time threads (see tools/hostclock.cpp).
+add_executable(hostclock tools/hostclock.cpp
+    ${vst3sdk_SOURCE_DIR}/public.sdk/source/common/memorystream.cpp
+    ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/module_linux.cpp
+    ${vst3sdk_SOURCE_DIR}/public.sdk/source/vst/hosting/plugprovider.cpp)
+target_compile_features(hostclock PRIVATE cxx_std_20)
+target_compile_options(hostclock PRIVATE -Wall -Wextra)
+target_link_libraries(hostclock PRIVATE sdk_hosting pthread ${CMAKE_DL_LIBS})
+add_dependencies(hostclock Bridge)

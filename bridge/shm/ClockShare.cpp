@@ -203,19 +203,24 @@ bool ClockShare::attach(const std::string& shm_dir, std::string& why) {
     return true;
 }
 
-FrameIndex ClockShare::blockStart(int block_frames, double rate, int64_t continuous_time_samples_or_minus1) {
-    return blockStartAt(block_frames, rate, continuous_time_samples_or_minus1, shm_detail::monotonicNs());
+FrameIndex ClockShare::blockStart(int block_frames, double rate, int64_t continuous_time_samples_or_minus1,
+                                  Publish publish) {
+    return blockStartAt(block_frames, rate, continuous_time_samples_or_minus1, shm_detail::monotonicNs(), publish);
 }
 
-FrameIndex ClockShare::blockStartAt(int block_frames, double rate, int64_t cts, uint64_t now_ns) {
+FrameIndex ClockShare::blockStartAt(int block_frames, double rate, int64_t cts, uint64_t now_ns, Publish mode) {
     const int n = std::clamp(block_frames, 0, kMaxBlock);
     uint64_t w = word_.load(std::memory_order_acquire);
     for (;;) {
-        if (sameBlock(w, cts, now_ns)) return FrameIndex(w & kFrameMask) - n;   // all callers of a block pass one n
+        if (sameBlock(w, cts, now_ns)) {
+            const FrameIndex start = FrameIndex(w & kFrameMask) - n;   // all callers of a block pass one n
+            if (mode == Publish::Always && n > 0) publish(start, n, rate, now_ns);
+            return start;
+        }
         const uint64_t start = w & kFrameMask;
         const uint64_t next = tagFor(cts, now_ns) | ((start + uint64_t(n)) & kFrameMask);
         if (word_.compare_exchange_weak(w, next, std::memory_order_acq_rel, std::memory_order_acquire)) {
-            if (n > 0) publish(FrameIndex(start), n, rate, now_ns);
+            if (mode != Publish::Never && n > 0) publish(FrameIndex(start), n, rate, now_ns);
             return FrameIndex(start);
         }
     }

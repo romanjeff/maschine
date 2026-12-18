@@ -1,6 +1,6 @@
 # USB bridge
 
-`bridged` (root program on the Maschine+) and, later, VST3 plug-ins that bring USB audio devices into Maschine as Sounds.
+`bridged` (root program on the Maschine+) and VST3 plug-ins that bring USB audio devices into Maschine as Sounds.
 
 - `core/`: code shared by the daemon and the plug-ins. No third-party code, no I/O.
 - `shm/`: shared memory between `bridged` and the plug-ins (device segments, the clock share, the plug-in side
@@ -9,6 +9,14 @@
   `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
   `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
   removes it.
+- `plugin/`: the bridge plug-ins, all in one library `Bridge.vst3` (one clock share per Maschine process). Now the
+  Bridge Receiver (vendor Maschine Lab): one source of one device into a Sound. Links `bridge_shm` and `bridge_core`
+  only (no libsamplerate, libusb, ALSA or `daemon/` code; `build.sh` checks). Tests may point it elsewhere with
+  `BRIDGE_SHM_DIR` (default `/dev/shm`) and `BRIDGE_DIR` (default `/ni/bridge`).
+- `tools/hostclock.cpp`: a PC host that plays Maschine's part:
+  `hostclock <Bridge.vst3> <seconds> <out.wav> [--rate 44100] [--device N] [--source N]` runs two Receivers on two
+  real-time threads (SCHED_FIFO if permitted), publishes the block clock through them for a running `bridged`,
+  writes both outputs to a 4-channel WAV and prints the largest difference between them.
 - `third_party/samplerate/config.h`: our own config for libsamplerate; none of its build system is run.
 - `tests/`: one program per `*_test.cpp`; `build.sh` runs them with the SDK loader, `sanitize.sh` with gcc's sanitizers.
 
@@ -17,7 +25,9 @@ Build and test (WSL):
     MSYS_NO_PATHCONV=1 wsl -u root bash /mnt/c/<repository>/bridge/build.sh      # ends with ALL OK
     MSYS_NO_PATHCONV=1 wsl -u root bash /mnt/c/<repository>/bridge/sanitize.sh   # ends with SANITIZERS OK
 
-Third-party sources live in the git-ignored `vendor/` of the main checkout (`BRIDGE_VENDOR` overrides the path).
+Third-party sources live in the git-ignored `vendor/` of the main checkout (`BRIDGE_VENDOR` overrides the path),
+NI's examples (`vendor/maschine-plus-sdk-examples`) included. The VST3 SDK is the checkout NI's examples fetched
+(`~/maschine-build/examples/build/maschine-plus/_deps/vst3sdk-src`; `VST3SDK` overrides it).
 They are data: read, never run their scripts.
 
 ## Vendored downloads

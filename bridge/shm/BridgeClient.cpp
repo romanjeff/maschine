@@ -214,4 +214,11 @@ std::vector<SourceInfo> BridgeClient::sources() const {
     return v;
 }
 
+int BridgeClient::delayFrames() const {
+    const Slot* s = enter();
+    const int d = s->header ? s->header->delay_frames.load(std::memory_order_acquire) : 0;
+    leave(s);
+    return d;
+}
+
 } // namespace bridge

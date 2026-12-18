@@ -339,6 +339,34 @@ static void clockShareContinuesAfterMaschineRestart() {
     munmap(c, sizeof(ClockSegment));
 }
 
+// Ruling 32: one instance per process publishes. Never counts without publishing; Always publishes its block's
+// sample even when another caller started the block; the default keeps "first caller of a block publishes".
+static void clockSharePublisherModes() {
+    using P = ClockShare::Publish;
+    TempDir dir;
+    std::string why;
+    CHECK(ClockShare::createSegment(dir.path, why));
+    ClockShare clock;
+    CHECK(clock.attach(dir.path, why));
+    ClockReader reader;
+    CHECK(reader.open(dir.path, why));
+    ClockReading s{};
+    CHECK(clock.blockStartAt(128, 48000, 0, 5, P::Never) == 0);
+    CHECK(!reader.read(s));
+    CHECK(clock.blockStartAt(128, 48000, 128, 6, P::Never) == 128);   // starts the block, publishes nothing
+    CHECK(clock.blockStartAt(128, 48000, 128, 9, P::Always) == 128);  // the publisher, second in its block
+    CHECK(reader.read(s) && s.frame == 128 && s.now_ns == 9 && s.block_frames == 128 && s.rate == 48000);
+    const uint64_t seq = s.seq;
+    CHECK(clock.blockStartAt(128, 48000, 128, 10, P::Never) == 128);
+    CHECK(reader.read(s) && s.seq == seq);
+    CHECK(clock.blockStartAt(64, 44100, 256, 11, P::Always) == 256);  // first in its block
+    CHECK(reader.read(s) && s.frame == 256 && s.rate == 44100 && s.block_frames == 64 && s.now_ns == 11);
+    CHECK(clock.blockStartAt(0, 44100, 999, 12, P::Always) == 320);   // length 0: nothing to publish
+    CHECK(reader.read(s) && s.frame == 256);
+    CHECK(clock.blockStartAt(128, 48000, 320, 13) == 320);            // default: the first caller publishes
+    CHECK(reader.read(s) && s.frame == 320 && s.now_ns == 13);
+}
+
 int main() {
     createIsFixedSizeGroupAudio0660();
     createRejectsBadLayouts();
@@ -348,6 +376,7 @@ int main() {
     clockShareAdvancesPerBlock();
     clockSharePublishesRateAndFrameTogether();
     clockShareContinuesAfterMaschineRestart();
+    clockSharePublisherModes();
     printf("segment_test: %d failed\n", checkFailures);
     return checkExit();
 }

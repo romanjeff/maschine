@@ -238,7 +238,10 @@ static void readsSourcesWithOffsetAndFades() {
     writeSource(*seg, 0, 2, 0, 2000);
     writeSource(*seg, 1, 1, 0, 2000);
     BridgeClient client(dir.path, dir.path);
+    CHECK(client.delayFrames() == 0);   // nothing attached
+    seg->header().delay_frames.store(280);
     client.attach("SN");
+    CHECK(client.delayFrames() == 280);   // the fixed delay of the stream, for the Receiver's latency
     const auto src = client.sources();
     CHECK(src.size() == 3 && !strcmp(src[1].name, "Track 1") && src[1].channels == 1 && src[2].channels == 2);
     const uint64_t now = nowNs();

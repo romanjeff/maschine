@@ -56,6 +56,10 @@ public:
 
     std::vector<SourceInfo> sources() const;   // outside process(); empty unless a valid segment is attached
 
+    // The header's delay_frames (the stream's fixed delay, in Maschine frames), 0 unless a valid segment is
+    // attached. Any thread; no allocation, no lock, no system call.
+    int delayFrames() const;
+
 private:
     struct Slot {
         mutable std::atomic<int> readers{0};
