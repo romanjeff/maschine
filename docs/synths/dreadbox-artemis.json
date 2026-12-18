@@ -21,7 +21,7 @@
   },
   "programChange": {
     "supported": true,
-    "range": "64 presets per bank, 8 banks, 512 slots (p.11). PC 0-63 is the implied range; numbering not documented.",
+    "range": "64 presets per bank, 8 banks, 512 slots (p.11). PC 0-63 select the 64 presets of the current bank; PC 64-127 are ignored and the synth stays on the last preset. Tested on hardware 2026-12-17 via TouchingPads.",
     "bankSelect": "CC 0 = bank number: A = 0 ... H = 7; values of 7 and above all select H. The manual says the values are split across 0-127 (p.70), but on firmware 1.2.x 8, 24, 40 ... all gave H. A program change alone selects within the current bank. CC 32 not listed. Tested on hardware 2026-12-17 via TouchingPads."
   },
   "polyAftertouch": {

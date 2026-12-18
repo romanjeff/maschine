@@ -95,6 +95,7 @@ void otherKeys()
     const Preset least = parsed("name = X");  // no line end, and nothing else
     CHECK(least.pressure == Mode::Channel && least.pressureCc == 74 && !least.programSend);
     CHECK(least.bankKind == kBankNone && least.setup.empty() && least.knobs.empty());
+    CHECK(least.programCount == 128);
 
     // Any order, capitals, tabs, and more or fewer spaces.
     const Preset p = parsed("\n  # a comment\nKNOB=A|CC 7|1 - 20\nBank\t=\tDirect  4\nsetup = cc 0 3\nsetup = cc 99 127\n"
@@ -108,6 +109,8 @@ void otherKeys()
     const Preset one = parsed("name = X\nbank = direct 1");
     CHECK(one.bankKind == kBankDirect && one.bankCount == 1);
     CHECK(parsed("name = X\nbank = none").bankCount == 0);
+    CHECK(parsed("name = X\nprograms = 64").programCount == 64);
+    CHECK(parsed("name = X\nPrograms\t=  1\n").programCount == 1 && parsed("name = X\nprograms = 128").programCount == 128);
 
     // Two knobs may send the same CC.
     CHECK(parsed("name = X\nknob = A | cc 70 | 0-63\nknob = B | cc 70 | 64-127\n").knobs.size() == 2);
@@ -207,6 +210,11 @@ void refusesWithTheLine()
                              "bank = cc32 0", "bank = cc32 17", "bank = cc32 -1", "bank = cc32 4 4", "bank = cc 32 4",
                              "bank = direct x", "bank = 4"})
         lineRefused(bank, "bank must be none, direct N or cc32 N, with N from 1 to 16 banks");
+    for (const char *programs : {"programs = 0", "programs = 129", "programs = x", "programs =", "programs = 64 64",
+                                 "programs = -1", "programs = 6x"})
+        lineRefused(programs, "programs must be a number from 1 to 128");
+    refused("name = X\nprograms = 64\nprograms = 64\n", "line 3: ", "twice");
+    lineRefused("program = 3", "the keys are name, pressure, program send, programs, bank, setup and knob");
     lineRefused("setup = cc 31", "cc 31 6");
     lineRefused("setup = cc 31 128", "127");
     lineRefused("setup = cc 120 0", "120");
@@ -390,6 +398,7 @@ void builtInFiles(const std::map<std::string, std::string> &files)
     CHECK(hasHint("artemis.txt", "VCO2 Tune: not shifted in the middle"));
     const Preset artemis = preset("artemis.txt"), peak = preset("peak.txt");
     CHECK(artemis.pressure == Mode::Poly && artemis.bankKind == kBankDirect && artemis.bankCount == 8);
+    CHECK(artemis.programCount == 64 && peak.programCount == 128);  // the Artemis ignores 64-127: tested 2026-12-17
     CHECK(artemis.setup == (std::vector<std::array<uint8_t, 2>>{{31, 6}}));
     CHECK(artemis.knobs.size() > 2 && sends(artemis.knobs[2], 1.0, 9, {{6, 127}}));  // the filter envelope amount
     CHECK(peak.pressure == Mode::Poly && peak.bankKind == kBankCc32 && peak.bankCount == 4 && peak.setup.empty());

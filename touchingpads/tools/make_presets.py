@@ -71,6 +71,7 @@ PRESETS = [
         "name": "Artemis",
         "pressure": "poly",
         "bank": "direct 8    # CC 0 = 0 to 7 for banks A to H; tested on hardware 2026-12-17",
+        "programs": "64    # verified on hardware 2026-12-17: 64-127 are ignored",
         "setup": ["cc 31 6    # BASE: the knobs move the sound, not a modulation amount"],
         "notes": [
             "Firmware 1.2.0 or later",
@@ -394,6 +395,8 @@ def make(preset):
         lines += ["#", "# Good to know:"] + [f"#   {hint}" for hint in preset["hints"]]
     lines += ["", f"name = {preset['name']}", f"pressure = {preset['pressure']}", "program send = no",
               f"bank = {preset['bank']}"]
+    if "programs" in preset:
+        lines.append(f"programs = {preset['programs']}")
     lines += [f"setup = {message}" for message in preset.get("setup", [])]
     for i, key in enumerate(keys):
         if i % 8 == 0:

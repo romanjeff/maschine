@@ -6,6 +6,7 @@
 //     pressure = poly            # poly, channel (if the line is missing) or a CC, as in: cc 74
 //     program send = no          # yes or no (if the line is missing)
 //     bank = cc32 4              # none (if the line is missing), direct N or cc32 N, for N banks (1-16)
+//     programs = 128             # programs per bank, 1-128; 128 if the line is missing
 //     setup = cc 31 6            # sent when the preset loads; up to 32 such lines
 //     knob = Cutoff | cc 29 61 | 0-255
 //     knob = Wave | cc 70 | 0-127
@@ -51,6 +52,7 @@ constexpr int kBankNone = 0;    // "none": the synth has no known way
 constexpr int kBankDirect = 1;  // "direct N": CC 0 = bank (Dreadbox Artemis)
 constexpr int kBankCc32 = 2;    // "cc32 N": CC 0 = 0, then CC 32 = bank + 1 (Novation Peak)
 constexpr int kMaxBanks = 16;   // the Bank knob has 16 steps
+constexpr int kMaxPrograms = 128;  // the Program knob has 128 steps, whatever the preset
 
 struct Preset {
     std::string name;
@@ -59,6 +61,7 @@ struct Preset {
     bool programSend = false;
     int bankKind = kBankNone;
     int bankCount = 0;  // 1 to kMaxBanks, 0 for kBankNone
+    int programCount = kMaxPrograms;  // per bank: 1 to kMaxPrograms
     std::vector<std::array<uint8_t, 2>> setup;  // CC number and value, for the Sound's own channel
     std::vector<Knob> knobs;
     std::string text;  // the whole file, for the project to keep
@@ -68,6 +71,8 @@ inline int bankAt(const Preset &preset, int step)
 {
     return preset.bankKind == kBankNone || preset.bankCount < 1 ? -1 : std::clamp(step, 0, preset.bankCount - 1);
 }
+/// The program that the Program knob chooses at this step, counted from 0; past the preset's last one it stays there.
+inline int programAt(const Preset &preset, int step) { return std::clamp(step, 0, std::max(preset.programCount, 1) - 1); }
 /// Shared between the UI thread and the Hub thread, and never changed.
 using PresetPtr = std::shared_ptr<const Preset>;
 

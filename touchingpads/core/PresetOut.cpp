@@ -14,6 +14,9 @@ int PresetOut::valueOf(size_t knob) const
 
 int PresetOut::bankValue() const { return preset_ ? bankAt(*preset_, bank_) : -1; }
 
+/// Past the preset's last program the knob stays on it: the Artemis ignores 64 and above.
+int PresetOut::programValue() const { return preset_ ? programAt(*preset_, program_) : program_; }
+
 /// What was turned for another synth or preset, and has not gone out, never will.
 void PresetOut::forgetTurns()
 {
@@ -71,7 +74,7 @@ void PresetOut::read(const Positions &positions, int64_t now)
     }
 
     const auto stepAt = [&](Param id) { return stepOf(positions[id].value, specOf(id).steps); };
-    const int bankBefore = bankValue(), programBefore = program_;
+    const int bankBefore = bankValue(), programBefore = programValue();
     const bool sendBefore = programSend_;
     bank_ = stepAt(kBank);
     program_ = stepAt(kProgram);
@@ -79,7 +82,7 @@ void PresetOut::read(const Positions &positions, int64_t now)
     // A preset moves Program send through the host, which hands the value back later: while presets are scrolled, an
     // old Yes can arrive after a newer No. So shortly after a change of preset, a Yes is not taken for a hand's.
     const bool switchedOn = programSend_ && !sendBefore && !positions[kProgramSend].loaded && now - presetNs_ >= kPresetNs;
-    if ((bankValue() != bankBefore && !positions[kBank].loaded) || (program_ != programBefore && !positions[kProgram].loaded)
+    if ((bankValue() != bankBefore && !positions[kBank].loaded) || (programValue() != programBefore && !positions[kProgram].loaded)
         || switchedOn) {
         programUnsent_ = there_;
         programNs_ = now + kProgramNs;
@@ -130,7 +133,7 @@ bool PresetOut::sendProgram(int64_t now, PortLimit &limit, const Send &send)
         return false;
     if (cc32 && !trySend({place_.port, cc, 32, static_cast<uint8_t>(bank + 1)}, now, send))
         return false;
-    if (!trySend({place_.port, static_cast<uint8_t>(0xC0 | place_.channel), static_cast<uint8_t>(program_), 0}, now, send))
+    if (!trySend({place_.port, static_cast<uint8_t>(0xC0 | place_.channel), static_cast<uint8_t>(programValue()), 0}, now, send))
         return false;
     programUnsent_ = false;
     return true;

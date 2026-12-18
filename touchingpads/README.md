@@ -107,6 +107,7 @@ name = My Synth
 pressure = poly            # poly, channel, or cc 74
 program send = no
 bank = none                # none, direct N (CC 0 = bank), cc32 N (CC 0 = 0, CC 32 = bank + 1); N = 1-16 banks
+programs = 128             # optional: programs per bank, 1-128; 128 if the line is missing
 setup = cc 7 100           # optional, repeatable, sent when the preset loads; here: volume (CC 7) to 100
 knob = Cutoff | cc 29 61 | 0-255
 knob = Wave | cc 70 | 0-127
@@ -118,6 +119,8 @@ These lines only show the format; the numbers are in your synth's manual. `prese
 - `bank` says how the synth chooses a bank before the program change, for N banks (1 to 16): `direct N` sends
   CC 0 = bank, counted from 0 (Artemis: A = 0 to H = 7); `cc32 N` sends CC 0 = 0 and then CC 32 = bank, counted
   from 1 (Peak: A = 1 to D = 4). The Bank knob shows A, B, ... and stays on the last bank when turned further.
+- `programs` is how many programs one bank has. The Program knob always has 128 positions; past the last program it
+  stays there, shows that number and sends nothing more (Artemis: `programs = 64`, as it ignores 64 to 127).
 - A knob line is: name | what it sends | range | channel, if not the Sound's | names for the values, if wanted.
 - `cc 29 61` is a pair of CCs for 256 steps. Use spaces between numbers, not commas.
 - Up to 24 knobs; names have at most 14 plain letters, digits and signs. A preset's name has at most 24.

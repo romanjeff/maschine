@@ -397,6 +397,49 @@ void bankMessages()
     CHECK(f.took({{0, 0xB9, 0, 0}, {0, 0xB9, 32, 1}, {0, 0xB9, 0, 0}, {0, 0xB9, 32, 1}, {0, 0xC9, 3, 0}}));
 }
 
+/// 'programs = 64': the Artemis ignores program changes of 64 and above, so steps past the last program send the last one,
+/// and turning among them sends nothing more.
+void programCount()
+{
+    for (int step = 63; step <= 127; ++step) {
+        Rig r;
+        r.place = kArtemis;
+        r.preset(presetOf("program send = yes\nprograms = 64\n"), false);
+        r.load(kProgramSend, 1.0);
+        r.run(1000);
+        r.turnTo(kProgram, step);
+        r.run(1000);
+        CHECK(r.took({{0, 0xC7, 63, 0}}));
+    }
+
+    Rig r;
+    r.place = kArtemis;
+    r.preset(presetOf("program send = yes\nprograms = 64\n"), false);
+    r.load(kProgramSend, 1.0);
+    r.run(1000);
+    r.turnTo(kProgram, 70);
+    r.run(1000);
+    CHECK(r.took({{0, 0xC7, 63, 0}}));
+    for (const int step : {90, 80, 70, 127, 64, 63}) {  // all of them are the last program
+        r.turnTo(kProgram, step);
+        r.run(1000);
+    }
+    CHECK(r.took({}));
+    r.turnTo(kProgram, 62);
+    r.run(1000);
+    CHECK(r.took({{0, 0xC7, 62, 0}}));
+
+    // Without the line all 128 go out as they are.
+    Rig all;
+    all.place = kArtemis;
+    all.preset(presetOf("program send = yes\n"), false);
+    all.load(kProgramSend, 1.0);
+    all.run(1000);
+    all.turnTo(kProgram, 100);
+    all.run(1000);
+    CHECK(all.took({{0, 0xC7, 100, 0}}));
+}
+
 /// The port's limit counts every message of a program change: 1 without banks, 2 with direct, 3 with cc32.
 void programLimit()
 {
@@ -658,6 +701,7 @@ int main()
     presetChangeSendsNoKnob();
     programs();
     bankMessages();
+    programCount();
     programLimit();
     lateEchoes();
     loading();

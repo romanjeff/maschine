@@ -229,6 +229,16 @@ std::string readBank(std::string_view text, Preset &preset)
     return "";
 }
 
+std::string readPrograms(std::string_view text, Preset &preset)
+{
+    const std::vector<std::string> words = wordsOf(text);
+    const int count = words.size() == 1 ? numberOf(words[0]) : -1;
+    if (count < 1 || count > kMaxPrograms)
+        return "programs must be a number from 1 to 128, the programs in one bank";
+    preset.programCount = count;
+    return "";
+}
+
 std::string readSetup(std::string_view text, Preset &preset)
 {
     if (preset.setup.size() == kMaxSetup)
@@ -296,8 +306,10 @@ std::string readLine(std::string_view line, bool hadComment, Preset &preset, std
         return readProgramSend(value, preset);
     if (key == "bank")
         return readBank(value, preset);
+    if (key == "programs")
+        return readPrograms(value, preset);
     return shown(trim(line.substr(0, equals)))
-           + " is unknown; the keys are name, pressure, program send, bank, setup and knob";
+           + " is unknown; the keys are name, pressure, program send, programs, bank, setup and knob";
 }
 
 /// Which of its equal steps the knob is in: one for each name, or without names one for each value from min.

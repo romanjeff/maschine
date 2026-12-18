@@ -19,6 +19,7 @@ name = Artemis
 pressure = poly
 program send = no
 bank = direct 8    # CC 0 = 0 to 7 for banks A to H; tested on hardware 2026-12-17
+programs = 64    # verified on hardware 2026-12-17: 64-127 are ignored
 setup = cc 31 6    # BASE: the knobs move the sound, not a modulation amount
 
 # Page 2

@@ -67,6 +67,7 @@ private:
 
     int valueOf(size_t knob) const;
     int bankValue() const;
+    int programValue() const;
     void forgetTurns();
     void checkSetup();
     void sendKnob(size_t knob, int64_t now, PortLimit &limit, const Send &send);
@@ -85,7 +86,7 @@ private:
     Destination donePlace_;
 
     std::array<KnobState, kMaxKnobs> knobs_{};
-    int bank_ = 0, program_ = 0;  // steps of the knobs
+    int bank_ = 0, program_ = 0;  // steps of the knobs; programValue() is the program that goes out
     bool programSend_ = false;
     bool programUnsent_ = false;
     int64_t programNs_ = 0;   // not before

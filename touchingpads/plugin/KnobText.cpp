@@ -25,7 +25,7 @@ std::string knobTextOf(uint32_t id, double normalized, const Preset &preset)
         const int bank = bankAt(preset, n);  // as the synths show them: A, B, ...
         return bank < 0 ? "-" : std::string(1, static_cast<char>('A' + bank));
     }
-    case kProgram: return std::to_string(n + 1);
+    case kProgram: return std::to_string(programAt(preset, n) + 1);  // what goes out, counted from 1
     case kProgramSend: return n ? "Yes" : "No";
     default: {
         const size_t knob = id - kFirstCc;

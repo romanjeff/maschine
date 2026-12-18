@@ -26,11 +26,27 @@ void bankLetters()
     CHECK(tp::specOf(tp::kBank).steps + 1 == 16);  // the knob reaches all 16 banks
 }
 
+/// The Program knob shows the program that goes out, counted from 1: past the preset's last one it stays there.
+void programNumbers()
+{
+    const auto programText = [](const char *lines, int step) {
+        std::string error;
+        const std::optional<tp::Preset> preset = tp::parsePreset(std::string("name = X\n") + lines, error);
+        CHECK(preset.has_value());
+        return preset ? tp::knobTextOf(tp::kProgram, tp::normalizedOf(step, 127), *preset) : std::string("?");
+    };
+    CHECK(programText("programs = 64\n", 100) == "64" && programText("programs = 64\n", 63) == "64");
+    CHECK(programText("programs = 64\n", 62) == "63" && programText("programs = 64\n", 0) == "1");
+    CHECK(programText("", 100) == "101" && programText("", 127) == "128");
+    CHECK(tp::specOf(tp::kProgram).steps + 1 == 128);  // the knob keeps its 128 positions for every preset
+}
+
 } // namespace
 
 int main()
 {
     bankLetters();
+    programNumbers();
     printf("knobtext_test: %d failed\n", checkFailures);
     return checkExit();
 }
