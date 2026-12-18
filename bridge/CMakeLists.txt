@@ -1,0 +1,51 @@
+# The USB bridge: bridged (root program on the Maschine+) and, later, the VST3 plug-ins.
+cmake_minimum_required(VERSION 3.25)
+project(Bridge VERSION 0.1.0 LANGUAGES C CXX)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# Third-party sources, kept out of the repository (git-ignored): libsamplerate/ and overwitch/ below this folder.
+set(BRIDGE_VENDOR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor" CACHE PATH "Third-party sources")
+set(SAMPLERATE_DIR "${BRIDGE_VENDOR}/libsamplerate/libsamplerate-0.2.2")
+if(NOT EXISTS ${SAMPLERATE_DIR}/src/samplerate.c)
+    message(FATAL_ERROR "libsamplerate 0.2.2 not found at ${SAMPLERATE_DIR} (set BRIDGE_VENDOR)")
+endif()
+
+# Our own sources build with -Werror; the vendored ones do not.
+file(GLOB_RECURSE own_sources CONFIGURE_DEPENDS core/*.cpp daemon/*.cpp tests/*.cpp)
+set_source_files_properties(${own_sources} PROPERTIES COMPILE_OPTIONS -Werror)
+
+# libsamplerate: only src/*.c, with the config in third_party/samplerate/config.h; none of its build system runs.
+add_library(samplerate_static STATIC
+    ${SAMPLERATE_DIR}/src/samplerate.c ${SAMPLERATE_DIR}/src/src_linear.c
+    ${SAMPLERATE_DIR}/src/src_sinc.c ${SAMPLERATE_DIR}/src/src_zoh.c)
+target_include_directories(samplerate_static PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/samplerate ${SAMPLERATE_DIR}/src)
+target_include_directories(samplerate_static PUBLIC ${SAMPLERATE_DIR}/include)
+target_compile_definitions(samplerate_static PRIVATE HAVE_CONFIG_H)
+target_compile_options(samplerate_static PRIVATE -w)
+set_target_properties(samplerate_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# What the plug-ins and the daemon share: no GPL code, no I/O.
+add_library(bridge_core STATIC core/Frames.cpp)
+target_include_directories(bridge_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(bridge_core PUBLIC cxx_std_20)
+target_compile_options(bridge_core PRIVATE -Wall -Wextra)
+set_target_properties(bridge_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The daemon (GPLv3, see daemon/LICENSE-GPLv3).
+add_executable(bridged daemon/main.cpp)
+target_compile_options(bridged PRIVATE -Wall -Wextra)
+target_link_libraries(bridged PRIVATE bridge_core samplerate_static usb-1.0 asound pthread)
+
+# Each test is one program named <name>_test; build.sh and sanitize.sh run every such program.
+function(bridge_add_test name)
+    add_executable(${name}_test tests/${name}_test.cpp ${ARGN})
+    target_include_directories(${name}_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(${name}_test PRIVATE cxx_std_20)
+    target_compile_options(${name}_test PRIVATE -Wall -Wextra)
+    target_link_libraries(${name}_test PRIVATE bridge_core pthread)
+endfunction()
+
+bridge_add_test(frames)
