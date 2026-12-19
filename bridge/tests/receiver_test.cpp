@@ -14,6 +14,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 
 #include <algorithm>
@@ -26,6 +27,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <functional>
+#include <initializer_list>
 #include <cstddef>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -122,8 +124,46 @@ void activate(Instance& i, bool on = true) {
     i.active = on;
 }
 
-// One block of this instance at continuousTimeSamples `time` (the host's next block if -2).
-void run(Instance& i, Out& out, int64_t time = -2) {
+// A host's parameter changes for one block (automation, MCP's set_parameter): one point per parameter, at offset 0.
+class Changes : public IParameterChanges {
+public:
+    class Queue : public IParamValueQueue {
+    public:
+        Queue(ParamID id, ParamValue v) : id_(id), v_(v) {}
+        ParamID PLUGIN_API getParameterId() override { return id_; }
+        int32 PLUGIN_API getPointCount() override { return 1; }
+        tresult PLUGIN_API getPoint(int32 index, int32& offset, ParamValue& value) override {
+            if (index != 0) return kResultFalse;
+            offset = 0;
+            value = v_;
+            return kResultOk;
+        }
+        tresult PLUGIN_API addPoint(int32, ParamValue, int32&) override { return kResultFalse; }
+        tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+        uint32 PLUGIN_API addRef() override { return 1; }
+        uint32 PLUGIN_API release() override { return 1; }
+    private:
+        ParamID id_;
+        ParamValue v_;
+    };
+    Changes(std::initializer_list<std::pair<ParamID, ParamValue>> points) {
+        for (const auto& [id, v] : points) queues_.emplace_back(id, v);
+    }
+    int32 PLUGIN_API getParameterCount() override { return int32(queues_.size()); }
+    IParamValueQueue* PLUGIN_API getParameterData(int32 index) override {
+        return index >= 0 && size_t(index) < queues_.size() ? &queues_[size_t(index)] : nullptr;
+    }
+    IParamValueQueue* PLUGIN_API addParameterData(const ParamID&, int32&) override { return nullptr; }
+    tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+    uint32 PLUGIN_API addRef() override { return 1; }
+    uint32 PLUGIN_API release() override { return 1; }
+private:
+    std::vector<Queue> queues_;
+};
+
+// One block of this instance at continuousTimeSamples `time` (the host's next block if -2), with the host's
+// parameter changes if any.
+void run(Instance& i, Out& out, int64_t time = -2, IParameterChanges* changes = nullptr) {
     ProcessContext context{};
     context.sampleRate = kRate;
     context.state = ProcessContext::kContTimeValid;
@@ -140,6 +180,7 @@ void run(Instance& i, Out& out, int64_t time = -2) {
     data.numOutputs = 1;
     data.outputs = &bus;
     data.processContext = &context;
+    data.inputParameterChanges = changes;
     CHECK(i.processor->process(data) == kResultOk);
 }
 
@@ -255,6 +296,8 @@ void namesAndParameters() {
     for (int32 p = 0; p < int32(kNumParams); ++p) {
         ParameterInfo pi{};
         CHECK(a.controller->getParameterInfo(p, pi) == kResultOk && pi.id == ParamID(p) && ascii(pi.title) == titles[p]);
+        // Task 13: Maschine shows only kCanAutomate parameters, and hides read-only ones: every knob, Status too.
+        CHECK((pi.flags & ParameterInfo::kCanAutomate) != 0 && (pi.flags & ParameterInfo::kIsReadOnly) == 0);
     }
     CHECK(textOf(a.controller, kGain, kDefaultGain) == "0.0 dB" && textOf(a.controller, kGain, 0.0) == "-inf dB");
     CHECK(textOf(a.controller, kGain, 1.0) == "12.0 dB");
@@ -464,6 +507,7 @@ public:
     tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
     tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
     tresult PLUGIN_API restartComponent(int32 flags) override {
+        if (flags & kParamValuesChanged) valueRestarts.fetch_add(1);
         if (flags & kLatencyChanged) {
             latencyRestarts.fetch_add(1);
             seen.store(processor ? processor->getLatencySamples() : 0);
@@ -474,7 +518,7 @@ public:
     tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
     uint32 PLUGIN_API addRef() override { return 1; }
     uint32 PLUGIN_API release() override { return 1; }
-    std::atomic<int> latencyRestarts{0};
+    std::atomic<int> latencyRestarts{0}, valueRestarts{0};
     std::atomic<uint32> seen{0};
     std::atomic<bool> wrongThread{false};
     IAudioProcessor* processor = nullptr;
@@ -613,6 +657,96 @@ void processDoesNoSyscall() {
     CHECK(r == Strict::Passed);
     if (r == Strict::Killed) printf("  process() made a system call\n");
     hostTime += 100 * kBlock;   // what the child processed
+}
+
+// Task 13: every knob can be automated (Maschine shows only kCanAutomate parameters), so Device and Source changes
+// also come through process(), from the host's automation or MCP's set_parameter. process() only stores them (no
+// system call, checked under seccomp while the knobs jump around); the worker acts on them as on a turn. Status only
+// shows a text: a value the host sets is not taken (setParamNormalized: put back and the host told to read it again;
+// process(): ignored).
+void automatedKnobsActThroughProcess() {
+    SegmentLayout other = threeSources("AU2");
+    other.device_name = "Other Box";
+    Device one(threeSources("AU1")), two(other);
+    Instance a;
+    CHECK(make(a));
+    Handler h;
+    h.processor = a.processor;
+    a.controller->setComponentHandler(&h);
+    CHECK(waitFor([&] { return status(a) == "Ok" && textOf(a, kDevice) == "Test Box"; }));
+    int pos2 = -1;
+    CHECK(waitFor([&] {
+        for (int p = 0; p < kMaxDevices; ++p)
+            if (textOf(a.controller, kDevice, normalizedOf(p, kDeviceSteps)) == "Other Box") pos2 = p;
+        return pos2 >= 0;
+    }));
+    if (pos2 < 0) { a.controller->setComponentHandler(nullptr); return; }
+    activate(a);
+    FrameIndex f = nextFrame(a);
+    CHECK(f >= 0);
+    if (f < 0) { a.controller->setComponentHandler(nullptr); return; }
+    one.write(2, 2, f, 48000);
+    two.write(2, 5, f, 48000);
+    // Plays whole blocks of pattern p within 3 s.
+    const auto plays = [&](int p) {
+        return waitFor([&] {
+            Out o;
+            run(a, o);
+            const bool ok = o.is(p, f);
+            f += kBlock;
+            return ok;
+        });
+    };
+
+    Changes source{{kSource, normalizedOf(2, kSourceSteps)}};
+    Out out;
+    run(a, out, -2, &source);
+    f += kBlock;
+    CHECK(textOf(a, kSource) == "Track 2");
+    CHECK(plays(2));
+
+    // Another device: attached by the worker, the source found by name there.
+    Changes device{{kDevice, normalizedOf(pos2, kDeviceSteps)}};
+    run(a, out, -2, &device);
+    f += kBlock;
+    CHECK(waitFor([&] { return textOf(a, kDevice) == "Other Box" && status(a) == "Ok"; }));
+    CHECK(plays(5));
+    CHECK(textOf(a, kSource) == "Track 2");
+
+    // Status: the host's values are not taken.
+    const int told = h.valueRestarts.load();
+    CHECK(a.controller->setParamNormalized(kStatus, 0.7) == kResultTrue);
+    CHECK(a.controller->getParamNormalized(kStatus) == 0.0 && h.valueRestarts.load() == told + 1);
+    CHECK(status(a) == "Ok" && textOf(a, kStatus) == "Ok");
+    a.controller->setParamNormalized(kStatus, 0.0);   // the host reading it again and setting what it read
+    CHECK(h.valueRestarts.load() == told + 1);
+    Changes statusChange{{kStatus, 0.4}};
+    run(a, out, -2, &statusChange);
+    f += kBlock;
+    CHECK(a.controller->getParamNormalized(kStatus) == 0.0);
+    CHECK(plays(5));
+
+    // process() with Device, Source and Status jumping every block makes no system call (the worker, not forked into
+    // the child, would act on them).
+    std::vector<std::unique_ptr<Changes>> jumps;
+    for (int b = 0; b < 50; ++b)
+        jumps.push_back(std::make_unique<Changes>(std::initializer_list<std::pair<ParamID, ParamValue>>{
+            {kDevice, normalizedOf(b % 2 ? 0 : pos2, kDeviceSteps)},
+            {kSource, normalizedOf(b % 3, kSourceSteps)},
+            {kStatus, 0.25 * (b % 4)}}));
+    const Strict r = strictly([&] {
+        for (int b = 0; b < 50; ++b) {
+            Out o;
+            run(a, o, -2, jumps[size_t(b)].get());
+        }
+        return true;
+    });
+    const bool vdso = strictly([] { timespec t; return clock_gettime(CLOCK_MONOTONIC, &t) == 0; }) == Strict::Passed;
+    CHECK(r == Strict::Passed || !vdso);   // without a vDSO clock_gettime nothing can be checked (processDoesNoSyscall)
+    if (r == Strict::Killed) printf("  process() made a system call on parameter changes\n");
+    hostTime += 50 * kBlock;   // what the child processed
+    activate(a, false);
+    a.controller->setComponentHandler(nullptr);
 }
 
 // Review Focus 2: bridged (here a writer process) killed while the Receiver plays. The data already in the ring
@@ -955,6 +1089,7 @@ int main() {
     stateRestoresBySourceName();
     reportsLatencyOnlyWhenSwitchedOn();
     processDoesNoSyscall();
+    automatedKnobsActThroughProcess();
     diesBridgeMidBlockStaysSilent();
     clockOnlyFromActivatedProcessingInstance();
     reattachesWhenSegmentComesBack();

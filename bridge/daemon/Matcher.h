@@ -90,9 +90,20 @@ inline std::string twinId(const std::string& id, const std::string& port) {
     return id.substr(0, 64 - suffix.size()) + suffix;
 }
 
-// The matcher for a device and its config entry: the first whose kind is the entry's mode and that matches.
+// The Maschine+'s own audio interface, which Maschine itself plays through (Task 13: USB 17cc:1820 "Maschine Plus" on
+// internal port 1-2, class compliant, so the class-compliant back end would take it): never served, whatever
+// config.json says. By id, and by product name for an NI device (another pid after an update or on another hardware
+// revision). Not every NI device: a Komplete Audio interface plugged into the Maschine+ may be bridged.
+constexpr uint16_t kNiVid = 0x17cc, kMaschinePlusPid = 0x1820;
+inline bool maschineOwnAudio(const UsbDeviceInfo& u) {
+    return u.vid == kNiVid && (u.pid == kMaschinePlusPid || u.product == "Maschine Plus");
+}
+
+// The matcher for a device and its config entry: the first whose kind is the entry's mode and that matches. None
+// for the Maschine+'s own audio interface (maschineOwnAudio()), whatever the matchers say.
 inline const DeviceMatcher* findMatcher(const std::vector<DeviceMatcher>& matchers, const UsbDeviceInfo& u,
                                         const std::string& mode) {
+    if (maschineOwnAudio(u)) return nullptr;
     for (const DeviceMatcher& m : matchers)
         if (m.kind == mode && m.matches && m.matches(u)) return &m;
     return nullptr;

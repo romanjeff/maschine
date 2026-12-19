@@ -219,8 +219,8 @@ std::unique_ptr<Backend> makeAlsaBackend(const UsbDeviceInfo&, Profile, std::uni
 std::unique_ptr<AlsaBackend> makeAlsaBackend(const UsbDeviceInfo&, const AlsaPcm::Request&, std::unique_ptr<AlsaPcm>,
                                              AlsaBackend::Hooks = {});
 
-// The class-compliant matcher's predicate: a USB Audio Class streaming interface, and not an Elektron box in
-// Overbridge mode (obServes()).
+// The class-compliant matcher's predicate: a USB Audio Class streaming interface, not an Elektron box in Overbridge
+// mode (obServes()), and not the Maschine+'s own audio interface (maschineOwnAudio(), Matcher.h).
 bool classCompliantServes(const UsbDeviceInfo&);
 
 } // namespace bridge

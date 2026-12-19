@@ -409,7 +409,7 @@ std::unique_ptr<Backend> makeAlsaBackend(const UsbDeviceInfo& u, Profile profile
 }
 
 bool classCompliantServes(const UsbDeviceInfo& u) {
-    if (!u.has_audio_streaming) return false;
+    if (!u.has_audio_streaming || maschineOwnAudio(u)) return false;   // Maschine's own interface: never ours
     if (u.vid == kElektronVid && obServes(u)) return false;   // Overbridge mode: the Overbridge back end's
     return true;
 }

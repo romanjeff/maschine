@@ -399,6 +399,13 @@ static void matcherRefusesOverbridgeElektron() {
     e.pid = 0x0bff;                  // an Elektron PID the Overbridge table does not have (a class-compliant mode)
     CHECK(classCompliantServes(e));
 
+    // Task 13: the Maschine+'s own audio interface is class compliant, and never taken.
+    UsbDeviceInfo mp = bento();
+    mp.vid = 0x17cc;
+    mp.pid = 0x1820;
+    mp.product = "Maschine Plus";
+    CHECK(!classCompliantServes(mp));
+
     const DeviceMatcher m = classCompliantMatcher("/nonexistent");
     CHECK(m.kind == "class-compliant");
     CHECK(m.matches && m.matches(bento()));
@@ -408,6 +415,7 @@ static void matcherRefusesOverbridgeElektron() {
     std::vector<DeviceMatcher> all{m};
     CHECK(findMatcher(all, bento(), "class-compliant") != nullptr);
     CHECK(findMatcher(all, bento(), "overbridge") == nullptr);
+    CHECK(!m.matches(mp) && findMatcher(all, mp, "class-compliant") == nullptr);
     printf("matcherRefusesOverbridgeElektron: Elektron %04x refused, bento taken\n", unsigned(ePid));
 }
 

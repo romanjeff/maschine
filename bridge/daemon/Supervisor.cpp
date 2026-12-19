@@ -133,6 +133,14 @@ void Supervisor::poll(double now) {
     // then the removals, then the arrivals still plugged in (in port order, for a log in the same order every time).
     std::vector<UsbDeviceInfo> arrivals;
     for (const HotplugEvent& e : events) {
+        if (maschineOwnAudio(e.info)) {   // Task 13: never served, whatever the config says; said at each arrival
+            if (e.arrived)
+                log_.line("device \"%s\" (%04x:%04x, port %s) is the Maschine+'s own audio interface, which Maschine "
+                          "itself plays through: never served, whatever %s says", e.info.product.c_str(),
+                          unsigned(e.info.vid), unsigned(e.info.pid), portPath(e.info).c_str(),
+                          o_.paths.config.c_str());
+            continue;
+        }
         if (!matched(e.info)) continue;   // a device no back end takes (a keyboard, a hub): not ours, not logged
         const auto it = std::find_if(present_.begin(), present_.end(),
                                      [&](const UsbDeviceInfo& p) { return sameDevice(p, e.info); });

@@ -82,9 +82,8 @@ tresult PLUGIN_API Receiver::initialize(FUnknown* context) {
                 const Spec spec = specOf(i);
                 String128 title;
                 UString(title, 128).fromAscii(spec.title);
-                // Status too is an ordinary parameter, not kIsReadOnly: Maschine hides read-only ones (TouchingPads).
-                parameters.addParameter(title, nullptr, spec.steps, values_[i].load(),
-                                        spec.automatable ? ParameterInfo::kCanAutomate : 0, i);
+                // All kCanAutomate, none kIsReadOnly (Status neither): Maschine shows nothing else (ReceiverParams.h).
+                parameters.addParameter(title, nullptr, spec.steps, values_[i].load(), ParameterInfo::kCanAutomate, i);
             }
             shmDir_ = envOr("BRIDGE_SHM_DIR", "/dev/shm");
             installDir_ = envOr("BRIDGE_DIR", "/ni/bridge");
@@ -213,13 +212,14 @@ tresult PLUGIN_API Receiver::process(ProcessData& data) {
     return kResultOk;
 }
 
-// Every knob as a value only; the worker acts on Device and Source, process() reads the rest directly.
+// Every knob as a value only (the host's automation, MCP's set_parameter): the worker acts on Device and Source within
+// a tick, as on a turn; process() reads the rest directly. Status is not taken (its value stays 0).
 void Receiver::readParameterChanges(IParameterChanges* changes) {
     const int32 n = changes ? changes->getParameterCount() : 0;
     for (int32 i = 0; i < n; ++i) {
         IParamValueQueue* queue = changes->getParameterData(i);
         const int32 points = queue ? queue->getPointCount() : 0;
-        if (points <= 0 || queue->getParameterId() >= kNumParams) continue;
+        if (points <= 0 || queue->getParameterId() >= kNumParams || queue->getParameterId() == kStatus) continue;
         int32 offset = 0;
         ParamValue value = 0.0;
         if (queue->getPoint(points - 1, offset, value) == kResultOk)
@@ -422,8 +422,13 @@ tresult PLUGIN_API Receiver::setParamNormalized(ParamID id, ParamValue value) {
         HostCalls calls;
         {
             const std::lock_guard lock(mutex_);
-            values_[id].store(clampUnit(value));
-            SingleComponentEffect::setParamNormalized(id, clampUnit(value));
+            if (id == kStatus) {
+                // Only a text: a value the host sets (a turn, automation) is put back, and the host reads it again.
+                if (clampUnit(value) != specOf(kStatus).def) keepKnob(kStatus, specOf(kStatus).def);
+            } else {
+                values_[id].store(clampUnit(value));
+                SingleComponentEffect::setParamNormalized(id, clampUnit(value));
+            }
             applyKnobs();
             updateLatency();
             calls = pending();

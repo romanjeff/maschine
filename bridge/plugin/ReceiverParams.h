@@ -1,6 +1,7 @@
 // The Bridge Receiver's parameters and saved state: plain C++, no VST3 header, so the tests can use it too.
 //
 // Parameter IDs are permanent (a host's projects and automation refer to them): append, never reorder or remove.
+// Maschine shows them in ID order, 8 to a page: Device, Source, Mono, Gain, Offset, Report latency, Status fit one.
 #pragma once
 
 #include <algorithm>
@@ -21,7 +22,8 @@ enum Param : uint32_t {
     kGain = 3,     // -inf .. +12 dB
     kOffset = 4,   // -delay .. +2000 frames, shown in ms
     kReport = 5,   // report latency: 0 off (default), 1 on
-    kStatus = 6,   // text only: "Ok", "not installed", "bridge not running", "not connected", "rate not supported"
+    kStatus = 6,   // text only: "Ok", "not installed", "bridge not running", "not connected", "rate not supported";
+                   // its value stays at 0 (a value the host sets is not taken: Receiver.h)
     kNumParams = 7
 };
 
@@ -59,24 +61,25 @@ inline double offsetNormalizedOf(int frames) {
 }
 inline const double kDefaultOffset = offsetNormalizedOf(0);
 
+// Every parameter is kCanAutomate and none is read-only: Maschine shows only automatable parameters and hides
+// read-only ones (Task 13 on the device; TouchingPads), and a knob it does not show cannot be used at all.
 struct Spec {
     const char* title;
     int steps;            // 0: continuous
     double def;           // normalized
-    bool automatable;
 };
 
 inline Spec specOf(uint32_t id) {
     switch (id) {
-        case kDevice: return {"Device", kDeviceSteps, 0.0, false};
-        case kSource: return {"Source", kSourceSteps, 0.0, false};
-        case kMono: return {"Mono", 1, 0.0, true};
-        case kGain: return {"Gain", 0, kDefaultGain, true};
-        case kOffset: return {"Offset", 0, kDefaultOffset, true};
-        case kReport: return {"Report latency", 1, 0.0, false};
-        case kStatus: return {"Status", 0, 0.0, false};
+        case kDevice: return {"Device", kDeviceSteps, 0.0};
+        case kSource: return {"Source", kSourceSteps, 0.0};
+        case kMono: return {"Mono", 1, 0.0};
+        case kGain: return {"Gain", 0, kDefaultGain};
+        case kOffset: return {"Offset", 0, kDefaultOffset};
+        case kReport: return {"Report latency", 1, 0.0};
+        case kStatus: return {"Status", 0, 0.0};
     }
-    return {"", 0, 0.0, false};
+    return {"", 0, 0.0};
 }
 
 inline std::string gainText(double normalized) {

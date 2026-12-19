@@ -8,8 +8,16 @@
 - `daemon/`: `bridged`. Back ends: Overbridge (`OverbridgeBackend`, libusb) and class-compliant USB audio
   (`AlsaBackend`, `hw:<card>` through ALSA, the card found through sysfs: `UsbSysfs`). GPLv3 (see `daemon/LICENSE-GPLv3`; the engine port also carries the MIT notice in `daemon/LICENSE-Overwitch-engine-MIT`): the only place Overwitch-derived code may go.
   `daemon/install.sh` installs it on the Maschine+ (as root; run it again after every NI update): `/ni/bridge/bin/bridged`,
-  `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. `daemon/uninstall.sh [--purge]`
-  removes it.
+  `/ni/bridge/config.json` (kept if present), `/ni/bridge/logs/`, `bridged.service`. The release image mounts `/`
+  (`/etc` included) read-only; only `/ni` (kept across NI updates) and `/run` (RAM) are writable. So by default it is
+  a test install: the unit goes to `/run/systemd/system` and is started, and is gone after a reboot (nothing on `/`
+  changes). `install.sh --persistent` remounts `/` read-write, writes the unit to `/etc/systemd/system`, enables it
+  (bridged starts at every boot) and always remounts `/` read-only again, also when a step fails; it refuses if the
+  remount fails. An NI update may replace `/` and drop the unit: run it again then. `daemon/uninstall.sh [--purge]`
+  removes either kind (remounting `/` the same way for the `/etc` unit).
+  bridged reads `config.json` only when it starts: after editing it, `systemctl restart bridged`.
+  The Maschine+'s own audio interface (USB `17cc:1820` "Maschine Plus", internal port 1-2, class compliant) is never
+  served, whatever `config.json` says: Maschine itself plays through it. bridged logs this at every arrival.
   Each served device gets a worker, a log and a segment `/dev/shm/bridge-<id>`, `<id>` = `<vid>-<pid>-<serial>`
   (`1935-0b4a-000000000001`). Once two boxes of the same model and serial have been plugged in at once, each of them
   gets `<id>-at-<port path>` from then on (while bridged runs; a box already running keeps its id until unplugged), so
@@ -17,7 +25,10 @@
   `config.json` match them by product name (`"Syntakt"`), and two of one model by product name plus
   `"port": "1-1.4"` (the port path the log prints); a `"port"` entry also keeps that box's id across restarts.
 - `plugin/`: the bridge plug-ins, all in one library `Bridge.vst3` (one clock share per Maschine process). Now the
-  Bridge Receiver (vendor Maschine Lab): one source of one device into a Sound. Links `bridge_shm` and `bridge_core`
+  Bridge Receiver (vendor Maschine Lab): one source of one device into a Sound. Its knobs, on one page of Maschine's:
+  Device, Source, Mono, Gain, Offset, Report latency, Status. All are automatable, since Maschine shows no other
+  parameter; automation of Device records a place in the instance's device list, which may name another device in
+  another session. Status only shows a text: Maschine may let you turn it, and nothing happens. Links `bridge_shm` and `bridge_core`
   only (no libsamplerate, libusb, ALSA or `daemon/` code; `build.sh` checks). Tests may point it elsewhere with
   `BRIDGE_SHM_DIR` (default `/dev/shm`) and `BRIDGE_DIR` (default `/ni/bridge`).
 - `tools/hostclock.cpp`: a PC host that plays Maschine's part:

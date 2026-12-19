@@ -22,6 +22,15 @@
 // are places from another session and would name another device or source now: they are put back, and the host is
 // told to read the values again. A turn later than that is a turn.
 //
+// Automation (Task 13): every knob is kCanAutomate, since Maschine shows no other. Device and Source values may so come
+// from the host's automation or MCP's set_parameter, through setParamNormalized or through process()'s parameter
+// changes: process() only stores them, the worker acts on them within a tick (attach, source by name), exactly as on
+// a turn; the 2 s repeat rule above holds for both paths. A Device value is a place in this instance's sticky list,
+// so automation recorded in one session may name another device in the next; Source places follow the device's own
+// order. Status is only a text (the client's state, read when the host asks for it): a value the host sets is not
+// taken (setParamNormalized puts it back and tells the host; process() ignores it), so nothing the host writes can
+// hide or change what Status says.
+//
 // Latency: reported only with Report latency on (global constraint): the device's fixed delay (header.delay_frames)
 // plus Offset, at least 0.
 #pragma once

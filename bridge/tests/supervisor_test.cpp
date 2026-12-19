@@ -111,7 +111,8 @@ struct Rig {
     std::unique_ptr<Log> log;
     std::unique_ptr<Supervisor> sup;
 
-    explicit Rig(const std::string& configText, Backoff::Params backoff = {}, double grace = 2.0) {
+    explicit Rig(const std::string& configText, Backoff::Params backoff = {}, double grace = 2.0,
+                 std::vector<DeviceMatcher> matchers = simMatchers()) {
         shm = dir.file("shm");
         logs = dir.file("logs");
         config = dir.file("config.json");
@@ -123,7 +124,7 @@ struct Rig {
         o.worker_command = selfCommand(gArgc);
         o.backoff = backoff;
         o.term_grace_s = grace;
-        sup = std::make_unique<Supervisor>(o, simMatchers(), watcher, *log);
+        sup = std::make_unique<Supervisor>(o, std::move(matchers), watcher, *log);
         std::string why;
         const bool ok = sup->start(why);
         CHECK(ok);
@@ -357,6 +358,57 @@ static void disabledOrUnconfiguredDevicesGetNoWorker() {
     CHECK(count(text, "D-3") >= 1 && count(text, "not in") >= 1);
     CHECK(count(text, "{ \"match\": \"D-3\", \"enabled\": true, \"mode\": \"sim\" }") == 1);   // ready to paste
     CHECK(count(text, "D-4") >= 1 && count(text, "no back end") >= 1);
+}
+
+// Task 13: the Maschine+'s own audio interface (USB 17cc:1820 "Maschine Plus", port 1-2 on the device) is never
+// served, whatever config.json says and whichever back end would take it: Maschine itself plays through it. One log
+// line with the reason per arrival, and no config entry suggested. Another device in the same batch is served.
+static void maschineOwnAudioIsNeverClaimed() {
+    UsbDeviceInfo mp = simDevice("NI0001", "Maschine Plus");
+    mp.vid = 0x17cc;
+    mp.pid = 0x1820;
+    mp.port = "1-2";
+    mp.has_audio_class = mp.has_audio_streaming = true;
+    UsbDeviceInfo renamed = mp;   // the same interface under another product string (an NI update): still refused
+    renamed.product = "MASCHINE+";
+    renamed.address = 8;
+    renamed.port = "1-5";
+    UsbDeviceInfo otherPid = mp;  // an NI box of another model whose product string says it is the Maschine+
+    otherPid.pid = 0x1821;
+    otherPid.address = 9;
+    otherPid.port = "1-6";
+    UsbDeviceInfo komplete = mp;  // another NI audio interface: not refused by this rule (the user may bridge it)
+    komplete.pid = 0x1870;
+    komplete.product = "Komplete Audio 6";
+    CHECK(maschineOwnAudio(mp) && maschineOwnAudio(renamed) && maschineOwnAudio(otherPid));
+    CHECK(!maschineOwnAudio(komplete));
+    std::vector<DeviceMatcher> any = simMatchers();
+    any[0].matches = [](const UsbDeviceInfo&) { return true; };   // a back end that would take anything
+    CHECK(findMatcher(any, mp, "sim") == nullptr && findMatcher(any, otherPid, "sim") == nullptr);
+    CHECK(findMatcher(any, komplete, "sim") != nullptr);
+
+    Rig r("{ \"devices\": [ " + simEntry("Maschine Plus") + ", " + simEntry("NI0001") + ", " + simEntry("MASCHINE+") +
+              ", " + simEntry("OK-1") + " ] }\n",
+          {}, 2.0, any);
+    UsbDeviceInfo fine = simDevice("OK-1", "Fine Box");
+    fine.address = 3;
+    r.watcher.arrive(mp);
+    r.watcher.arrive(renamed);
+    r.watcher.arrive(otherPid);
+    r.watcher.arrive(fine);
+    CHECK(r.pollUntil(monoNow() + 3.0, [&] { const WorkerRecord* w = r.rec(sid("OK-1")); return w && w->running; }));
+    for (const UsbDeviceInfo& u : {mp, renamed, otherPid}) {
+        CHECK(!r.rec(workerId(u)) && !r.rec(twinId(workerId(u), portPath(u))));
+        CHECK(!exists(r.shm + "/bridge-" + workerId(u)));
+    }
+    r.watcher.leave(mp);
+    r.watcher.arrive(mp);   // replugged (an NI update reboots it): refused again
+    r.pollUntil(monoNow() + 0.2, [] { return false; });
+    const std::string text = r.logText();
+    printf("maschineOwnAudioIsNeverClaimed: log:\n%s", text.c_str());
+    CHECK(count(text, "the Maschine+'s own audio interface") == 4);
+    CHECK(count(text, "17cc:1820") >= 2 && count(text, "17cc:1821") == 1);
+    CHECK(count(text, "not in ") == 0 && count(text, "plugged in: mode sim") == 1);
 }
 
 // Task 11 bug 1: the worker id (segment and log name) is the model (vid, pid) and the serial, so two models that
@@ -664,6 +716,7 @@ int main(int argc, char** argv) {
     workersRunDevicesEndToEnd();
     crashedWorkerRestartsWithBackoff();
     disabledOrUnconfiguredDevicesGetNoWorker();
+    maschineOwnAudioIsNeverClaimed();
     workerIdsTellModelsAndTwinsApart();
     sameSerialBoxesAreAllServed();
     twinIdsNeverMoveToTheOtherBox();
