@@ -85,7 +85,14 @@ The user asked for this to be built alongside TouchingPads (2026-12-17). Approac
 - **Maschine applies no plug-in delay compensation in the export.** With compensation, the right side would start about 1000 samples later. The Receiver's reported latency therefore does nothing, and its fixed delay has to be offset by hand (the Receiver's Offset knob) or accepted.
 - LatencyProbe's "Latency" parameter is not shown on Maschine's pages, so the 0 setting could not be used.
 
-**Step 4: not done yet.** It needs the user (a MIDI note each way) and the bento.
+**Step 4: boxes plugged into the Maschine+** (Syntakt and A4 MKII in Overbridge mode on a USB hub at port 3; bento on port 4):
+- `lsusb -t`: the Elektron vendor interfaces 0-3 have no driver (free for `bridged`), and their MIDI/audio-class interfaces 4-5 sit on `snd-usb-audio`. Card numbers changed after a Maschine restart (A4 hw:1, Syntakt hw:2, bento hw:4), so `bridged` must never rely on card numbers.
+- **USB MIDI in Overbridge mode works both ways.** Maschine+ to the box: `amidi -S` notes on the boxes' channels (Syntakt 9, A4 11) played on both, confirmed by ear. Box to Maschine+: `amidi -d` received the user's notes from the A4 (channel 11) and the Syntakt (channel 9, velocity 127). Maschine holds only `/dev/snd/seq`, so the raw ports were free. Notes on channel 1 did nothing: each box listens only on its own channels.
+- **bento, class compliant:** capture is 6 ch S24_3LE at 48 kHz only, and playback 2 ch with an async sync endpoint. The USB mixer has no volume or mute controls.
+  - 600 s `arecord` at SCHED_FIFO 80 to /dev/null while Maschine ran: exit 0, **0 overruns**.
+  - Content: channels 1-2 carry the bento's OUT1 (peaks 0.70-0.74 once OUT1 was turned up; an earlier 10 s sample with OUT1 low was exact zeros), and channels 3-6 were silent in this project.
+  - **Clock difference bento vs Maschine+: +22.8 ppm** (frame counters over 585 s, ratio 1.0884602 against 48000/44100). The 117 s segments read +8.7 to +29.1 ppm, which is reading jitter. That is well inside the drift loop's range (1000 ppm clamp).
+
 
 **Step 5: resampler cost on the Atom.** Measured with `resampler_bench_test`, run once from `/tmp` while Maschine was idle (load 0.37):
 - Rate: 48000 -> 44100, SRC_SINC_FASTEST, per 128-frame output block, which lasts 2902 us.
