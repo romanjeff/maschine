@@ -2,6 +2,9 @@
 //   Out 1: 220 Hz left, 440 Hz right     Out 2: 277 / 554     Out 3: 330 / 659     Out 4: 392 / 784
 // Question: do outputs 2-4 appear in Maschine as input sources for other Sounds? The log shows
 // what Maschine asks for and which buffers it really hands over.
+// Task 12 addition: once a second the log also gets one "rate" line: process() calls, how many had
+// samples or events, min/max block size and the last ProcessContext (does continousTimeSamples arrive,
+// is process() called on muted and idle Sounds).
 // Parts of the VST3 plug-in boilerplate are adapted from Native Instruments' maschine-plus-sdk-examples
 // (Zacken), MIT licence, Copyright (c) 2026 inMusic NI GmbH. See THIRD-PARTY-NOTICES.md.
 #include "vst/State.h"
@@ -19,6 +22,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cinttypes>
+#include <climits>
 #include <ctime>
 #include <mutex>
 #include <string>
@@ -96,6 +101,7 @@ public:
 
     tresult PLUGIN_API process(ProcessData &data) override
     {
+        countCall(data);  // first: zero-sample calls count too
         if (IParameterChanges *changes = data.inputParameterChanges)
             for (int32 i = 0; i < changes->getParameterCount(); ++i) {
                 IParamValueQueue *queue = changes->getParameterData(i);
@@ -187,6 +193,59 @@ public:
     REFCOUNT_METHODS(SingleComponentEffect)
 
 private:
+    // Audio thread: relaxed atomics only, no locks, no allocation. The fields of one context are
+    // stored one by one, so a line can mix two blocks; good enough for a once-a-second look.
+    void countCall(const ProcessData &data)
+    {
+        calls_.fetch_add(1, std::memory_order_relaxed);
+        if (data.numSamples > 0)
+            nonEmpty_.fetch_add(1, std::memory_order_relaxed);
+        if (data.inputEvents && data.inputEvents->getEventCount() > 0)
+            withEvents_.fetch_add(1, std::memory_order_relaxed);
+        const int32 n = data.numSamples;
+        for (int32 m = minSamples_.load(std::memory_order_relaxed); n < m && !minSamples_.compare_exchange_weak(m, n, std::memory_order_relaxed);)
+            ;
+        for (int32 m = maxSamples_.load(std::memory_order_relaxed); n > m && !maxSamples_.compare_exchange_weak(m, n, std::memory_order_relaxed);)
+            ;
+        if (const ProcessContext *ctx = data.processContext) {
+            withContext_.fetch_add(1, std::memory_order_relaxed);
+            ctxState_.store(ctx->state, std::memory_order_relaxed);
+            ctxContTime_.store(ctx->continousTimeSamples, std::memory_order_relaxed);
+            ctxProjectTime_.store(ctx->projectTimeSamples, std::memory_order_relaxed);
+            ctxRate_.store(ctx->sampleRate, std::memory_order_relaxed);
+            ctxTempo_.store(ctx->tempo, std::memory_order_relaxed);
+        }
+    }
+    std::string rateLine(double seconds)  // log thread: takes and resets the counters
+    {
+        const long long calls = calls_.exchange(0, std::memory_order_relaxed);
+        const long long nonEmpty = nonEmpty_.exchange(0, std::memory_order_relaxed);
+        const long long events = withEvents_.exchange(0, std::memory_order_relaxed);
+        const long long contexts = withContext_.exchange(0, std::memory_order_relaxed);
+        const int32 lo = minSamples_.exchange(INT32_MAX, std::memory_order_relaxed);
+        const int32 hi = maxSamples_.exchange(INT32_MIN, std::memory_order_relaxed);
+        char text[320];
+        int len = snprintf(text, sizeof(text), "rate %.2fs: calls=%lld numSamples>0=%lld events=%lld", seconds, calls, nonEmpty, events);
+        if (calls > 0 && len > 0 && len < static_cast<int>(sizeof(text)))
+            len += snprintf(text + len, sizeof(text) - len, " numSamples=%d..%d", static_cast<int>(lo), static_cast<int>(hi));
+        if (len > 0 && len < static_cast<int>(sizeof(text))) {
+            if (contexts == 0)
+                snprintf(text + len, sizeof(text) - len, " ctx=none");
+            else {
+                const uint32 state = ctxState_.load(std::memory_order_relaxed);
+                snprintf(text + len, sizeof(text) - len,
+                         " ctx=%lld state=0x%x contTimeValid=%d contTime=%" PRId64 " projectTime=%" PRId64
+                         " sampleRate=%.1f tempo=%.2f playing=%d",
+                         contexts, static_cast<unsigned>(state), (state & ProcessContext::kContTimeValid) ? 1 : 0,
+                         static_cast<int64_t>(ctxContTime_.load(std::memory_order_relaxed)),
+                         static_cast<int64_t>(ctxProjectTime_.load(std::memory_order_relaxed)),
+                         ctxRate_.load(std::memory_order_relaxed), ctxTempo_.load(std::memory_order_relaxed),
+                         (state & ProcessContext::kPlaying) ? 1 : 0);
+            }
+        }
+        return text;
+    }
+
     void note(const std::string &line)  // never from the audio thread
     {
         const std::lock_guard lock(logMutex_);
@@ -219,12 +278,20 @@ private:
         snprintf(name, sizeof(name), "/bus-%lld-%d-%d.txt", static_cast<long long>(time(nullptr)), static_cast<int>(getpid()), run++);
         FILE *file = fopen((dir + name).c_str(), "w");
         int last = -1;
+        rateLine(0.0);  // drop anything counted before this run
+        auto since = std::chrono::steady_clock::now();
         for (bool end = false; !end;) {
             end = !logging_;
             const int seen = seen_;
             if (seen != last && seen >= 0) {
                 note("buses handed over: " + std::to_string(seen & 0xff) + ", with stereo buffers (bit 0 = Out 1): " + std::to_string(seen >> 8));
                 last = seen;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            const double elapsed = std::chrono::duration<double>(now - since).count();
+            if (elapsed >= 1.0 || end) {  // once a second, plus the part-second at the end
+                note(rateLine(elapsed));
+                since = now;
             }
             std::string text;
             {
@@ -247,6 +314,11 @@ private:
     std::array<bool, 128> held_{};
     double gain_ = 0.0;
     std::atomic<int> seen_{-1};
+    std::atomic<long long> calls_{0}, nonEmpty_{0}, withEvents_{0}, withContext_{0};
+    std::atomic<int32> minSamples_{INT32_MAX}, maxSamples_{INT32_MIN};
+    std::atomic<uint32> ctxState_{0};
+    std::atomic<int64> ctxContTime_{0}, ctxProjectTime_{0};
+    std::atomic<double> ctxRate_{0.0}, ctxTempo_{0.0};
     std::atomic<bool> logging_{false};
     std::thread logThread_;
     std::mutex logMutex_;

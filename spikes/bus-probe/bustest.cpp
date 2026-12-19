@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <chrono>
 #include <dlfcn.h>
+#include <thread>
 #include <vector>
 using namespace Steinberg;
 using namespace Steinberg::Vst;
@@ -32,6 +34,10 @@ int main(int, char **argv)
     for (int i = 0; i < 4; ++i) c->activateBus(kAudio, kOutput, i, true);
     c->setActive(true);
     std::vector<std::vector<float>> rec(8);
+    ProcessContext ctx{};  // a playing transport for the second run, so the log shows a context
+    ctx.state = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kContTimeValid;
+    ctx.sampleRate = 44100.0; ctx.tempo = 120.0;
+    bool withCtx = false;
     auto run = [&](int blocks, int buses, Event *e) {
         for (auto &r : rec) r.clear();
         for (int k = 0; k < blocks; ++k) {
@@ -43,7 +49,9 @@ int main(int, char **argv)
             if (e && k == 0) ev.addEvent(*e);
             ProcessData d{};
             d.symbolicSampleSize = kSample32; d.numSamples = 128; d.numOutputs = buses; d.outputs = out; d.inputEvents = &ev;
+            d.processContext = withCtx ? &ctx : nullptr;
             p->process(d);
+            ctx.continousTimeSamples += 128; ctx.projectTimeSamples += 128;
             for (int ch = 0; ch < buses * 2; ++ch) rec[ch].insert(rec[ch].end(), mem[ch], mem[ch] + 128);
         }
     };
@@ -53,7 +61,10 @@ int main(int, char **argv)
     check(quiet, "silent without notes");
     Event on{};
     on.type = Event::kNoteOnEvent; on.noteOn.pitch = 60; on.noteOn.velocity = 1.f;
+    withCtx = true;
     run(700, 4, &on);
+    withCtx = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));  // let the log write a once-a-second line
     const double hz[] = {220, 440, 277.18, 554.36, 329.63, 659.26, 392, 784};
     for (int ch = 0; ch < 8; ++ch) {
         int cross = 0; float peak = 0;
