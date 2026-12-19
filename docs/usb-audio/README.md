@@ -64,3 +64,30 @@ Order: bento and OP-XY first, then one Overbridge box (Syntakt or Analog Four MK
 ## Decision
 
 The user asked for this to be built alongside TouchingPads (2026-12-17). Approach: bridge plug-in, capture first. Work happens on branch `usb-audio`.
+
+## M0 results on the device (Task 12, 2026-12-18, Maschine 3.7.3 at 44.1 kHz)
+
+**Step 1: multi-output plug-ins and process() calls** (`spikes/bus-probe`, commit 71cb912):
+- Outputs 2-4 of a plug-in on Sound 1 are offered as audio input sources of other Sounds ("A1:S1 - Group A1: BusProbe-2/-3/-4", values `A1:S1-2`..`-4`). With Sound 1's output set to None, Sound 2 fed from `A1:S1-3` brought the master meter from 0 to 0.126, the plug-in's level of -18 dB. **One Receiver can feed several Sounds.**
+- Muting Sound 1 (`muted`) does not stop its extra outputs from feeding Sound 2. The master meter did not react to `muted` or `audio_mute` at all: it seems to be taken before the mute.
+- process() runs continuously, about 347 calls per second of 128 frames, when idle, muted, stopped and playing. A muted Sound gets no note events.
+- **`continuousTimeSamples` is not supplied:** `kContTimeValid` is never set, and the field holds a constant (160). `kSystemTimeValid` is not set either. The state is 0x3600 when stopped and 0x3602 when playing: tempo, time signature, cycle, musical position, and `projectTimeSamples` while playing. **On the device the Receiver uses its fallback clock** (`ProcessClock::blockStart` with `ctsValid=false`). The PC tests used the cts path only, so Task 13 is the first real test of the fallback.
+
+**Step 2: system** (over SSH):
+- `/proc/asound/Plus/pcm0p/sub0/status` is RUNNING, and `hw_ptr` advanced about 44,400 frames in one second. The card supports 44100, 48000, 88200 and 96000, and the current rate is 44100.
+- `maschine.service`: User=ni-maschine (uid 808, groups disk, input, audio, ni-registry, messagebus). PrivateDevices, PrivateTmp and ProtectSystem are all off, and LimitRTPRIO=97.
+- A file in `/dev/shm` made by root with group audio and mode 0660 was read by uid 808, also through Maschine's own mount namespace (`/proc/<pid>/root`).
+- With the Syntakt and A4 MKII plugged into the Maschine+ (Overbridge mode), both appear as ALSA cards (2 and 3, at usb-0000:00:15.0-3.1 and -3.2).
+
+**Step 3: delay compensation** (`spikes/latency-probe`, commit 5936880):
+- Setup: LatencyProbe on Sound 1, panned left. It reports 1000 samples and clicks at the note's sample offset. Zacken on Sound 2, panned right, reports none and is about 17 samples late. Both play notes at ticks 0 and 1920. The group was exported over MCP (16-bit, 44.1 kHz).
+- Onsets: left at 0 / 44099 / 88199, right at 19 / 44118 / 88220.
+- **Maschine applies no plug-in delay compensation in the export.** With compensation, the right side would start about 1000 samples later. The Receiver's reported latency therefore does nothing, and its fixed delay has to be offset by hand (the Receiver's Offset knob) or accepted.
+- LatencyProbe's "Latency" parameter is not shown on Maschine's pages, so the 0 setting could not be used.
+
+**Step 4: not done yet.** It needs the user (a MIDI note each way) and the bento.
+
+**Step 5: resampler cost on the Atom.** Measured with `resampler_bench_test`, run once from `/tmp` while Maschine was idle (load 0.37):
+- Rate: 48000 -> 44100, SRC_SINC_FASTEST, per 128-frame output block, which lasts 2902 us.
+- Cost: 8 ch 137.9 us (4.8 % of one core), 20 ch 219.6 us (7.6 %), 42 ch 331.8 us (11.4 %). The ratio 42/8 is 2.41, within the 4.40 budget.
+- All checks passed (delayFrames 20, worst call 0.90 frames).
