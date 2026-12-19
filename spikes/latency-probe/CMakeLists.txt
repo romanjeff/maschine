@@ -1,0 +1,17 @@
+# THROWAWAY SPIKE: does Maschine+ compensate a plug-in's reported latency (getLatencySamples)? Not product code.
+cmake_minimum_required(VERSION 3.25)
+project(LatencyProbe VERSION 0.1.0 LANGUAGES CXX)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+# From a worktree, pass -DLAB_DIR=<main checkout>/vendor/maschine-plus-sdk-examples (vendor/ is git-ignored).
+set(LAB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/maschine-plus-sdk-examples" CACHE PATH "NI's examples")
+list(APPEND CMAKE_MODULE_PATH ${LAB_DIR}/cmake)
+include(TargetLauncher)
+include(Vst3Sdk)
+include(AddPlugin)
+add_subdirectory(${LAB_DIR}/common common)
+add_subdirectory(${LAB_DIR}/tools/vst3render vst3render)
+lab_add_plugin(LatencyProbe VERSION 0.1.0 LatencyProbe.cpp)
+add_executable(latencytest latencytest.cpp)
+target_link_libraries(latencytest PRIVATE sdk_hosting dl)
