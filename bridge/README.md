@@ -58,7 +58,7 @@ Overbridge mode; `bridged` run as root under the SDK loader (the workers re-exec
 as Maschine. Raw evidence stayed in the session scratchpad; the numbers below are from an independent re-check of it.
 
 **Step 1, descriptors** (`tests/data/syntakt-descriptors.txt`, `tests/data/analog-four-mk2-descriptors.txt`): both
-boxes have vendor interfaces 0-3 (1 = audio IN, 2 = audio OUT, alt settings 0-3 each; 3 = bulk) and class-compliant
+boxes have vendor interfaces 0-3 (1 = audio IN, 2 = audio OUT, alt settings 0-3 each; 3 = bulk OUT + interrupt IN) and class-compliant
 MIDI on 4-5 (left to `snd-usb-audio`). Alt 3 packet sizes match Overwitch's `devices.json` blocks: Syntakt IN 592 /
 OUT 256 bytes, A4 IN 256 / OUT 200. Both report iSerial `000000000001` (line 17). Line 230 of the A4 file has an
 `lsusb` warning ("cannot read device status") spliced into it.
@@ -83,7 +83,7 @@ each vhci round trip (1/544 s = 1.84 ms) is longer than the audio in a low-profi
 1.46 ms); larger transfers (safe) narrow the gap but do not close it. Audio quality, delay constancy and drift are
 therefore judged on the Maschine+ (Tasks 12 and 13), whose USB host is native. When both boxes were opened at once
 (workers started by hand to get around bug 1), the Syntakt's SET_INTERFACE never returned and wedged the vhci bus
-(a replug or usbipd re-attach is needed); the A4 alone opened twice without trouble. Check the Syntakt alone, then
+(a replug or usbipd re-attach should clear it; failing that, restart WSL); the A4 alone opened twice without trouble. Check the Syntakt alone, then
 both, on the device.
 
 Bugs found and fixed (`build.sh` ALL OK, `sanitize.sh` SANITIZERS OK; not yet run against hardware):
@@ -107,4 +107,4 @@ Open notes carried forward:
   Task 12 whether it should hold still without fresh clock samples.
 - Twin ids are stable only while `bridged` runs; after a restart the plain id names whichever single box is plugged
   in. Pin twins with `"port"` entries.
-- Two Receivers on one source can still fade one block apart when the reader, not the writer, finds frames missing.
+- Two Receivers on one source can still start their fades at different frames when the reader, not the writer, finds frames missing.
