@@ -150,7 +150,10 @@ public:
     static constexpr double kFirstFailedRetrySeconds = 2.0;
     // IN queue depth in transfers (a power of 2): about 47 ms at low (70 frames per transfer), 112 ms at safe.
     static constexpr uint32_t kInRing = 32;
-    static constexpr int kWaitMs = 100;   // the processing thread's longest sleep (stop() and fail() wake it sooner)
+    // The processing thread's longest sleep (stop() and fail() wake it sooner). Kept well below the IN queue's 47 ms
+    // at low: Wake's no-lost-wake argument rests on x86's full barrier at the seq_cst store (Realtime.h), so if a
+    // wake were ever missed, this bounds the delay to a fraction of the queue instead of overflowing it.
+    static constexpr int kWaitMs = 10;
 
     OverbridgeBackend(const ObDevice&, const UsbDeviceInfo&, Profile, std::unique_ptr<ObUsb>, Hooks = {},
                       ObFlight = {});

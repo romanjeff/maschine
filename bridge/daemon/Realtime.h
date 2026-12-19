@@ -34,6 +34,9 @@ bool setRealtime(int priority, std::string& why);
 // consumer's `seen` was read after the increment, its acquire load also sees what was published before post().
 // The futex is only a sleep: what the consumer reads comes through the producer's own release/acquire atomics (the
 // thread sanitizer sees those). Linux only (bridged is).
+// Assumption outside the C++ memory model: the kernel's read of the sequence inside FUTEX_WAIT is ordered after the
+// consumer's seq_cst store to sleeping_. That holds on x86 (the Atom: a seq_cst store is a full barrier). Callers
+// keep their wait timeout well below their queue's depth, so even a missed wake would cost a delay, not an overflow.
 class Wake {
 public:
     uint32_t sequence() const { return seq_.load(std::memory_order_acquire); }
