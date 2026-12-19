@@ -141,6 +141,8 @@ int runWorker(const WorkerOptions& o, const std::vector<DeviceMatcher>& matchers
         }
         if (now >= nextStats) {
             logStats(log, engine, "counters");
+            const std::string usb = backend->diagnostics();
+            if (!usb.empty()) log.line("usb: %s", usb.c_str());
             nextStats += 60.0;
         }
     }

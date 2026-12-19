@@ -8,7 +8,8 @@
 //     never reused (readers re-attach). The rings run at Maschine's rate as the clock segment has it, else 44.1 kHz.
 //  4. Starts the DeviceEngine with the fixed delay of the entry's profile (targetDelayFrames), then runs the clock
 //     thread (SCHED_FIFO 70): pollClock() every millisecond, re-opening the clock segment if it was missing.
-//  5. On SIGTERM (stop): engine.stop(), the segment removed, exit 0. Every 60 s one line of engine counters.
+//  5. On SIGTERM (stop): engine.stop(), the segment removed, exit 0. Every 60 s one line of engine counters
+//     ("counters:") and, if the back end has any, one of its diagnostics ("usb:", Backend::diagnostics()).
 #pragma once
 
 #include "daemon/Config.h"

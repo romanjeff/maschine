@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -37,10 +38,15 @@ ObUsb::Plan makePlan(const ObDevice& d, int blocks) {
         p.out_length = p.out_packets * ob::kV3OutPacketLen;
         p.timeout_ms = 0;   // isochronous transfers have none
     } else {
-        p.in_transfers = p.out_transfers = 1;
+        p.in_transfers = ob::kV2InTransfers;
+        p.out_transfers = ob::kV2OutTransfers;
         p.in_length = blocks * ob::v2BlockLen(d.outputs, d.output_count);
         p.out_length = blocks * ob::v2BlockLen(d.inputs, d.input_count);
-        p.timeout_ms = ob::kV2TimeoutMs;
+        // libusb's timeout runs from the submit, and a queued request first waits for the ones ahead of it: those
+        // transfers' audio on top of Overwitch's 10 ms (low 10 + 3 = 13 ms, safe 10 + 7 = 17 ms).
+        const double transferMs = 1000.0 * blocks * obFramesPerBlock(d.version) / kObRate;
+        const int ahead = std::max(p.in_transfers, p.out_transfers) - 1;
+        p.timeout_ms = ob::kV2TimeoutMs + unsigned(std::ceil(ahead * transferMs - 1e-9));
     }
     return p;
 }
@@ -85,6 +91,7 @@ bool OverbridgeBackend::start(Callbacks cb, std::string& why) {
     if (started_.load() || stopping_.load()) { why = "already started"; return false; }
     cb_ = std::move(cb);
     nextAttempt_ = hooks_.clock();   // the first attempt at once
+    usb_stats_.since.store(nextAttempt_);
     started_ = true;
     if (!hooks_.manual) thread_ = std::thread([this] { threadMain(); });
     return true;
@@ -143,6 +150,8 @@ void OverbridgeBackend::attempt() {
     failure_ = ObUsb::Status::Ok;
     outCounter_ = 0;
     v3Synchronized_ = false;
+    haveCounter_ = false;
+    lastInNow_ = 0.0;
     v3Clock_.reset(framesPerTransfer_);
     for (int s = 0; s < plan_.out_transfers; ++s) {
         uint8_t* b = usb_->buffer(false, s);
@@ -216,7 +225,23 @@ void OverbridgeBackend::resubmit(bool in, int slot) {
     }
 }
 
-// Every completion, on the USB thread (inside pump()).
+namespace {
+
+uint64_t nanos(double from, double to) { return to > from ? uint64_t((to - from) * 1e9) : 0; }
+
+// Single writer (the USB thread); a reset racing it may lose one value: diagnostics only.
+void raiseMax(std::atomic<uint64_t>& max, uint64_t v) {
+    if (v > max.load(std::memory_order_relaxed)) max.store(v, std::memory_order_relaxed);
+}
+
+void bump(std::atomic<uint64_t>& a, uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
+
+} // namespace
+
+// Every completion, on the USB thread (inside pump()). An IN transfer is decoded into inFrames_ and resubmitted
+// before captured() runs (DeviceEngine: drift loop, resampler, rings), so the requests queued behind it plus this one
+// keep the endpoint drained however long that takes (ruling 59). OUT must be filled before it goes back; the other
+// OUT transfer in flight covers that time.
 void OverbridgeBackend::completed(const ObUsb::Completion& c) {
     if (!running_.load(std::memory_order_relaxed) || stopping_.load(std::memory_order_relaxed) ||
         failure_ != ObUsb::Status::Ok || c.status == ObUsb::Status::Cancelled)
@@ -227,36 +252,76 @@ void OverbridgeBackend::completed(const ObUsb::Completion& c) {
         return;
     }
     if (c.status != ObUsb::Status::Ok) {
+        bump(c.in ? usb_stats_.inFailed : usb_stats_.outFailed, 1);
         if (transferErrors_++ % kErrorReportPeriod == 0)
             logf("%s transfer failed (%llu so far); the stream goes on", c.in ? "IN" : "OUT",
                  (unsigned long long)transferErrors_);
     }
     if (c.in) {
-        if (c.status == ObUsb::Status::Ok) {
-            if (dev_.version == ObVersion::V3) inV3(c);
-            else inV2(c);
-        }
-    } else if (c.status == ObUsb::Status::Ok || dev_.version != ObVersion::V3) {
+        int frames = -1;
+        if (c.status == ObUsb::Status::Ok) frames = dev_.version == ObVersion::V3 ? inV3(c) : inV2(c);
+        else haveCounter_ = false;   // what it carried is our loss, counted as failed, not as the device's
+        resubmit(true, c.slot);   // the cycle goes on even if this transfer failed (Overwitch)
+        const double resubmitted = hooks_.clock();
+        if (frames >= 0 && cb_.captured) cb_.captured(inFrames_.data(), frames, c.now);
+        const double done = hooks_.clock();
+        if (c.status == ObUsb::Status::Ok) bump(usb_stats_.inOk, 1);
+        bump(usb_stats_.inHandlingNs, nanos(c.now, done));
+        raiseMax(usb_stats_.inHandlingMaxNs, nanos(c.now, done));
+        bump(usb_stats_.inResubmitNs, nanos(c.now, resubmitted));
+        raiseMax(usb_stats_.inResubmitMaxNs, nanos(c.now, resubmitted));
+        if (lastInNow_ > 0.0) raiseMax(usb_stats_.inIntervalMaxNs, nanos(lastInNow_, c.now));
+        lastInNow_ = c.now;
+        return;
+    }
+    if (c.status == ObUsb::Status::Ok || dev_.version != ObVersion::V3) {
         // v2 refills OUT even after an error (cb_xfr_audio_out_v2), v3 only after a completed transfer.
         const int frames = dev_.version == ObVersion::V3 ? v3Clock_.next(v3Synchronized_, plan_.out_packets)
                                                          : framesPerTransfer_;
         fillOut(c.slot, frames, c.now);
     }
-    resubmit(c.in, c.slot);   // the cycle goes on even if this transfer failed (Overwitch)
+    resubmit(false, c.slot);
+    if (c.status == ObUsb::Status::Ok) bump(usb_stats_.outOk, 1);
+    raiseMax(usb_stats_.outHandlingMaxNs, nanos(c.now, hooks_.clock()));
 }
 
-void OverbridgeBackend::inV2(const ObUsb::Completion& c) {
+// Decodes into inFrames_; returns the frames for captured().
+int OverbridgeBackend::inV2(const ObUsb::Completion& c) {
     ob::v2Decode(dev_.version, dev_.outputs, dev_.output_count, c.data, c.actual_length, blocks_, inFrames_.data());
-    if (cb_.captured) cb_.captured(inFrames_.data(), framesPerTransfer_, c.now);
+    if (c.actual_length < plan_.in_length) bump(usb_stats_.inShort, 1);
+    // The device's frame counter (header bytes 2-3, big-endian): +7 per block when nothing was lost. Diagnostics
+    // only (Overwitch does not read it for v2); the frames still go on as delivered.
+    const int blockLen = ob::v2BlockLen(dev_.outputs, dev_.output_count);
+    const int whole = std::min(blocks_, c.actual_length < 0 ? 0 : c.actual_length / blockLen);
+    for (int b = 0; b < whole; ++b) {
+        const uint8_t* h = c.data + size_t(b) * size_t(blockLen);
+        const uint16_t counter = uint16_t(h[2] << 8 | h[3]);
+        if (haveCounter_) {
+            const uint16_t step = uint16_t(counter - lastCounter_);
+            if (step != ob::kV2FramesPerBlock) {
+                bump(usb_stats_.irregular, 1);
+                if (b == 0) bump(usb_stats_.irregularAtStart, 1);
+                if (step > ob::kV2FramesPerBlock && step < 0x8000)
+                    bump(usb_stats_.lostFrames, uint64_t(step - ob::kV2FramesPerBlock));
+                usb_stats_.lastStep.store(step, std::memory_order_relaxed);
+                usb_stats_.lastGapBlock.store(b, std::memory_order_relaxed);
+            }
+        }
+        lastCounter_ = counter;
+        haveCounter_ = true;
+    }
+    if (whole < blocks_) haveCounter_ = false;   // a gap of our own (short transfer): not the device's
+    return framesPerTransfer_;
 }
 
-void OverbridgeBackend::inV3(const ObUsb::Completion& c) {
+// Decodes into inFrames_; returns the frames for captured(), or -1 (not synchronized yet: nothing to deliver).
+int OverbridgeBackend::inV3(const ObUsb::Completion& c) {
     std::fill(inFrames_.begin(), inFrames_.end(), 0.0f);
     const int valid = c.packet_length
                           ? ob::v3Decode(dev_.output_count, c.data, c.packet_length, plan_.in_packets, inFrames_.data())
                           : 0;
     if (!v3Synchronized_) {
-        if (valid < framesPerTransfer_ - 1 || valid > framesPerTransfer_ + 1) return;
+        if (valid < framesPerTransfer_ - 1 || valid > framesPerTransfer_ + 1) return -1;
         v3Synchronized_ = true;
         logf("v3 stream synchronized");
     }
@@ -264,7 +329,57 @@ void OverbridgeBackend::inV3(const ObUsb::Completion& c) {
     const bool timing = valid > 0 && valid <= plan_.in_packets * ob::kV3InMaxFrames;
     const int frames = timing ? valid : framesPerTransfer_;
     v3Clock_.push(frames);
-    if (cb_.captured) cb_.captured(inFrames_.data(), frames, c.now);
+    return frames;
+}
+
+OverbridgeBackend::UsbStats OverbridgeBackend::usbStats(bool reset) {
+    auto take = [reset](std::atomic<uint64_t>& a) {
+        return reset ? a.exchange(0, std::memory_order_relaxed) : a.load(std::memory_order_relaxed);
+    };
+    UsbStats s{};
+    const double now = hooks_.clock();
+    s.seconds = now - (reset ? usb_stats_.since.exchange(now) : usb_stats_.since.load());
+    s.inTransfers = take(usb_stats_.inOk);
+    s.inExpected = framesPerTransfer_ > 0 && s.seconds > 0.0
+                       ? uint64_t(std::llround(s.seconds * kObRate / framesPerTransfer_))
+                       : 0;
+    s.inShort = take(usb_stats_.inShort);
+    s.inFailed = take(usb_stats_.inFailed);
+    s.outTransfers = take(usb_stats_.outOk);
+    s.outFailed = take(usb_stats_.outFailed);
+    s.counterIrregular = take(usb_stats_.irregular);
+    s.counterIrregularAtStart = take(usb_stats_.irregularAtStart);
+    s.lostFrames = take(usb_stats_.lostFrames);
+    s.lastStep = reset ? usb_stats_.lastStep.exchange(-1) : usb_stats_.lastStep.load();
+    s.lastGapBlock = reset ? usb_stats_.lastGapBlock.exchange(-1) : usb_stats_.lastGapBlock.load();
+    const uint64_t handled = s.inTransfers + s.inFailed;
+    const double handling = double(take(usb_stats_.inHandlingNs)), resubmit = double(take(usb_stats_.inResubmitNs));
+    s.inHandlingMeanUs = handled ? handling / double(handled) / 1e3 : 0.0;
+    s.inResubmitMeanUs = handled ? resubmit / double(handled) / 1e3 : 0.0;
+    s.inHandlingMaxUs = double(take(usb_stats_.inHandlingMaxNs)) / 1e3;
+    s.inResubmitMaxUs = double(take(usb_stats_.inResubmitMaxNs)) / 1e3;
+    s.inIntervalMaxUs = double(take(usb_stats_.inIntervalMaxNs)) / 1e3;
+    s.outHandlingMaxUs = double(take(usb_stats_.outHandlingMaxNs)) / 1e3;
+    return s;
+}
+
+std::string OverbridgeBackend::diagnostics() {
+    const UsbStats s = usbStats(true);
+    char text[600];
+    snprintf(text, sizeof text,
+             "IN %llu of %llu expected (%.1f %%), %llu short, %llu failed, %d in flight; OUT %llu, %llu failed, %d in "
+             "flight; device counter: %llu irregular (%llu at a transfer start), %llu frames lost, last step %d at "
+             "block %d; IN callback mean %.0f max %.0f us, completion to resubmit mean %.0f max %.0f us, completion "
+             "interval max %.0f us (nominal %.0f); OUT callback max %.0f us",
+             (unsigned long long)s.inTransfers, (unsigned long long)s.inExpected,
+             s.inExpected ? 100.0 * double(s.inTransfers) / double(s.inExpected) : 0.0,
+             (unsigned long long)s.inShort, (unsigned long long)s.inFailed, plan_.in_transfers,
+             (unsigned long long)s.outTransfers, (unsigned long long)s.outFailed, plan_.out_transfers,
+             (unsigned long long)s.counterIrregular, (unsigned long long)s.counterIrregularAtStart,
+             (unsigned long long)s.lostFrames, s.lastStep, s.lastGapBlock, s.inHandlingMeanUs, s.inHandlingMaxUs,
+             s.inResubmitMeanUs, s.inResubmitMaxUs, s.inIntervalMaxUs, 1e6 * framesPerTransfer_ / kObRate,
+             s.outHandlingMaxUs);
+    return text;
 }
 
 void OverbridgeBackend::fillOut(int slot, int frames, double now) {

@@ -37,6 +37,9 @@ public:
     virtual bool start(Callbacks, std::string &why) = 0;
     // Idempotent. When it returns, no callback is running and none will be called again.
     virtual void stop() = 0;
+    // One line about the transport for the worker's periodic log, covering the time since the previous call; empty:
+    // nothing to say. Any thread but a real-time one (it may allocate).
+    virtual std::string diagnostics() { return {}; }
 };
 
 }  // namespace bridge

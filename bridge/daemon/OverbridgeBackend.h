@@ -6,9 +6,11 @@
 // LICENSE-Overwitch-engine-MIT and applies to the portions taken from engine.c. This file as a whole is GPLv3 as all
 // of bridge/daemon/.
 //
-// What is kept from Overwitch: the transfer layout and sizes (ObCodec.h), blocks per transfer, one interrupt transfer
-// in flight per direction for v2 / 2.1 (resubmitted from its own completion) and three isochronous ones for v3, the
-// order (IN submitted before OUT), the v3 clock reflection. What is not (R36): its DLL, resampler and ring buffers.
+// What is kept from Overwitch: the transfer layout and sizes (ObCodec.h), blocks per transfer, three isochronous
+// transfers in flight per direction for v3, each resubmitted from its own completion, the order (IN submitted before
+// OUT), the v3 clock reflection. What is not (R36): its DLL, resampler and ring buffers; and for v2 / 2.1 its one
+// interrupt transfer per direction (ruling 59): three IN and two OUT stay in flight, and an IN transfer is resubmitted
+// before captured() runs, so the endpoint always has a request pending (ob::kV2InTransfers).
 // Every IN transfer goes to captured() as raw 48 kHz device frames with `now` = its completion time, and every OUT
 // transfer is filled by wantPlayback() (silence without one); DeviceEngine does DLL, drift and resampling.
 //
@@ -22,6 +24,11 @@
 // gone" (LIBUSB_ERROR_NO_DEVICE). Any other failure ("cannot start the stream: <why>") is tried once more after 2 s,
 // then every 30 s (kFirstFailedRetrySeconds); the quick retry is used again only after a stream ran. Retries that
 // fail the same way log nothing more; the attempt that works logs one line and calls connection(true).
+//
+// Diagnostics (ruling 59): the USB thread keeps relaxed atomic counters (transfers, failures, short transfers, the
+// v2 device frame counter's gaps, callback and resubmit times); usbStats() / diagnostics() read them from another
+// thread, once a minute in the worker's "usb:" line. Nothing on the USB thread locks, allocates or makes a syscall
+// for them (two vDSO clock reads per IN completion, one per OUT).
 //
 // The USB side is an ObUsb: the libusb one (ObUsbLibusb.h) in bridged, a fake in the tests.
 #pragma once
@@ -116,6 +123,25 @@ public:
     // Manual mode: one step of the USB thread without waiting (an attempt if one is due, else pump(0)).
     void poll();
 
+    // What the USB thread counted since start() or the last reset (any thread; reset: the next period starts now).
+    struct UsbStats {
+        double seconds;
+        uint64_t inTransfers, inExpected;   // completed IN transfers; how many the nominal rate gives in `seconds`
+        uint64_t inShort, inFailed, outTransfers, outFailed;
+        // v2 / 2.1: blocks whose device frame counter did not advance by 7 over the previous block, those of them that
+        // were the first block of a transfer, and the frames those gaps skipped (forward steps only).
+        uint64_t counterIrregular, counterIrregularAtStart, lostFrames;
+        int lastStep;                       // the newest irregular counter step, -1 none
+        // ... and the index of its block in the transfer, -1 none. A device that keeps its oldest blocks when its
+        // FIFO overflows shows the gap at the FIFO's depth, one that keeps the newest at 0.
+        int lastGapBlock;
+        // IN: from the completion's time to the end of captured() / to the resubmit; the longest time between two
+        // IN completions. OUT: completion to resubmitted.
+        double inHandlingMeanUs, inHandlingMaxUs, inResubmitMeanUs, inResubmitMaxUs, inIntervalMaxUs, outHandlingMaxUs;
+    };
+    UsbStats usbStats(bool reset);
+    std::string diagnostics() override;   // one line of usbStats(true)
+
     ObUsb::Plan plan() const { return plan_; }
     int attempts() const { return attempts_.load(std::memory_order_relaxed); }
     bool streaming() const { return running_.load(std::memory_order_relaxed); }
@@ -126,8 +152,8 @@ private:
     void attempt();
     void fail(ObUsb::Status, const char* why);
     void completed(const ObUsb::Completion&) override;
-    void inV2(const ObUsb::Completion&);
-    void inV3(const ObUsb::Completion&);
+    int inV2(const ObUsb::Completion&);
+    int inV3(const ObUsb::Completion&);
     void fillOut(int slot, int frames, double now);
     void resubmit(bool in, int slot);
     void logf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -152,6 +178,18 @@ private:
     bool v3Synchronized_ = false;
     ob::ObV3Clock v3Clock_;
     uint64_t transferErrors_ = 0;
+    uint16_t lastCounter_ = 0;                  // the device's frame counter of the last block (v2)
+    bool haveCounter_ = false;
+    double lastInNow_ = 0.0;                    // the last IN completion's time (0: none in this stream)
+
+    struct Counters {   // written by the USB thread, read (and reset) by usbStats()
+        std::atomic<uint64_t> inOk{0}, inShort{0}, inFailed{0}, outOk{0}, outFailed{0};
+        std::atomic<uint64_t> irregular{0}, irregularAtStart{0}, lostFrames{0};
+        std::atomic<int> lastStep{-1}, lastGapBlock{-1};
+        std::atomic<uint64_t> inHandlingNs{0}, inHandlingMaxNs{0}, inResubmitNs{0}, inResubmitMaxNs{0};
+        std::atomic<uint64_t> inIntervalMaxNs{0}, outHandlingMaxNs{0};
+        std::atomic<double> since{0.0};
+    } usb_stats_;
 
     std::atomic<bool> running_{false}, stopping_{false}, started_{false};
     std::atomic<int> attempts_{0};

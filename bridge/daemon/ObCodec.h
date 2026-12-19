@@ -37,7 +37,14 @@ namespace ob {
 constexpr int kV2HeaderLen = 32;               // sizeof (struct ow_engine_usb_blk_v2)
 constexpr int kV2FramesPerBlock = 7;
 constexpr uint16_t kV2HostHeader = 0x07ff;
-constexpr unsigned kV2TimeoutMs = 10;          // OW_DEFAULT_XFR_TIMEOUT
+constexpr unsigned kV2TimeoutMs = 10;          // OW_DEFAULT_XFR_TIMEOUT, for the transfer being served
+// Interrupt transfers in flight per direction (ruling 59; Overwitch keeps 1 and 1). While the callback works, the
+// next requests stay queued at the host controller, so the device's small FIFO is always drained: with one, every
+// cycle left the endpoint without a request for the callback's time and the Syntakt lost whole blocks (0.7 % in
+// safe, 4.8 % in low on the Maschine+). IN: 3, which covers about 2.9 ms (low) / 7 ms (safe) of the USB thread
+// being held off (Maschine's FIFO 84/85 threads preempt it) and costs no latency (a transfer completes as soon as
+// its blocks arrive). OUT: 2 (each queued OUT transfer is one transfer of playback latency; Part 1 sends silence).
+constexpr int kV2InTransfers = 3, kV2OutTransfers = 2;
 
 constexpr int kV3InFrames = 6, kV3InMaxFrames = 7, kV3InWireChannels = 36, kV3InHeaderLen = 4;
 constexpr int kV3InPacketLen = kV3InHeaderLen + kV3InMaxFrames * kV3InWireChannels * 4;     // 1012

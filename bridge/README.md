@@ -89,7 +89,9 @@ with both boxes, see bugs below):
 
 CPU: A4 worker 6.0 % of one core while streaming; supervisor 0.2-0.37 %; idle workers 1.1-2.1 %.
 
-Conclusion: **USB/IP cannot carry Overbridge audio.** Overbridge v2 keeps one transfer in flight per direction, and
+Conclusion: **USB/IP cannot carry Overbridge audio.** Overbridge v2 kept one transfer in flight per direction (since
+ruling 59: three IN, two OUT, after the same kind of shortfall showed on the Maschine+, so part of the 79 %/92 % may
+have been that, not USB/IP), and
 each vhci round trip (1/544 s = 1.84 ms) is longer than the audio in a low-profile transfer (70 frames at 48 kHz =
 1.46 ms); larger transfers (safe) narrow the gap but do not close it. Audio quality, delay constancy and drift are
 therefore judged on the Maschine+ (Tasks 12 and 13), whose USB host is native. When both boxes were opened at once
