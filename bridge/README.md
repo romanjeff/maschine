@@ -50,3 +50,61 @@ Unpacked to `vendor/libsamplerate/libsamplerate-0.2.2/` and `vendor/overwitch/ov
 built: its engine is ported into `daemon/Ob*.cpp` and `daemon/OverbridgeBackend.cpp` (Task 9), and CMakeLists.txt reads
 its `res/devices.json` (sha256 `bc27529f72a2c033f82726627094867cdde46da5aecb387ed6b5b84ac7dbb1d2`, checked at configure
 time) to generate the device table `ObDeviceTable.inc`.
+
+## PC tests (Task 11, 2026-12-18)
+
+Setup: usbipd-win 5.3.0 attaching the boxes to WSL (kernel 6.18, `vhci-hcd`); Syntakt and Analog Four MKII in
+Overbridge mode; `bridged` run as root under the SDK loader (the workers re-exec through the loader too); `hostclock`
+as Maschine. Raw evidence stayed in the session scratchpad; the numbers below are from an independent re-check of it.
+
+**Step 1, descriptors** (`tests/data/syntakt-descriptors.txt`, `tests/data/analog-four-mk2-descriptors.txt`): both
+boxes have vendor interfaces 0-3 (1 = audio IN, 2 = audio OUT, alt settings 0-3 each; 3 = bulk) and class-compliant
+MIDI on 4-5 (left to `snd-usb-audio`). Alt 3 packet sizes match Overwitch's `devices.json` blocks: Syntakt IN 592 /
+OUT 256 bytes, A4 IN 256 / OUT 200. Both report iSerial `000000000001` (line 17). Line 230 of the A4 file has an
+`lsusb` warning ("cannot read device status") spliced into it.
+
+**Step 2, streaming** (A4 only, Main, 44.1 kHz, 20 s on the low profile and 30 s on safe; not the planned 10 minutes
+with both boxes, see bugs below):
+
+| | A4 low (20 s) | A4 safe (30 s) |
+|---|---|---|
+| fixed delay (log and segment header, constant) | 300 frames, 6.80 ms | 478 frames, 10.84 ms |
+| first audio | 7.10 s (boot + tune, as designed) | 7.89 s |
+| dropouts (exact-zero runs) | 148-149, longest 15616 frames; 85 % of the audio span silent | 526-527, longest 11771; 25 % silent |
+| IN transfers/s (needed) | 544 (686): 79 % | 264 (286): 92 % |
+| resyncs | 2639 in 113 s | 2250 in 122 s, plus 35 skips, 1 restart |
+| max difference between the two Receivers | 0.095 (6 blocks, only at dropouts; 0 elsewhere) | 0.143 (20 blocks, only at dropouts) |
+| late blocks / longest process() | 0 + 0 / 0.173 ms | 14 + 4 / 0.080 ms |
+
+CPU: A4 worker 6.0 % of one core while streaming; supervisor 0.2-0.37 %; idle workers 1.1-2.1 %.
+
+Conclusion: **USB/IP cannot carry Overbridge audio.** Overbridge v2 keeps one transfer in flight per direction, and
+each vhci round trip (1/544 s = 1.84 ms) is longer than the audio in a low-profile transfer (70 frames at 48 kHz =
+1.46 ms); larger transfers (safe) narrow the gap but do not close it. Audio quality, delay constancy and drift are
+therefore judged on the Maschine+ (Tasks 12 and 13), whose USB host is native. When both boxes were opened at once
+(workers started by hand to get around bug 1), the Syntakt's SET_INTERFACE never returned and wedged the vhci bus
+(a replug or usbipd re-attach is needed); the A4 alone opened twice without trouble. Check the Syntakt alone, then
+both, on the device.
+
+Bugs found and fixed (`build.sh` ALL OK, `sanitize.sh` SANITIZERS OK; not yet run against hardware):
+
+- **Shared serial** (rulings 54 and 55; 5e2863d, b9d72a9): every Overbridge Elektron reports `000000000001` and the
+  worker id was the serial, so the second box was refused and a serial config entry matched every Elektron. Ids are
+  now `<vid>-<pid>-<serial>`; twins (same model and serial) get `<id>-at-<port path>`, and a twin id never moves to
+  the other box; config entries may name a `"port"`.
+- **Hard cuts at skips and restarts** (9e25645): 176 of the safe run's 526 dropouts began with a hard cut. The engine
+  now writes a 64-frame fade-out tail at every discontinuity (the same data for every reader), and the plug-in client
+  fades per frame from the first missing frame instead of per block.
+
+Steps 3 (unplug and replug) and 4 (bento, class-compliant) were moved to Task 13 on the Maschine+, with the user's
+agreement (2026-12-18): results over USB/IP would not transfer to the device.
+
+Open notes carried forward:
+
+- `hostclock` waits 300 ms for the first status line, the Receiver rescans every 1 s, so its first line can say
+  "bridge not running" while the bridge runs.
+- The engine keeps counting resyncs after the Maschine clock stops (it runs on an extrapolated clock); decide in
+  Task 12 whether it should hold still without fresh clock samples.
+- Twin ids are stable only while `bridged` runs; after a restart the plain id names whichever single box is plugged
+  in. Pin twins with `"port"` entries.
+- Two Receivers on one source can still fade one block apart when the reader, not the writer, finds frames missing.

@@ -272,11 +272,11 @@ Only `sources_in_use` are resampled; the others' rings stay silent.
 ### Task 11: PC test with real boxes (with the user)
 
 Nothing is committed but notes and fixes. Ask the user first: installing usbipd-win on the PC, and which two boxes.
-- [ ] **Step 1:** With the user's go-ahead, install usbipd-win; `usbipd list`, `usbipd bind`, `usbipd attach --wsl` for each box (Overbridge mode). In WSL: `modprobe vhci-hcd`, `lsusb -t`; save `lsusb -v` of each box (endpoint sizes and intervals) to `bridge/tests/data/<box>-descriptors.txt`.
-- [ ] **Step 2:** Run `bridged` in WSL (SDK loader, root) with a config for both boxes, and `hostclock` for 10 minutes with Receivers on Main of each box. Expected: no discontinuities in the WAVs, max difference between the two instances 0, logged delay constant, CPU of `bridged` noted.
-- [ ] **Step 3:** Unplug one box for 10 s and plug it back: fade, "not connected", resume with the same delay (Review Focus 1, real).
-- [ ] **Step 4:** If the bento is at hand, the same with it in class-compliant mode (`modprobe snd-usb-audio` in WSL).
-- [ ] **Step 5:** Write results into `bridge/README.md` under "PC tests"; commit `docs: PC test with real boxes`.
+- [x] **Step 1:** With the user's go-ahead, install usbipd-win; `usbipd list`, `usbipd bind`, `usbipd attach --wsl` for each box (Overbridge mode). In WSL: `modprobe vhci-hcd`, `lsusb -t`; save `lsusb -v` of each box (endpoint sizes and intervals) to `bridge/tests/data/<box>-descriptors.txt`.
+- [ ] **Step 2 (partial, 2026-12-18: A4 only, 20 s / 30 s; USB/IP too slow for Overbridge, audio judged in Tasks 12/13; see `bridge/README.md`):** Run `bridged` in WSL (SDK loader, root) with a config for both boxes, and `hostclock` for 10 minutes with Receivers on Main of each box. Expected: no discontinuities in the WAVs, max difference between the two instances 0, logged delay constant, CPU of `bridged` noted.
+- [ ] **Step 3 (moved to Task 13, user agreed 2026-12-18):** Unplug one box for 10 s and plug it back: fade, "not connected", resume with the same delay (Review Focus 1, real).
+- [ ] **Step 4 (moved to Task 13, user agreed 2026-12-18):** If the bento is at hand, the same with it in class-compliant mode (`modprobe snd-usb-audio` in WSL).
+- [x] **Step 5:** Write results into `bridge/README.md` under "PC tests"; commit `docs: PC test with real boxes`.
 
 ### Task 12: M0 checks on the Maschine+ (with the user)
 
