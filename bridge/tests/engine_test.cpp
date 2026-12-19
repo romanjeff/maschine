@@ -785,6 +785,75 @@ static void lateTransferKeepsNotConnected() {
     CHECK(back == 2);
 }
 
+// Ruling 60: frames the back end lost before they reached the engine (its queue overflowed) come as lost(n, now). The
+// engine counts them as delivered (the drift loop's frame count stays exact), re-syncs once, and the next frames are
+// a break with a fade-out tail and a fade-in: no step larger than the sine's own, no further re-sync, the delay holds.
+static void lostFramesKeepThePlace() {
+    struct FakeBackend : Backend {
+        DeviceDescription desc;
+        Callbacks cb;
+        DeviceDescription describe() const override { return desc; }
+        bool start(Callbacks c, std::string&) override { cb = std::move(c); return true; }
+        void stop() override {}
+    } fake;
+    fake.desc = device({source("Main", 1)});
+    TempDir dir;
+    SegmentLayout l;
+    l.rate = 44100.0;
+    l.device_name = fake.desc.name;
+    l.serial = fake.desc.serial;
+    l.sources = fake.desc.sources;
+    l.ring_frames = 48000;
+    std::string why;
+    std::unique_ptr<Segment> seg = Segment::create(l, why, dir.path);
+    CHECK(seg != nullptr);
+    if (!seg) return;
+    DeviceEngine engine(fake, *seg, kTargetLow, {0});
+    CHECK(engine.start(why));
+    CHECK(bool(fake.cb.lost));
+    std::vector<float> frames(kTransfer);
+    FrameIndex m = 1000000, d = 0;
+    auto transfer = [&](int i, bool deliver) {   // device transfer i (1 ms), the Maschine blocks up to its end
+        const double t = 0.001 * (i + 1);
+        for (double tm; (tm = double(m - 1000000) / 44100.0) <= t; m += kBlock) engine.onMaschineClock({tm, m}, 44100.0, 1);
+        for (int k = 0; k < kTransfer; ++k) frames[size_t(k)] = float(0.5 * std::sin(2.0 * M_PI * 440.0 * double(d + k) / kDevRate));
+        d += kTransfer;
+        if (deliver) fake.cb.captured(frames.data(), kTransfer, t);
+        return t;
+    };
+    int i = 0;
+    for (; i < 12000; ++i) transfer(i, true);   // locks
+    const DeviceEngine::Stats before = engine.stats();
+    double lastLost = 0.0;
+    for (int k = 0; k < 10; ++k, ++i) lastLost = transfer(i, false);   // 10 transfers never reach the engine
+    fake.cb.lost(10 * kTransfer, lastLost);
+    const DeviceEngine::Stats atLoss = engine.stats();
+    for (int k = 0; k < 100; ++k, ++i) transfer(i, true);
+    // The ring around the break, as a reader sees it (before the ring wraps): 512 frames before the gap to 1024 after.
+    const FrameIndex from = before.writtenTo - 512, to = before.writtenTo + 480 + 1024;
+    std::vector<float> got(size_t(to - from));
+    bool complete = false;
+    seg->source(0).read(from, got.data(), int(to - from), &complete);
+    double worstStep = 0.0;
+    for (size_t k = 1; k < got.size(); ++k) worstStep = std::fmax(worstStep, std::fabs(double(got[k]) - double(got[k - 1])));
+    for (int k = 100; k < 2000; ++k, ++i) transfer(i, true);
+    const DeviceEngine::Stats after = engine.stats();
+    printf("lostFramesKeepThePlace: lost %llu frames, resyncs %llu -> %llu -> %llu, written %lld -> %lld (+%lld for "
+           "480 lost + 2000 ms), delay error %+.2f, largest step around the break %.4f\n",
+           (unsigned long long)after.lostFrames, (unsigned long long)before.resyncs,
+           (unsigned long long)atLoss.resyncs, (unsigned long long)after.resyncs, (long long)before.writtenTo,
+           (long long)after.writtenTo, (long long)(after.writtenTo - before.writtenTo), after.delayError, worstStep);
+    CHECK(after.lostFrames == 480);
+    CHECK(atLoss.resyncs == before.resyncs + 1);
+    CHECK(after.resyncs == atLoss.resyncs);   // no underrun afterwards: the lost frames were accounted
+    CHECK(std::fabs(after.delayError) < 8.0 && after.locked);
+    // Written on for 2000 transfers plus the 10 lost, 48 frames each at 44.1 / 48 (the gap included).
+    const double expect = 2010.0 * kTransfer * 44100.0 / kDevRate;
+    CHECK(std::fabs(double(after.writtenTo - before.writtenTo) - expect) < 32.0);
+    CHECK(worstStep < 0.08);
+    CHECK(seg->header().state.load() == 2);
+}
+
 // A second process (a plug-in scanner) publishes clock samples between Maschine's, with its own pid and counter. They
 // are ignored while Maschine's pid is alive: no restart, the delay holds within 8 frames, state stays running. Once
 // Maschine's pid has been silent for more than 500 ms, the other one is taken (one restart).
@@ -929,6 +998,7 @@ int main() {
     maschineRestartIsForwardOnly();
     discontinuitiesFadeOut();
     lateTransferKeepsNotConnected();
+    lostFramesKeepThePlace();
     alternatingPidIsIgnored();
     realTimeThreads();
     delayIsConstantAcrossOneHour();

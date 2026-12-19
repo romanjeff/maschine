@@ -30,11 +30,12 @@ namespace {
 void logStats(Log& log, const DeviceEngine& engine, const char* when) {
     const DeviceEngine::Stats s = engine.stats();
     log.line("%s: transfers %llu, resyncs %llu, skips %llu (%llu frames), restarts %llu, overlap %llu frames, "
-             "clock samples ignored %llu, dropped %llu; delay error %.1f frames, %s",
+             "clock samples ignored %llu, dropped %llu; frames lost before the engine %llu; delay error %.1f frames, %s",
              when, (unsigned long long)s.transfers, (unsigned long long)s.resyncs, (unsigned long long)s.skips,
              (unsigned long long)s.skippedFrames, (unsigned long long)s.restarts,
              (unsigned long long)s.overlapFrames, (unsigned long long)s.ignoredSamples,
-             (unsigned long long)s.droppedSamples, s.delayError, s.locked ? "locked" : "not locked");
+             (unsigned long long)s.droppedSamples, (unsigned long long)s.lostFrames, s.delayError,
+             s.locked ? "locked" : "not locked");
 }
 
 } // namespace

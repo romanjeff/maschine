@@ -249,7 +249,37 @@ static void errorBeforeMatchStillDisablesItsDevice() {
     CHECK(c.find("S0002", "Elektron Digitakt") == &c.devices[1]);
 }
 
+// Ruling 60: the experimental in-flight knobs. Valid values come through; a bad one is a warning naming its line and
+// the default is used (the device stays enabled); not set = 0 (the back end's default, 1 and 1); other modes: ignored.
+static void usbFlightKnobsAreAWarningNotAnError() {
+    Lines log;
+    const Config c = parseConfig(R"({"devices":[
+        {"match":"Syntakt","enabled":true,"mode":"overbridge","usb_in_flight":3,"usb_out_flight":2},
+        {"match":"Analog Four","enabled":true,"mode":"overbridge","usb_in_flight":7,
+         "usb_out_flight":"2"},
+        {"match":"Digitone","enabled":true,"mode":"overbridge","usb_in_flight":1.5},
+        {"match":"Heat","enabled":true,"mode":"overbridge"},
+        {"match":"bento","enabled":true,"mode":"class-compliant","usb_in_flight":2}]})", log.sink());
+    log.print("usbFlightKnobsAreAWarningNotAnError");
+    CHECK(c.devices.size() == 5);
+    if (c.devices.size() != 5) return;
+    const DeviceConfig &st = c.devices[0], &a4 = c.devices[1], &dn = c.devices[2], &heat = c.devices[3],
+                       &bento = c.devices[4];
+    CHECK(st.usb_in_flight == 3 && st.usb_out_flight == 2 && st.enabled && st.error.empty());
+    CHECK(a4.usb_in_flight == 0 && a4.usb_out_flight == 0 && a4.enabled && a4.error.empty());
+    CHECK(dn.usb_in_flight == 0 && dn.enabled && dn.error.empty());
+    CHECK(heat.usb_in_flight == 0 && heat.usb_out_flight == 0);
+    CHECK(bento.usb_in_flight == 0 && bento.enabled && bento.error.empty());
+    CHECK(log.lines.size() == 4);
+    CHECK(log.containing("line 3:", "\"usb_in_flight\" must be a whole number from 1 to 4, not 7; the default (1) is used") == 1);
+    CHECK(log.containing("line 4:", "\"usb_out_flight\" must be a whole number from 1 to 4, not \"2\"") == 1);
+    CHECK(log.containing("line 5:", "not 1.5") == 1);
+    CHECK(log.containing("line 7:", "for mode \"overbridge\" only") == 1);
+    CHECK(log.containing("disabled") == 0);
+}
+
 int main() {
+    usbFlightKnobsAreAWarningNotAnError();
     errorBeforeMatchStillDisablesItsDevice();
     parsesTheBriefsExample();
     configErrorDisablesOnlyThatDevice();

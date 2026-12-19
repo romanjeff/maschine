@@ -1,11 +1,14 @@
 // One device's receive path inside a bridged worker: back end -> drift loop -> one resampler -> the segment's rings.
 //
 // Threads (ruling 16)
-//  - The back-end thread calls captured() after every transfer. All DriftLoop, Resampler and ring work runs there,
-//    and nothing on that path locks, allocates or waits.
+//  - The back end's processing thread calls captured() after every transfer: the Overbridge back end's processing
+//    thread (ruling 60; the USB thread only decodes and queues), the ALSA back end's I/O thread. All DriftLoop,
+//    Resampler and ring work runs there, and nothing on that path locks, allocates or waits. `now` is the transfer's
+//    completion time as the back end's I/O side saw it, so the drift loop never sees the processing thread's own
+//    scheduling jitter. lost() (frames the back end dropped before they reached the engine) comes on that thread too.
 //  - One clock thread calls onMaschineClock() (or pollClock()) with each Maschine block's clock sample. It filters
 //    the sample (pid, forward jump), then hands it over through a lock-free single-producer single-consumer queue.
-//    The back-end thread applies queued samples at the start of the next transfer. Every sample carries its rate, so
+//    The processing thread applies queued samples at the start of the next transfer. Every sample carries its rate, so
 //    a sample dropped on a full queue never loses a rate change; a restart flag on a dropped sample is carried to the
 //    next one.
 //
@@ -108,9 +111,10 @@ public:
 
     int fixedDelayFrames() const { return delay_; }   // valid after start()
 
-    // Counters for tests and the log; any thread.
+    // Counters for tests and the log; any thread. lostFrames: what the back end reported lost (lost()).
     struct Stats {
         uint64_t transfers, resyncs, skips, skippedFrames, restarts, overlapFrames, ignoredSamples, droppedSamples;
+        uint64_t lostFrames;
         FrameIndex writtenTo;    // every source in use is written up to here (exclusive)
         double delayError;       // the drift loop's, after the newest transfer's recovery step
         bool locked;
@@ -123,6 +127,7 @@ private:
 
     void onCaptured(const float* frames, int count, double now);
     void onConnection(bool connected);
+    void onLost(int count, double now);
     void applyClockSamples();
     void restartLoop(double rate);
     void place(const float* frames, int count, FrameIndex first);
@@ -150,7 +155,7 @@ private:
     std::unique_ptr<Resampler> resampler_;
     bool started_ = false;
 
-    // Back-end thread only.
+    // Processing thread only (the thread that calls captured()).
     DriftLoop loop_;
     FrameIndex devFrames_ = 0;               // device frames delivered so far
     double nextStart_ = 0.0;                 // the loop's write position for the next frame fed
@@ -182,7 +187,7 @@ private:
     std::atomic<uint32_t> head_{0}, tail_{0};   // the consumer reads at head_, the producer writes at tail_
     std::atomic<bool> connected_{true};
     std::atomic<uint64_t> transfers_{0}, resyncs_{0}, skips_{0}, skippedFrames_{0}, restarts_{0}, overlapFrames_{0},
-        ignored_{0}, dropped_{0};
+        ignored_{0}, dropped_{0}, lostFrames_{0};
     std::atomic<FrameIndex> writtenTo_{0};
     std::atomic<double> delayError_{0.0};
     std::atomic<bool> locked_{false};

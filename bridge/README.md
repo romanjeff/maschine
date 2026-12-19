@@ -50,6 +50,58 @@ NI's examples (`vendor/maschine-plus-sdk-examples`) included. The VST3 SDK is th
 (`~/maschine-build/examples/build/maschine-plus/_deps/vst3sdk-src`; `VST3SDK` overrides it).
 They are data: read, never run their scripts.
 
+## Threads of a worker and the Overbridge "usb:" line (ruling 60)
+
+Each served device is one worker process. Its threads, all SCHED_FIFO below Maschine's own (ALSA thread 85, workers
+84; `daemon/Realtime.h`):
+
+| Thread | Priority | Does |
+|---|---|---|
+| Overbridge USB thread | 80 | libusb events. IN completion: copy the transfer out, resubmit it, read the device frame counter, decode int -> float into the IN queue, wake the processing thread. OUT completion: take frames from the OUT queue (silence if none), encode, resubmit. Nothing of DeviceEngine. |
+| Overbridge processing thread | 75 | Takes the IN queue (32 transfers deep) and runs DeviceEngine: drift loop (on the USB side's completion times, so its own scheduling jitter never reaches the clock estimate), resampler, rings, heartbeat; `connection()`; keeps the OUT queue two transfers ahead when playback is used (Part 2). Woken by a futex only when it sleeps. |
+| ALSA thread (class-compliant devices) | 80 | Reads/writes the PCM and runs DeviceEngine itself: no split. The kernel's DMA keeps running whatever this thread's latency (an xrun needs more than buffer - period of lateness: 3 ms low, 7 ms safe), and bento measured clean (0 resyncs in 33 min). |
+| Clock thread | 70 | Maschine's clock samples into the engine, ~1 us per block. |
+
+Below 80 so that every bridge I/O thread (this device's USB callbacks, other workers' USB/ALSA threads) preempts
+resampling; above 70 so audio work comes before bookkeeping. A class-compliant device's ALSA thread (80, 6 channels
+for bento) can delay an Overbridge device's processing a little: bounded and small.
+
+**Experimental: transfers in flight** (Overbridge 2 / 2.1 only). The default is Overwitch's one IN and one OUT
+interrupt transfer. For an A/B on the device, a `config.json` entry may set
+
+    "usb_in_flight": 3, "usb_out_flight": 2
+
+(whole numbers 1 to 4; restart bridged). The `streaming:` line then says `3 IN / 2 OUT in flight (usb_*_flight from
+config.json, experimental)`. A value out of range or not a whole number is a warning naming its line, and the default
+is used (the device stays enabled); other modes ignore the keys with a warning; a Tonverk (Overbridge 3) keeps its 3
+and 3 with one warning. More IN transfers cover the USB thread being held off (Maschine's threads, IRQs) for up to
+about one transfer each (1.46 ms low, 3.5 ms safe); with one, a hold-off longer than the device's FIFO (about 0.29 ms)
+loses blocks (overbridge_test usbThreadStallsNeedMoreInFlight: about (stall - 0.29 ms) / 0.146 ms blocks per stall).
+Each extra OUT transfer is one transfer of playback latency (Part 1 sends silence).
+
+**The "usb:" line**, once a minute in the worker's log next to "counters:", covers the minute since the last one:
+
+- `IN a of b expected (p %) in s s streaming`: IN transfers completed against the nominal count for the time a stream
+  ran (disconnected time is not counted); `short`, `failed`; `n in flight`.
+- `OUT a, f failed, n in flight, u underruns (k frames)`: underruns of the OUT queue (only with playback in use).
+- `device counter: i irregular (j at a transfer start), k frames lost, last step s at block b`: the v2 device frame
+  counter (+7 per block); frames lost = blocks the device dropped. `at block 2` with the default: the device kept its
+  2 oldest blocks.
+- `IN callback mean/max`: completion to the end of the USB callback (copy, resubmit, decode, queue);
+  `completion to resubmit mean/max`: how long the endpoint had no IN request because of us (the copy);
+  `completion interval max` against the nominal transfer time; `OUT callback max`.
+- `queue max q of 32, overflows o (k frames)`: the IN queue's high-water mark; overflows = transfers the processing
+  thread was too slow for. Their frames reach DeviceEngine as lost (a re-sync and a fade; "counters:" shows
+  `frames lost before the engine`).
+- `processing mean/max`: DeviceEngine's work per IN transfer; `lag mean/max`, `n over 2 ms`: completion to the start
+  of processing (wake-up latency plus any backlog). A lag beyond the delay's slack (2-4 ms) is a dropout the drift
+  loop cannot see (it works on USB-side times), so watch `over 2 ms`.
+- `wakes`: futex wake calls (the processing thread was asleep when a transfer came; about one per transfer is
+  normal).
+
+Healthy: IN ~100 % of expected, device counter 0 irregular / 0 frames lost, overflows 0, lag max well under 2 ms,
+and in "counters:" resyncs ~0 per minute after the first.
+
 ## Vendored downloads
 
 | What | URL | Version | sha256 of the archive |
@@ -89,9 +141,9 @@ with both boxes, see bugs below):
 
 CPU: A4 worker 6.0 % of one core while streaming; supervisor 0.2-0.37 %; idle workers 1.1-2.1 %.
 
-Conclusion: **USB/IP cannot carry Overbridge audio.** Overbridge v2 kept one transfer in flight per direction (since
-ruling 59: three IN, two OUT, after the same kind of shortfall showed on the Maschine+, so part of the 79 %/92 % may
-have been that, not USB/IP), and
+Conclusion: **USB/IP cannot carry Overbridge audio.** Overbridge v2 kept one transfer in flight per direction, with
+the engine's work in the USB callback (ruling 60 moved that work to its own thread after the same kind of shortfall
+showed on the Maschine+, so part of the 79 %/92 % may have been that, not USB/IP), and
 each vhci round trip (1/544 s = 1.84 ms) is longer than the audio in a low-profile transfer (70 frames at 48 kHz =
 1.46 ms); larger transfers (safe) narrow the gap but do not close it. Audio quality, delay constancy and drift are
 therefore judged on the Maschine+ (Tasks 12 and 13), whose USB host is native. When both boxes were opened at once

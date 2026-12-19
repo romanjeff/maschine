@@ -261,7 +261,7 @@ public:
         DeviceConfig d;
         d.line = v_.line;
         bool hasMatch = false, hasEnabled = false, hasMode = false;
-        int simLine = 0;
+        int simLine = 0, flightLine = 0;
         std::string simKey;
         std::set<std::string> seen;
         // "match" first, wherever it stands: an entry disabled by an error before it must still be found by
@@ -336,6 +336,14 @@ public:
                     break;
                 }
                 d.name = x.str;
+            } else if (m.key == "usb_in_flight" || m.key == "usb_out_flight") {
+                if (x.type != Value::Number || x.num != std::floor(x.num) || x.num < 1 || x.num > 4) {
+                    warn(m.line, quoted(m.key) + " must be a whole number from 1 to 4, not " +
+                                     (x.type == Value::Number ? number(x.num) : show(x)) + "; the default (1) is used", d);
+                } else {
+                    (m.key == "usb_in_flight" ? d.usb_in_flight : d.usb_out_flight) = int(x.num);
+                    flightLine = m.line;
+                }
             } else if (m.key == "sim_abort_after_ms") {
                 if (x.type != Value::Number || x.num != std::floor(x.num) || x.num < 0 || x.num > 3600000) {
                     error(m.line, "\"sim_abort_after_ms\" must be a whole number of ms, 0 to 3600000, not " + show(x), d);
@@ -360,6 +368,10 @@ public:
             else if (!hasMode) error(v_.line, "\"mode\" is missing", d);
             else if (simLine && d.mode != "sim") error(simLine, quoted(simKey) + " is for mode \"sim\" only", d);
         }
+        if (d.error.empty() && flightLine && d.mode != "overbridge") {
+            warn(flightLine, "\"usb_in_flight\" and \"usb_out_flight\" are for mode \"overbridge\" only; ignored", d);
+            d.usb_in_flight = d.usb_out_flight = 0;
+        }
         if (!d.error.empty()) d.enabled = false;
         return d;
     }
@@ -372,6 +384,17 @@ private:
         if (m.value.type == Value::String) return true;
         error(m.line, quoted(m.key) + " must be a string, not " + show(m.value), d);
         return false;
+    }
+    static std::string number(double v) {
+        char t[32];
+        snprintf(t, sizeof t, "%g", v);
+        return t;
+    }
+    // Not fatal: one line, the entry stays as it is.
+    void warn(int line, const std::string& what, const DeviceConfig& d) {
+        std::string label = "device " + std::to_string(index_ + 1);
+        if (!d.match.empty()) label += " (" + quoted(d.match) + ")";
+        report_(origin_ + " line " + std::to_string(line) + ": " + label + ": " + what);
     }
     void error(int line, const std::string& what, DeviceConfig& d) {
         d.error = what;

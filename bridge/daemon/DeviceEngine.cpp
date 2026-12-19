@@ -106,6 +106,7 @@ bool DeviceEngine::start(std::string& why) {
     Backend::Callbacks cb;
     cb.captured = [this](const float* frames, int count, double now) { onCaptured(frames, count, now); };
     cb.connection = [this](bool connected) { onConnection(connected); };
+    cb.lost = [this](int count, double now) { onLost(count, now); };
     if (!backend_.start(std::move(cb), why)) {
         h.state.store(0, std::memory_order_release);
         return false;
@@ -180,13 +181,31 @@ bool DeviceEngine::pop(ClockItem& item) {
 
 void DeviceEngine::beat(double now) { seg_.beat(nanoseconds(now)); }
 
-// ---- back-end thread ----
+// ---- the back end's processing thread ----
 
 void DeviceEngine::onConnection(bool connected) {
     connected_.store(connected, std::memory_order_release);
     // Readers fade on NotConnected; the first transfer after a replug sets the state again (the re-sync to the same
     // delay happens there: the frames missed make the delay error far below -margin).
     if (!connected) seg_.header().state.store(3, std::memory_order_release);
+}
+
+// Frames the back end lost before they reached us (ruling 60): the device clock went on, so they count as delivered
+// (the DLL's frame count stays exact and W keeps its place), and the loop re-syncs to the target. The next transfer's
+// write position then differs from where the stream stopped, so place() mutes, fades in and writes the fade-out tail
+// over the gap, as after any break. Without lost() the underrun test (delay error < -margin) catches the loss.
+void DeviceEngine::onLost(int count, double now) {
+    if (count <= 0) return;
+    lostFrames_.fetch_add(uint64_t(count), std::memory_order_relaxed);
+    applyClockSamples();
+    devFrames_ += count;
+    const bool anchoredBefore = loop_.anchored();
+    loop_.onDevice({now, devFrames_});
+    if (anchoredBefore && loop_.anchored() && !unsupported_) {
+        loop_.resyncToTarget();
+        skipping_ = false;
+        resyncs_.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void DeviceEngine::restartLoop(double rate) {
@@ -422,6 +441,7 @@ DeviceEngine::Stats DeviceEngine::stats() const {
     s.overlapFrames = overlapFrames_.load(std::memory_order_relaxed);
     s.ignoredSamples = ignored_.load(std::memory_order_relaxed);
     s.droppedSamples = dropped_.load(std::memory_order_relaxed);
+    s.lostFrames = lostFrames_.load(std::memory_order_relaxed);
     s.writtenTo = writtenTo_.load(std::memory_order_relaxed);
     s.delayError = delayError_.load(std::memory_order_relaxed);
     s.locked = locked_.load(std::memory_order_relaxed);

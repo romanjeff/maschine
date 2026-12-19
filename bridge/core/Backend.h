@@ -27,11 +27,16 @@ public:
         // Fills `count` device-rate frames to send, interleaved; returns how many it filled.
         std::function<int(float *frames, int count, double now)> wantPlayback;
         std::function<void(bool connected)> connection;
+        // Optional. `count` device frames were lost on the host side before the next captured() (the back end's
+        // processing fell behind and its queue overflowed, ruling 60); `now` is when the last of them arrived (the
+        // same time base as captured()'s). Called on the captured() thread, ordered with it. A consumer counts them
+        // as delivered (the device's clock went on) and treats the next frames as a break.
+        std::function<void(int count, double now)> lost;
     };
     virtual ~Backend() = default;
     virtual DeviceDescription describe() const = 0;
-    // Runs its own thread(s). Callback threads: captured() calls never overlap one another, nor wantPlayback();
-    // connection() may come from another thread than captured(). After connection(false), no captured() starts until
+    // Runs its own thread(s). Callback threads: captured() calls never overlap one another, nor wantPlayback() or
+    // lost(); connection() may come from another thread than captured(). After connection(false), no captured() starts until
     // connection(true) has been called; one already running may still finish (a consumer such as DeviceEngine must
     // not let it undo what connection(false) did).
     virtual bool start(Callbacks, std::string &why) = 0;

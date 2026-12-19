@@ -358,7 +358,9 @@ DeviceMatcher overbridgeMatcher() {
     m.kind = "overbridge";
     m.matches = [](const UsbDeviceInfo& u) { return obServes(u); };
     m.make = [](const UsbDeviceInfo& u, const DeviceConfig& c) -> std::unique_ptr<Backend> {
-        return makeOverbridgeBackend(u, c.profile, std::make_unique<LibusbObUsb>(u));
+        // The experimental in-flight knobs (ruling 60): 0 = not set, the back end's default.
+        return makeOverbridgeBackend(u, c.profile, std::make_unique<LibusbObUsb>(u), {},
+                                     ObFlight{c.usb_in_flight, c.usb_out_flight});
     };
     return m;
 }

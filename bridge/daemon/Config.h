@@ -32,6 +32,10 @@ struct DeviceConfig {
     Profile profile = Profile::Low;     // "low" (default) | "safe"
     std::vector<std::string> sources;   // names of the sources in use; empty (default) = all
     std::string name;                   // display name in the segment, at most 47 bytes; empty = the device's own
+    // Experimental (ruling 60), mode "overbridge", Overbridge 2 / 2.1 only: interrupt transfers kept in flight per
+    // direction, 1 to 4; 0 = not set: the default, 1 and 1 as Overwitch. A value out of range or not a whole number
+    // is a warning (the default is used), never an error: a typo in an experiment must not silence the device.
+    int usb_in_flight = 0, usb_out_flight = 0;
     // mode "sim" only, for the tests of the supervisor:
     int sim_abort_after_ms = 0;         // > 0: the worker aborts this long after it started
     bool sim_ignore_sigterm = false;    // the worker does not stop on SIGTERM (only SIGKILL ends it)
